@@ -36,7 +36,7 @@ fi
 xcodegen generate --spec ios/project.yml
 if [ -z "$device_id" ]; then
   device_id="$(xcrun simctl create 'WorldCredit UI Verification' \
-    com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro \
+    "${WC_UI_DEVICE_TYPE:-com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro}" \
     "${WC_UI_SIM_RUNTIME:-com.apple.CoreSimulator.SimRuntime.iOS-27-0}")"
   owns_device=true
 fi
