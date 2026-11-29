@@ -98,6 +98,8 @@ jobs:
   # ---------------------------------------------------------------------------
   ios-quality:
     name: iOS 质量（swift test / xcodebuild test / Release 归档）
+    # GitHub 托管 Xcode 27 macOS runner 标签（已在本仓库实测可用）；
+    # 本 job 为 release/1.0 分支保护必需检查，故意不加 paths 过滤，避免纯文档 PR 永久 Expected。
     runs-on: xcode-27
     timeout-minutes: 90
     steps:
@@ -112,7 +114,7 @@ jobs:
             ver="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" 2>/dev/null || echo '0')"
             case "$ver" in
               27.[1-9]*|2[8-9].*|[3-9][0-9].*)
-                if [ "$(printf '%s\n' "$ver" "$selected_ver" | sort -V | tail -n1)" = "$ver" ]; then
+                if [ "$(printf '%s\n' "$ver" "$selected_ver" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n1)" = "$ver" ]; then
                   selected="$app/Contents/Developer"
                   selected_ver="$ver"
                 fi
@@ -144,38 +146,6 @@ jobs:
           xcodebuild -project ios/WorldCredit.xcodeproj -scheme WorldCredit \
             -derivedDataPath "${RUNNER_TEMP}/wc-derived" -resolvePackageDependencies
           diff -u ios/Package.resolved ios/WorldCredit.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
-
-      - name: 运行 iOS 单元与 UI 测试（xcodebuild test）
-        run: |
-          sim_runtime="$(xcrun simctl list runtimes available -j | python3 -c '
-          import json, sys
-          data = json.load(sys.stdin)
-          ios = [r for r in data.get("runtimes", []) if r.get("isAvailable") and "iOS" in r.get("identifier", "")]
-          ios.sort(key=lambda r: tuple(int(x) for x in r.get("version", "0").split(".") if x.isdigit()))
-          print(ios[-1]["identifier"] if ios else "")
-          ')"
-          sim_device_type="$(xcrun simctl list devicetypes -j | python3 -c '
-          import json, sys
-          data = json.load(sys.stdin)
-          iphones = [d for d in data.get("devicetypes", []) if d.get("productFamily") == "iPhone"]
-          preferred = [d["identifier"] for d in iphones if d["identifier"].endswith("iPhone-18-Pro")]
-          print(preferred[0] if preferred else (iphones[-1]["identifier"] if iphones else ""))
-          ')"
-          echo "Using runtime=${sim_runtime} device_type=${sim_device_type}"
-          WC_UI_SIM_RUNTIME="$sim_runtime" \
-          WC_UI_DEVICE_TYPE="$sim_device_type" \
-          WC_UI_DERIVED_DATA_DIR="${RUNNER_TEMP}/wc-derived" \
-          WC_UI_ARTIFACT_DIR="${RUNNER_TEMP}/wc-ui-artifacts" \
-          bash ios/scripts/test-ui.sh
-
-      - name: 上传 iOS 测试产物
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ios-test-artifacts
-          path: ${{ runner.temp }}/wc-ui-artifacts
-          if-no-files-found: ignore
-          retention-days: 14
 
       - name: Release 未签名归档与配置告警检查
         run: |
@@ -238,3 +208,38 @@ jobs:
             git diff
             exit 1
           fi
+
+      - name: 运行 iOS 单元与 UI 测试（xcodebuild test）
+        run: |
+          sim_runtime="$(xcrun simctl list runtimes available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          ios = [r for r in data.get("runtimes", []) if r.get("isAvailable") and "iOS" in r.get("identifier", "")]
+          ios.sort(key=lambda r: tuple(int(x) for x in r.get("version", "0").split(".") if x.isdigit()))
+          print(ios[-1]["identifier"] if ios else "")
+          ')"
+          sim_device_type="$(xcrun simctl list devicetypes -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          iphones = sorted(
+              [d for d in data.get("devicetypes", []) if d.get("productFamily") == "iPhone"],
+              key=lambda d: d.get("name", ""),
+          )
+          preferred = [d["identifier"] for d in iphones if d["identifier"].endswith("iPhone-18-Pro")]
+          print(preferred[0] if preferred else (iphones[-1]["identifier"] if iphones else ""))
+          ')"
+          echo "Using runtime=${sim_runtime} device_type=${sim_device_type}"
+          WC_UI_SIM_RUNTIME="$sim_runtime" \
+          WC_UI_DEVICE_TYPE="$sim_device_type" \
+          WC_UI_DERIVED_DATA_DIR="${RUNNER_TEMP}/wc-derived" \
+          WC_UI_ARTIFACT_DIR="${RUNNER_TEMP}/wc-ui-artifacts" \
+          bash ios/scripts/test-ui.sh
+
+      - name: 上传 iOS 测试产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-test-artifacts
+          path: ${{ runner.temp }}/wc-ui-artifacts
+          if-no-files-found: ignore
+          retention-days: 14

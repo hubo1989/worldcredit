@@ -37,11 +37,16 @@ xcodegen generate --spec ios/project.yml
 if [ -z "$device_id" ]; then
   device_type="${WC_UI_DEVICE_TYPE:-com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro}"
   sim_runtime="${WC_UI_SIM_RUNTIME:-com.apple.CoreSimulator.SimRuntime.iOS-27-0}"
-  if ! xcrun simctl list devicetypes | grep -q "${device_type#com.apple.CoreSimulator.}" || \
-     ! xcrun simctl list runtimes available | grep -q "${sim_runtime#com.apple.CoreSimulator.}"; then
-    echo "指定的设备类型或运行时不可用：device_type=$device_type sim_runtime=$sim_runtime" >&2
-    xcrun simctl list devicetypes >&2
-    xcrun simctl list runtimes available >&2
+  device_types="$(xcrun simctl list devicetypes)"
+  if ! grep -Fq -- "($device_type)" <<<"$device_types"; then
+    echo "Device type not available: $device_type" >&2
+    printf '%s\n' "$device_types" >&2
+    exit 1
+  fi
+  runtimes="$(xcrun simctl list runtimes available)"
+  if ! grep -Fq -- "$sim_runtime" <<<"$runtimes"; then
+    echo "Runtime not available: $sim_runtime" >&2
+    printf '%s\n' "$runtimes" >&2
     exit 1
   fi
   device_id="$(xcrun simctl create 'WorldCredit UI Verification' "$device_type" "$sim_runtime")"
@@ -52,13 +57,28 @@ echo "Simulator: $device_id"
 echo "Artifacts: $artifacts"
 xcrun simctl bootstatus "$device_id" -b
 
+default_timeout="${WC_UI_DEFAULT_TEST_TIMEOUT:-120}"
+max_timeout="${WC_UI_MAX_TEST_TIMEOUT:-300}"
+for timeout_value in "$default_timeout" "$max_timeout"; do
+  case "$timeout_value" in
+    ''|*[!0-9]*|0)
+      echo "Test timeout must be a positive integer: $timeout_value" >&2
+      exit 1
+      ;;
+  esac
+done
+if [ "$max_timeout" -lt "$default_timeout" ]; then
+  echo "WC_UI_MAX_TEST_TIMEOUT ($max_timeout) must be >= WC_UI_DEFAULT_TEST_TIMEOUT ($default_timeout)" >&2
+  exit 1
+fi
+
 xcodebuild test -project ios/WorldCredit.xcodeproj -scheme WorldCredit \
   -destination "platform=iOS Simulator,id=$device_id" \
   -parallel-testing-enabled NO \
   -collect-test-diagnostics never \
   -test-timeouts-enabled YES \
-  -default-test-execution-time-allowance "${WC_UI_DEFAULT_TEST_TIMEOUT:-120}" \
-  -maximum-test-execution-time-allowance "${WC_UI_MAX_TEST_TIMEOUT:-300}" \
+  -default-test-execution-time-allowance "$default_timeout" \
+  -maximum-test-execution-time-allowance "$max_timeout" \
   -derivedDataPath "$derived_data" \
   -resultBundlePath "$artifacts/results.xcresult" \
   "SYMROOT=$derived_data/Build/Products" \
