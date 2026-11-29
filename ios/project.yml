@@ -6,6 +6,14 @@ options:
     watchOS: "27.0"
   xcodeVersion: "27.1"
   generateEmptyDirectories: true
+  postGenCommand: |
+    if [ -f "ios/Package.resolved" ]; then
+      mkdir -p ios/WorldCredit.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
+      cp ios/Package.resolved ios/WorldCredit.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+    elif [ -f "Package.resolved" ]; then
+      mkdir -p WorldCredit.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
+      cp Package.resolved WorldCredit.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+    fi
 
 packages:
   WorldCreditCore:
@@ -22,7 +30,10 @@ packages:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    TARGETED_DEVICE_FAMILY: "1,2" # iPhone, iPad
+    TARGETED_DEVICE_FAMILY: "1" # iPhone（按 D2 决策首版仅支持 iPhone）
+    MARKETING_VERSION: "1.0.0"
+    # 本地开发基线占位；CI 归档会通过 CURRENT_PROJECT_VERSION="$(date -u +%Y%m%d).${GITHUB_RUN_NUMBER}" 覆盖
+    CURRENT_PROJECT_VERSION: "20261129.1"
     # Chengdu Chunfenshijie Technology Co.,Ltd.
     DEVELOPMENT_TEAM: 27LU47J28S
     CODE_SIGN_STYLE: Automatic
@@ -41,6 +52,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.chunfenshijie.worldcredit.tests
+        TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: YES
 
   WorldCreditUITests:
@@ -53,6 +65,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.chunfenshijie.worldcredit.uitests
+        TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: YES
         TEST_TARGET_NAME: WorldCredit
 
@@ -76,8 +89,10 @@ targets:
     info:
       path: WorldCredit/Info.plist
       properties:
-        CFBundleVersion: "20261029.1"
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleDisplayName: WorldCredit
+        UILaunchScreen: {}
         NSFaceIDUsageDescription: "使用 Face ID 保护您的账单和信用卡财务数据安全"
         # GoogleSignIn 从 Info.plist 读 client id；URL scheme 必须是 client id 的反转形式，
         # 供授权完成后跳回 App。这两个键必须写在这里——xcodegen 会按本段重建 Info.plist，
@@ -101,10 +116,9 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.chunfenshijie.worldcredit
+        TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: NO
-        CURRENT_PROJECT_VERSION: "20261029.1"
-        MARKETING_VERSION: "1.0.0"
       configs:
         Debug:
           APS_ENVIRONMENT: development
@@ -121,6 +135,8 @@ targets:
     info:
       path: WorldCreditWidgets/Info.plist
       properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleDisplayName: WorldCredit
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
@@ -132,10 +148,9 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.chunfenshijie.worldcredit.widgets
+        TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: WorldCreditWidgets/Info.plist
-        CURRENT_PROJECT_VERSION: 1
-        MARKETING_VERSION: "1.0.0"
 
   WorldCreditShareExtension:
     type: app-extension
@@ -145,6 +160,8 @@ targets:
     info:
       path: WorldCreditShareExtension/Info.plist
       properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleDisplayName: 导入账单
         NSExtension:
           NSExtensionPointIdentifier: com.apple.share-services
@@ -164,10 +181,9 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.chunfenshijie.worldcredit.share
+        TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: WorldCreditShareExtension/Info.plist
-        CURRENT_PROJECT_VERSION: "20261029.1"
-        MARKETING_VERSION: "1.0.0"
         SKIP_INSTALL: YES
 
   WorldCreditWatch:
@@ -182,6 +198,8 @@ targets:
     info:
       path: WorldCreditWatch/Info.plist
       properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleDisplayName: WorldCredit
         WKApplication: true
         WKCompanionAppBundleIdentifier: com.chunfenshijie.worldcredit
@@ -195,8 +213,6 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.chunfenshijie.worldcredit.watch
         TARGETED_DEVICE_FAMILY: "4" # Apple Watch
         GENERATE_INFOPLIST_FILE: NO
-        CURRENT_PROJECT_VERSION: 1
-        MARKETING_VERSION: "1.0.0"
 
   WorldCreditWatchWidgets:
     type: app-extension
@@ -208,6 +224,8 @@ targets:
     info:
       path: WorldCreditWatchWidgets/Info.plist
       properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleDisplayName: WorldCredit
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
@@ -222,8 +240,6 @@ targets:
         TARGETED_DEVICE_FAMILY: "4" # Apple Watch
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: WorldCreditWatchWidgets/Info.plist
-        CURRENT_PROJECT_VERSION: 1
-        MARKETING_VERSION: "1.0.0"
 
 schemes:
   WorldCredit:

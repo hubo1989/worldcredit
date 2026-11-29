@@ -2,9 +2,9 @@ name: CI
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, 'release/**']
   push:
-    branches: [main]
+    branches: [main, 'release/**']
   workflow_dispatch:
 
 # 同一 PR 的新 push 取消旧运行，节省 runner
@@ -86,3 +86,205 @@ jobs:
           # 构建期不需要真实密钥；仅提供占位以满足 required 校验
           # 已脱离 InsForge；保留占位避免脚本读到空值
           CI_PLACEHOLDER: 1
+
+  # ---------------------------------------------------------------------------
+  # iOS 质量与发布门禁（macOS runner）
+  #
+  # 覆盖：
+  #   - WorldCreditCore 单元测试（swift test）
+  #   - XcodeGen 工程生成与 Package.resolved 一致性
+  #   - iOS 单元与离线 UI 测试（xcodebuild test）
+  #   - Release 未签名归档：零启动屏/方向/版本号警告 + 多包 CFBundleVersion 一致
+  # ---------------------------------------------------------------------------
+  ios-quality:
+    name: iOS 质量（swift test / xcodebuild test / Release 归档）
+    # GitHub 托管 Xcode 27 macOS runner 标签（已在本仓库实测可用）；
+    # 本 job 为 release/1.0 分支保护必需检查，故意不加 paths 过滤，避免纯文档 PR 永久 Expected。
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 选择 Xcode (>= 27.1)
+        run: |
+          selected=""
+          selected_ver="0"
+          for app in /Applications/Xcode*.app; do
+            [ -d "$app/Contents/Developer" ] || continue
+            ver="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" 2>/dev/null || echo '0')"
+            case "$ver" in
+              27.[1-9]*|2[8-9].*|[3-9][0-9].*)
+                if [ "$(printf '%s\n' "$ver" "$selected_ver" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n1)" = "$ver" ]; then
+                  selected="$app/Contents/Developer"
+                  selected_ver="$ver"
+                fi
+                ;;
+            esac
+          done
+          if [ -z "$selected" ]; then
+            echo "未找到 >= 27.1 的 Xcode，已安装："
+            ls -d /Applications/Xcode*.app 2>/dev/null || true
+            exit 1
+          fi
+          sudo xcode-select -s "$selected"
+          xcodebuild -version
+          swift --version
+
+      - name: 安装 XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: 缓存 SwiftPM 依赖
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            ios/Packages/WorldCreditCore/.build
+          key: spm-${{ runner.os }}-${{ hashFiles('ios/Package.resolved', 'ios/Packages/WorldCreditCore/Package.resolved') }}
+          restore-keys: |
+            spm-${{ runner.os }}-
+
+      - name: Core 包单元测试（swift test）
+        run: swift test --package-path ios/Packages/WorldCreditCore
+
+      - name: 生成 Xcode 工程并校验 Package.resolved 一致性
+        run: |
+          xcodegen generate --spec ios/project.yml
+          xcodebuild -project ios/WorldCredit.xcodeproj -scheme WorldCredit \
+            -derivedDataPath "${RUNNER_TEMP}/wc-derived" -resolvePackageDependencies
+          diff -u ios/Package.resolved ios/WorldCredit.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+
+      - name: Release 未签名归档与配置告警检查
+        run: |
+          set -o pipefail
+          build_number="$(date -u +%Y%m%d).${GITHUB_RUN_NUMBER}"
+          archive_path="${RUNNER_TEMP}/WorldCredit.xcarchive"
+          archive_log="${RUNNER_TEMP}/xcodebuild-archive.log"
+          rm -rf "$archive_path"
+          xcodebuild archive \
+            -project ios/WorldCredit.xcodeproj \
+            -scheme WorldCredit \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$archive_path" \
+            -derivedDataPath "${RUNNER_TEMP}/wc-derived" \
+            CURRENT_PROJECT_VERSION="$build_number" \
+            CODE_SIGNING_ALLOWED=NO \
+            -quiet 2>&1 | tee "$archive_log"
+
+          echo "=== 检查启动屏 / 方向 / 版本号警告 ==="
+          if grep -iE "warning:.*(launch configuration|launch storyboard|interface orientations)|CFBundleVersion of an app extension" "$archive_log"; then
+            echo "发现禁止的启动屏/方向/版本号配置警告"
+            exit 1
+          fi
+
+          echo "=== 校验各包 CFBundleVersion 一致性 ($build_number) ==="
+          python3 - "$archive_path" "$build_number" <<'PY'
+          import pathlib, plistlib, sys
+          archive = pathlib.Path(sys.argv[1])
+          expected_build = sys.argv[2]
+          expected_bundles = {
+              "com.chunfenshijie.worldcredit",
+              "com.chunfenshijie.worldcredit.widgets",
+              "com.chunfenshijie.worldcredit.share",
+              "com.chunfenshijie.worldcredit.watch",
+              "com.chunfenshijie.worldcredit.watch.widgets",
+          }
+          product_plists = list(archive.glob("Products/Applications/**/*.app/Info.plist")) + list(
+              archive.glob("Products/Applications/**/*.appex/Info.plist")
+          )
+          all_bundles = set()
+          found = {}
+          for plist_path in product_plists:
+              with plist_path.open("rb") as f:
+                  data = plistlib.load(f)
+              bid = data.get("CFBundleIdentifier")
+              if bid:
+                  all_bundles.add(bid)
+              if bid in expected_bundles:
+                  found[bid] = (data.get("CFBundleShortVersionString"), data.get("CFBundleVersion"))
+          unexpected = all_bundles - expected_bundles
+          if unexpected:
+              raise SystemExit(f"归档出现预期之外的 bundle，请同步 expected_bundles: {sorted(unexpected)}")
+          missing = expected_bundles - set(found)
+          if missing:
+              raise SystemExit(f"归档缺少预期 bundle: {sorted(missing)}")
+          for bid, (short_ver, build_ver) in sorted(found.items()):
+              print(f"{bid}: CFBundleShortVersionString={short_ver}, CFBundleVersion={build_ver}")
+              if build_ver != expected_build:
+                  raise SystemExit(f"{bid} CFBundleVersion={build_ver} != {expected_build}")
+          distinct_short = sorted({sv for sv, _ in found.values()})
+          if len(distinct_short) != 1 or not distinct_short[0]:
+              raise SystemExit(f"CFBundleShortVersionString 不一致或为空: {sorted(found.items())}")
+          PY
+
+      - name: 上传归档门禁日志
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-archive-log
+          path: ${{ runner.temp }}/xcodebuild-archive.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: 复测 xcodegen + swift test 后工作区保持干净
+        run: |
+          xcodegen generate --spec ios/project.yml
+          swift test --package-path ios/Packages/WorldCreditCore
+          if [ -n "$(git status --porcelain)" ]; then
+            git status --short
+            git diff
+            exit 1
+          fi
+
+      - name: 运行 iOS 单元与 UI 测试（xcodebuild test）
+        run: |
+          pair="$(xcrun simctl list runtimes available -j | python3 -c '
+          import json, re, sys
+          data = json.load(sys.stdin)
+          runtimes = [
+              r for r in data.get("runtimes", [])
+              if r.get("isAvailable") and "iOS" in r.get("identifier", "")
+          ]
+          def runtime_key(r):
+              ver = tuple(int(x) for x in r.get("version", "0").split(".") if x.isdigit())
+              suffix = r.get("identifier", "").rsplit(".", 1)[-1]
+              is_generic = suffix.count("-") == 2
+              return (ver, is_generic)
+          runtimes.sort(key=runtime_key, reverse=True)
+          def iphone_rank(d):
+              name = d.get("name", "")
+              m = re.search(r"iPhone\s+(\d+)", name)
+              num = int(m.group(1)) if m else 0
+              is_pro = 1 if "Pro" in name and "Max" not in name else 0
+              return (num, is_pro, name)
+          for rt in runtimes:
+              iphones = [
+                  d for d in rt.get("supportedDeviceTypes", [])
+                  if d.get("productFamily") == "iPhone"
+              ]
+              if iphones:
+                  iphones.sort(key=iphone_rank, reverse=True)
+                  print(rt["identifier"], iphones[0]["identifier"])
+                  sys.exit(0)
+          raise SystemExit("未找到兼容 iPhone 的可用 iOS Simulator runtime")
+          ')"
+          read -r sim_runtime sim_device_type <<<"$pair"
+          echo "Using runtime=${sim_runtime} device_type=${sim_device_type}"
+          WC_UI_SIM_RUNTIME="$sim_runtime" \
+          WC_UI_DEVICE_TYPE="$sim_device_type" \
+          WC_UI_DERIVED_DATA_DIR="${RUNNER_TEMP}/wc-derived" \
+          WC_UI_ARTIFACT_DIR="${RUNNER_TEMP}/wc-ui-artifacts" \
+          bash ios/scripts/test-ui.sh
+
+      - name: 上传 iOS 测试产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-test-artifacts
+          path: ${{ runner.temp }}/wc-ui-artifacts
+          if-no-files-found: ignore
+          retention-days: 14
