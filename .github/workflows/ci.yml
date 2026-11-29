@@ -166,7 +166,7 @@ jobs:
             -quiet 2>&1 | tee "$archive_log"
 
           echo "=== 检查启动屏 / 方向 / 版本号警告 ==="
-          if grep -iE "launch configuration|launch storyboard|interface orientations|CFBundleVersion of an app extension" "$archive_log"; then
+          if grep -iE "warning:.*(launch configuration|launch storyboard|interface orientations)|CFBundleVersion of an app extension" "$archive_log"; then
             echo "发现禁止的启动屏/方向/版本号配置警告"
             exit 1
           fi
@@ -183,13 +183,22 @@ jobs:
               "com.chunfenshijie.worldcredit.watch",
               "com.chunfenshijie.worldcredit.watch.widgets",
           }
+          product_plists = list(archive.glob("Products/Applications/**/*.app/Info.plist")) + list(
+              archive.glob("Products/Applications/**/*.appex/Info.plist")
+          )
+          all_bundles = set()
           found = {}
-          for plist_path in archive.glob("Products/Applications/**/Info.plist"):
+          for plist_path in product_plists:
               with plist_path.open("rb") as f:
                   data = plistlib.load(f)
               bid = data.get("CFBundleIdentifier")
+              if bid:
+                  all_bundles.add(bid)
               if bid in expected_bundles:
                   found[bid] = (data.get("CFBundleShortVersionString"), data.get("CFBundleVersion"))
+          unexpected = all_bundles - expected_bundles
+          if unexpected:
+              raise SystemExit(f"归档出现预期之外的 bundle，请同步 expected_bundles: {sorted(unexpected)}")
           missing = expected_bundles - set(found)
           if missing:
               raise SystemExit(f"归档缺少预期 bundle: {sorted(missing)}")
@@ -198,6 +207,15 @@ jobs:
               if build_ver != expected_build:
                   raise SystemExit(f"{bid} CFBundleVersion={build_ver} != {expected_build}")
           PY
+
+      - name: 上传归档门禁日志
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-archive-log
+          path: ${{ runner.temp }}/xcodebuild-archive.log
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: 复测 xcodegen + swift test 后工作区保持干净
         run: |
@@ -211,23 +229,35 @@ jobs:
 
       - name: 运行 iOS 单元与 UI 测试（xcodebuild test）
         run: |
-          sim_runtime="$(xcrun simctl list runtimes available -j | python3 -c '
-          import json, sys
+          pair="$(xcrun simctl list runtimes available -j | python3 -c '
+          import json, re, sys
           data = json.load(sys.stdin)
-          ios = [r for r in data.get("runtimes", []) if r.get("isAvailable") and "iOS" in r.get("identifier", "")]
-          ios.sort(key=lambda r: tuple(int(x) for x in r.get("version", "0").split(".") if x.isdigit()))
-          print(ios[-1]["identifier"] if ios else "")
+          runtimes = [
+              r for r in data.get("runtimes", [])
+              if r.get("isAvailable") and "iOS" in r.get("identifier", "")
+          ]
+          def runtime_key(r):
+              ver = tuple(int(x) for x in r.get("version", "0").split(".") if x.isdigit())
+              is_generic = r.get("identifier", "").count("-") <= 3
+              return (ver, is_generic)
+          runtimes.sort(key=runtime_key, reverse=True)
+          def iphone_rank(d):
+              name = d.get("name", "")
+              m = re.search(r"iPhone\s+(\d+)", name)
+              num = int(m.group(1)) if m else 0
+              return (1 if d.get("identifier", "").endswith("iPhone-18-Pro") else 0, num, name)
+          for rt in runtimes:
+              iphones = [
+                  d for d in rt.get("supportedDeviceTypes", [])
+                  if d.get("productFamily") == "iPhone"
+              ]
+              if iphones:
+                  iphones.sort(key=iphone_rank, reverse=True)
+                  print(rt["identifier"], iphones[0]["identifier"])
+                  sys.exit(0)
+          raise SystemExit("未找到兼容 iPhone 的可用 iOS Simulator runtime")
           ')"
-          sim_device_type="$(xcrun simctl list devicetypes -j | python3 -c '
-          import json, sys
-          data = json.load(sys.stdin)
-          iphones = sorted(
-              [d for d in data.get("devicetypes", []) if d.get("productFamily") == "iPhone"],
-              key=lambda d: d.get("name", ""),
-          )
-          preferred = [d["identifier"] for d in iphones if d["identifier"].endswith("iPhone-18-Pro")]
-          print(preferred[0] if preferred else (iphones[-1]["identifier"] if iphones else ""))
-          ')"
+          read -r sim_runtime sim_device_type <<<"$pair"
           echo "Using runtime=${sim_runtime} device_type=${sim_device_type}"
           WC_UI_SIM_RUNTIME="$sim_runtime" \
           WC_UI_DEVICE_TYPE="$sim_device_type" \

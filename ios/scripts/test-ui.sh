@@ -33,6 +33,27 @@ if [ -e "$artifacts/results.xcresult" ]; then
   exit 1
 fi
 
+default_timeout="${WC_UI_DEFAULT_TEST_TIMEOUT:-120}"
+max_timeout="${WC_UI_MAX_TEST_TIMEOUT:-300}"
+for timeout_spec in "WC_UI_DEFAULT_TEST_TIMEOUT:$default_timeout" "WC_UI_MAX_TEST_TIMEOUT:$max_timeout"; do
+  timeout_name="${timeout_spec%%:*}"
+  timeout_value="${timeout_spec#*:}"
+  case "$timeout_value" in
+    ''|*[!0-9]*|0*)
+      echo "$timeout_name must be a positive integer: $timeout_value" >&2
+      exit 1
+      ;;
+  esac
+  if [ "${#timeout_value}" -gt 9 ]; then
+    echo "$timeout_name is too large: $timeout_value" >&2
+    exit 1
+  fi
+done
+if [ "$max_timeout" -lt "$default_timeout" ]; then
+  echo "WC_UI_MAX_TEST_TIMEOUT ($max_timeout) must be >= WC_UI_DEFAULT_TEST_TIMEOUT ($default_timeout)" >&2
+  exit 1
+fi
+
 xcodegen generate --spec ios/project.yml
 if [ -z "$device_id" ]; then
   device_type="${WC_UI_DEVICE_TYPE:-com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro}"
@@ -44,7 +65,7 @@ if [ -z "$device_id" ]; then
     exit 1
   fi
   runtimes="$(xcrun simctl list runtimes available)"
-  if ! grep -Fq -- "$sim_runtime" <<<"$runtimes"; then
+  if ! awk -v target="$sim_runtime" '$NF == target { found=1 } END { exit !found }' <<<"$runtimes"; then
     echo "Runtime not available: $sim_runtime" >&2
     printf '%s\n' "$runtimes" >&2
     exit 1
@@ -56,21 +77,6 @@ printf '%s\n' "$device_id" > "$artifacts/device-id.txt"
 echo "Simulator: $device_id"
 echo "Artifacts: $artifacts"
 xcrun simctl bootstatus "$device_id" -b
-
-default_timeout="${WC_UI_DEFAULT_TEST_TIMEOUT:-120}"
-max_timeout="${WC_UI_MAX_TEST_TIMEOUT:-300}"
-for timeout_value in "$default_timeout" "$max_timeout"; do
-  case "$timeout_value" in
-    ''|*[!0-9]*|0)
-      echo "Test timeout must be a positive integer: $timeout_value" >&2
-      exit 1
-      ;;
-  esac
-done
-if [ "$max_timeout" -lt "$default_timeout" ]; then
-  echo "WC_UI_MAX_TEST_TIMEOUT ($max_timeout) must be >= WC_UI_DEFAULT_TEST_TIMEOUT ($default_timeout)" >&2
-  exit 1
-fi
 
 xcodebuild test -project ios/WorldCredit.xcodeproj -scheme WorldCredit \
   -destination "platform=iOS Simulator,id=$device_id" \
