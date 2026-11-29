@@ -98,8 +98,8 @@ ios/scripts/test-ui.sh
 - `WC_UI_ARTIFACT_DIR`：结果目录，已有同名 result bundle 时拒绝覆盖。
 - `WC_UI_DERIVED_DATA_DIR`：可选复用本任务的构建缓存。
 - `WC_UI_SIM_RUNTIME`：默认 `com.apple.CoreSimulator.SimRuntime.iOS-27-0`。
-- `WC_UI_DEFAULT_TEST_TIMEOUT`：单用例默认超时（秒），默认 `120`。
-- `WC_UI_MAX_TEST_TIMEOUT`：单用例最大超时上限（秒），默认 `300`。
+- `WC_UI_DEFAULT_TEST_TIMEOUT`：单用例默认超时（秒，需 `>= 60`），默认 `120`。
+- `WC_UI_MAX_TEST_TIMEOUT`：单用例最大超时上限（秒，需 `>= WC_UI_DEFAULT_TEST_TIMEOUT` 且 `>= 60`），默认 `300`。
 
 `WorldCreditUITests` 通过真实按钮和表单覆盖四页浏览、全额还款、账单金额调整、卡片编辑
 及重启持久化。测试拒绝系统通知权限，并记录本地数据库、待提交队列和共享快照。

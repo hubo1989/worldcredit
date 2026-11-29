@@ -35,20 +35,25 @@ fi
 
 default_timeout="${WC_UI_DEFAULT_TEST_TIMEOUT:-120}"
 max_timeout="${WC_UI_MAX_TEST_TIMEOUT:-300}"
-for timeout_spec in "WC_UI_DEFAULT_TEST_TIMEOUT:$default_timeout" "WC_UI_MAX_TEST_TIMEOUT:$max_timeout"; do
-  timeout_name="${timeout_spec%%:*}"
-  timeout_value="${timeout_spec#*:}"
-  case "$timeout_value" in
+validate_timeout() {
+  local name="$1" value="$2"
+  case "$value" in
     ''|*[!0-9]*|0*)
-      echo "$timeout_name must be a positive integer: $timeout_value" >&2
+      echo "$name must be a positive integer: $value" >&2
       exit 1
       ;;
   esac
-  if [ "${#timeout_value}" -gt 9 ]; then
-    echo "$timeout_name is too large: $timeout_value" >&2
+  if [ "${#value}" -gt 9 ]; then
+    echo "$name is too large: $value" >&2
     exit 1
   fi
-done
+  if [ "$value" -lt 60 ]; then
+    echo "$name must be >= 60 (XCTest executionTimeAllowance floor): $value" >&2
+    exit 1
+  fi
+}
+validate_timeout WC_UI_DEFAULT_TEST_TIMEOUT "$default_timeout"
+validate_timeout WC_UI_MAX_TEST_TIMEOUT "$max_timeout"
 if [ "$max_timeout" -lt "$default_timeout" ]; then
   echo "WC_UI_MAX_TEST_TIMEOUT ($max_timeout) must be >= WC_UI_DEFAULT_TEST_TIMEOUT ($default_timeout)" >&2
   exit 1
@@ -65,7 +70,8 @@ if [ -z "$device_id" ]; then
     exit 1
   fi
   runtimes="$(xcrun simctl list runtimes available)"
-  if ! awk -v target="$sim_runtime" '$NF == target { found=1 } END { exit !found }' <<<"$runtimes"; then
+  runtime_tokens="$(tr ' \t' '\n' <<<"$runtimes")"
+  if ! grep -Fxq -- "$sim_runtime" <<<"$runtime_tokens"; then
     echo "Runtime not available: $sim_runtime" >&2
     printf '%s\n' "$runtimes" >&2
     exit 1

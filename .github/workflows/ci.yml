@@ -137,6 +137,16 @@ jobs:
           fi
           xcodegen --version
 
+      - name: 缓存 SwiftPM 依赖
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            ios/Packages/WorldCreditCore/.build
+          key: spm-${{ runner.os }}-${{ hashFiles('ios/Package.resolved', 'ios/Packages/WorldCreditCore/Package.resolved') }}
+          restore-keys: |
+            spm-${{ runner.os }}-
+
       - name: Core 包单元测试（swift test）
         run: swift test --package-path ios/Packages/WorldCreditCore
 
@@ -206,6 +216,9 @@ jobs:
               print(f"{bid}: CFBundleShortVersionString={short_ver}, CFBundleVersion={build_ver}")
               if build_ver != expected_build:
                   raise SystemExit(f"{bid} CFBundleVersion={build_ver} != {expected_build}")
+          distinct_short = sorted({sv for sv, _ in found.values()})
+          if len(distinct_short) != 1 or not distinct_short[0]:
+              raise SystemExit(f"CFBundleShortVersionString 不一致或为空: {sorted(found.items())}")
           PY
 
       - name: 上传归档门禁日志
@@ -238,14 +251,16 @@ jobs:
           ]
           def runtime_key(r):
               ver = tuple(int(x) for x in r.get("version", "0").split(".") if x.isdigit())
-              is_generic = r.get("identifier", "").count("-") <= 3
+              suffix = r.get("identifier", "").rsplit(".", 1)[-1]
+              is_generic = suffix.count("-") == 2
               return (ver, is_generic)
           runtimes.sort(key=runtime_key, reverse=True)
           def iphone_rank(d):
               name = d.get("name", "")
               m = re.search(r"iPhone\s+(\d+)", name)
               num = int(m.group(1)) if m else 0
-              return (1 if d.get("identifier", "").endswith("iPhone-18-Pro") else 0, num, name)
+              is_pro = 1 if "Pro" in name and "Max" not in name else 0
+              return (num, is_pro, name)
           for rt in runtimes:
               iphones = [
                   d for d in rt.get("supportedDeviceTypes", [])
