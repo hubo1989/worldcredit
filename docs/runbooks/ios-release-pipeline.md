@@ -17,9 +17,9 @@
 **GitHub 分支保护规则（`release/1.0` & `main`）：**
 - Require a pull request before merging（禁止直推）。
 - Require status checks to pass before merging（且 Require branches to be up to date）：
-  - `design-source`（设计源质量检查）
-  - `code-quality`（Web 端 `typecheck` / `lint` / `vitest` / `vinext build`）
-  - `ios-quality`（`swift test` / `xcodebuild test` / Release 未签名归档与零警告校验）
+  - `设计源质量（字段 / 几何 / Frame / Token / Candidate / 导出 / Python 回归）`（job id: `design-source`）
+  - `代码质量（typecheck / lint / test / build）`（job id: `code-quality`）
+  - `iOS 质量（swift test / xcodebuild test / Release 归档）`（job id: `ios-quality`）
 - Require conversation resolution before merging。
 - Do not allow bypassing the above settings / Restrict deletions & force pushes。
 

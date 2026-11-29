@@ -99,24 +99,32 @@ jobs:
   ios-quality:
     name: iOS 质量（swift test / xcodebuild test / Release 归档）
     runs-on: xcode-27
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
       - name: 选择 Xcode (>= 27.1)
         run: |
           selected=""
+          selected_ver="0"
           for app in /Applications/Xcode*.app; do
             [ -d "$app/Contents/Developer" ] || continue
             ver="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" 2>/dev/null || echo '0')"
             case "$ver" in
               27.[1-9]*|2[8-9].*|[3-9][0-9].*)
-                selected="$app/Contents/Developer"
+                if [ "$(printf '%s\n' "$ver" "$selected_ver" | sort -V | tail -n1)" = "$ver" ]; then
+                  selected="$app/Contents/Developer"
+                  selected_ver="$ver"
+                fi
                 ;;
             esac
           done
-          if [ -n "$selected" ]; then
-            sudo xcode-select -s "$selected"
+          if [ -z "$selected" ]; then
+            echo "未找到 >= 27.1 的 Xcode，已安装："
+            ls -d /Applications/Xcode*.app 2>/dev/null || true
+            exit 1
           fi
+          sudo xcode-select -s "$selected"
           xcodebuild -version
           swift --version
 
@@ -130,11 +138,12 @@ jobs:
       - name: Core 包单元测试（swift test）
         run: swift test --package-path ios/Packages/WorldCreditCore
 
-      - name: 生成 Xcode 工程并解析 SwiftPM 依赖
+      - name: 生成 Xcode 工程并校验 Package.resolved 一致性
         run: |
           xcodegen generate --spec ios/project.yml
           xcodebuild -project ios/WorldCredit.xcodeproj -scheme WorldCredit \
             -derivedDataPath "${RUNNER_TEMP}/wc-derived" -resolvePackageDependencies
+          diff -u ios/Package.resolved ios/WorldCredit.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 
       - name: 运行 iOS 单元与 UI 测试（xcodebuild test）
         run: |

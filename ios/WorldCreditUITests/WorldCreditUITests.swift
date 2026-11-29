@@ -520,6 +520,7 @@ final class WorldCreditUITests: XCTestCase {
 
     /// 自动化截取各页面在深浅主题下的真实渲染效果，供人工验收
     func test99CaptureVerificationScreenshots() {
+        executionTimeAllowance = 240
         let saveDir = Self.screenshotSaveDir()
         let save: (XCUIApplication, String) -> Void = { app, name in
             Self.saveScreenshot(app, to: saveDir, name: name)

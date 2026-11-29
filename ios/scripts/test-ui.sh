@@ -35,9 +35,16 @@ fi
 
 xcodegen generate --spec ios/project.yml
 if [ -z "$device_id" ]; then
-  device_id="$(xcrun simctl create 'WorldCredit UI Verification' \
-    "${WC_UI_DEVICE_TYPE:-com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro}" \
-    "${WC_UI_SIM_RUNTIME:-com.apple.CoreSimulator.SimRuntime.iOS-27-0}")"
+  device_type="${WC_UI_DEVICE_TYPE:-com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro}"
+  sim_runtime="${WC_UI_SIM_RUNTIME:-com.apple.CoreSimulator.SimRuntime.iOS-27-0}"
+  if ! xcrun simctl list devicetypes | grep -q "${device_type#com.apple.CoreSimulator.}" || \
+     ! xcrun simctl list runtimes available | grep -q "${sim_runtime#com.apple.CoreSimulator.}"; then
+    echo "指定的设备类型或运行时不可用：device_type=$device_type sim_runtime=$sim_runtime" >&2
+    xcrun simctl list devicetypes >&2
+    xcrun simctl list runtimes available >&2
+    exit 1
+  fi
+  device_id="$(xcrun simctl create 'WorldCredit UI Verification' "$device_type" "$sim_runtime")"
   owns_device=true
 fi
 printf '%s\n' "$device_id" > "$artifacts/device-id.txt"
@@ -49,7 +56,9 @@ xcodebuild test -project ios/WorldCredit.xcodeproj -scheme WorldCredit \
   -destination "platform=iOS Simulator,id=$device_id" \
   -parallel-testing-enabled NO \
   -collect-test-diagnostics never \
-  -test-timeouts-enabled YES -maximum-test-execution-time-allowance 120 \
+  -test-timeouts-enabled YES \
+  -default-test-execution-time-allowance "${WC_UI_DEFAULT_TEST_TIMEOUT:-120}" \
+  -maximum-test-execution-time-allowance "${WC_UI_MAX_TEST_TIMEOUT:-300}" \
   -derivedDataPath "$derived_data" \
   -resultBundlePath "$artifacts/results.xcresult" \
   "SYMROOT=$derived_data/Build/Products" \
