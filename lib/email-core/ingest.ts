@@ -1,4 +1,5 @@
 import { loadAiConfig } from './ai'
+import { hasUserAiConsent } from '../ai-consent.server'
 import {
   extractNestedBillMessages, loadHolderScope, resolveBillAttribution, syncBillingDayFromBill,
   syncCreditLimitFromBill, upsertBillForCard, type BillAttributionInput, type HolderScope,
@@ -245,6 +246,29 @@ async function parseGroup(
 export async function ingestStatementEmail(base: EmailIngestOptions): Promise<EmailIngestResult> {
   const { groups, nestedCount } = messageGroups(base.top)
   const result: EmailIngestResult = { billIds: [], draftIds: [], nestedCount, billingDayChanged: false, confidence: null, reason: null }
+  const aiConsentGranted = await hasUserAiConsent(base.db, base.userId)
+  if (!aiConsentGranted) {
+    // T2-13: 未同意或已撤回 AI 解析授权时，绝不向第三方 AI 发送任何文本/附件，
+    // 仅保存原始邮件与附件为待手动填写草稿。
+    const consentReason = '未开启 AI 智能解析授权，请手动核对填写'
+    for (const group of groups) {
+      const { message, files } = group
+      if (!files.length && !message.text.trim()) continue
+      const groupKey = await identity(base.userId, base.deliveryId, group.position)
+      result.reason ??= consentReason
+      result.draftIds.push(
+        ...await parkEmailDrafts({
+          base,
+          groupKey,
+          text: message.text,
+          files,
+          entries: [{ reason: consentReason }],
+          outcome: { status: 'parse_failed', error: consentReason },
+        }),
+      )
+    }
+    return result
+  }
   const [scope, autoCommit, config] = await Promise.all([
     loadHolderScope(base.db, base.userId), importPreference(base.db, base.userId), loadAiConfig(base.db),
   ])

@@ -25,6 +25,9 @@ export function updateHolder(...args: Parameters<typeof Server.updateHolder>) {
 export function mergeHolders(...args: Parameters<typeof Server.mergeHolders>) {
   return callRpc<typeof Server.mergeHolders>('holders', 'mergeHolders', ...args)
 }
+export function deleteHolder(...args: Parameters<typeof Server.deleteHolder>) {
+  return callRpc<typeof Server.deleteHolder>('holders', 'deleteHolder', ...args)
+}
 
 export function updateMyHolderAliases(...args: Parameters<typeof Server.updateMyHolderAliases>) {
   return callRpc<typeof Server.updateMyHolderAliases>('holders', 'updateMyHolderAliases', ...args)

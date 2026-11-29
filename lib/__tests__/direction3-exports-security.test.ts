@@ -13,7 +13,7 @@ import {
   sanitizeFilename,
   statementReportToCsv,
 } from '../export'
-import { MemberScopeError, guardFamilyExport, type MemberContext } from '../api/member-scope'
+import { guardFamilyExport, type MemberContext } from '../api/member-scope'
 import { exportFamilyCsvRows, getStatementReport } from '../api/exports.server'
 import { dispatchRpc } from '../api/rpc-dispatch'
 import { RPC_REGISTRY } from '../api/registry'
@@ -69,9 +69,10 @@ describe('direction 3 · CSV 防公式注入', () => {
 describe('direction 3 · 全家庭导出权限隔离', () => {
   const memberCtx: MemberContext = { userId: 'u2', role: 'member', holderIds: ['h2'] }
 
-  it('member 请求 scope=family 直接 403', () => {
-    expect(() => guardFamilyExport({ scope: 'family' }, memberCtx)).toThrow(MemberScopeError)
-    expect(() => guardFamilyExport({ scope: 'family' }, memberCtx)).toThrow(/全家庭/)
+  it('W1: scope=family 锁定为当前用户全部可访问持卡人（不跨账号）', () => {
+    const request: { scope: 'family'; holder_ids?: string[] } = { scope: 'family' }
+    guardFamilyExport(request, memberCtx)
+    expect(request.holder_ids).toEqual(['h2'])
   })
 
   it('member 请求非本人 holder_id 直接 403', () => {
@@ -80,15 +81,17 @@ describe('direction 3 · 全家庭导出权限隔离', () => {
     ).toThrow(/无权访问其他成员/)
   })
 
-  it('member 只绑定一个持卡人时自动补全 holder_id', () => {
-    const request: { scope: 'holder'; holder_id?: string } = { scope: 'holder' }
+  it('未传 holder_id 时锁定为当前用户全部可访问 holder_ids', () => {
+    const request: { scope: 'holder'; holder_id?: string; holder_ids?: string[] } = { scope: 'holder' }
     guardFamilyExport(request, memberCtx)
-    expect(request.holder_id).toBe('h2')
+    expect(request.holder_ids).toEqual(['h2'])
   })
 
-  it('member 绑定多个持卡人且未选择时拒绝（不默认取第一个）', () => {
+  it('多持卡人未传 holder_id 时锁定为本人所有 holder_ids', () => {
     const multiCtx: MemberContext = { userId: 'u2', role: 'member', holderIds: ['h2', 'h3'] }
-    expect(() => guardFamilyExport({ scope: 'holder' }, multiCtx)).toThrow(/请选择你自己的持卡人/)
+    const request: { scope: 'holder'; holder_ids?: string[] } = { scope: 'holder' }
+    guardFamilyExport(request, multiCtx)
+    expect(request.holder_ids).toEqual(['h2', 'h3'])
   })
 
   it('exports.* 在 RPC 注册表里显式声明 bindUser + memberGuard', () => {
@@ -160,8 +163,8 @@ describe('direction 3 · 报表导出与 RPC 分发', () => {
       INSERT INTO card_products (id, bank_id, bank_name, card_name, currency, payment_due_type, payment_due_value)
       VALUES ('cp1', 'bank1', '招商银行', '经典白', 'CNY', 'after_billing', 20);
       INSERT INTO card_holders (id, created_by, managed_by, name, auth_user_id) VALUES
-        ('h1', 'u1', 'u1', '管理员', 'u1'),
-        ('h2', 'u1', 'u1', '成员', 'u2');
+        ('h1', 'u1', 'u1', '管理员', NULL),
+        ('h2', 'u2', 'u2', '成员', NULL);
       INSERT INTO credit_accounts (id, holder_id, bank_id, bank_name, currency, statement_mode, quota_mode)
       VALUES ('acc1', 'h1', 'bank1', '招商银行', 'CNY', 'independent', 'independent'),
              ('acc2', 'h2', 'bank1', '招商银行', 'CNY', 'independent', 'independent');
@@ -255,7 +258,7 @@ describe('direction 3 · 报表导出与 RPC 分发', () => {
     expect(csv).toContain("' =1+1")
   })
 
-  it('成员请求 scope=family 经 dispatchRpc 返回 403', async () => {
+  it('成员请求 scope=family 经 dispatchRpc 仅返回本人持卡人，越权 holder_id 返回 403', async () => {
     const result = await dispatchRpc(
       'exports',
       'exportFamilyCsvRows',
@@ -263,12 +266,22 @@ describe('direction 3 · 报表导出与 RPC 分发', () => {
       { id: 'u2', email: 'member@example.com', name: null, role: 'member', created_at: '' },
     )
 
-    expect(result.ok).toBe(false)
-    expect(result.status).toBe(403)
-    expect(result.error).toContain('全家庭')
+    expect(result.ok).toBe(true)
+    const data = result.data as { rows: Record<string, string | number | null | undefined>[] }
+    expect(data.rows).toHaveLength(1)
+    expect(data.rows[0]['持卡人']).toBe('成员')
+
+    const denied = await dispatchRpc(
+      'exports',
+      'exportFamilyCsvRows',
+      [{ scope: 'holder', holder_id: 'h1', mode: 'monthly', period: '2026-11', table: 'bills' }],
+      { id: 'u2', email: 'member@example.com', name: null, role: 'member', created_at: '' },
+    )
+    expect(denied.ok).toBe(false)
+    expect(denied.status).toBe(403)
   })
 
-  it('管理员请求 scope=family 正常返回（memberGuard 只对成员生效）', async () => {
+  it('W1: 管理员请求 scope=family 同样严格隔离在本人名下（不看到成员数据）', async () => {
     const result = await dispatchRpc(
       'exports',
       'exportFamilyCsvRows',
@@ -278,7 +291,8 @@ describe('direction 3 · 报表导出与 RPC 分发', () => {
 
     expect(result.ok).toBe(true)
     const data = result.data as { rows: Record<string, string | number | null | undefined>[] }
-    expect(data.rows).toHaveLength(2)
+    expect(data.rows).toHaveLength(1)
+    expect(data.rows[0]['持卡人']).toBe('管理员')
   })
 
   it('成员导出自己的持卡人数据成功，且看不到管理员的持卡人', async () => {

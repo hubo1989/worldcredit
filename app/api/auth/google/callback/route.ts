@@ -1,9 +1,11 @@
 import { getDb } from '@/lib/db'
+import { hasColumns } from '@/lib/db/schema-capabilities'
 import { createSessionValue, sessionCookieHeader, type SessionUser } from '@/lib/session'
 import { isAdminEmail } from '@/lib/admin-emails'
 import { googleRedirectUri, resolveAuthOrigin } from '@/lib/auth-origin'
 import { clearOAuthStateCookie, verifyOAuthState } from '@/lib/oauth-state'
 import { verifyGoogleIdToken } from '@/lib/google-id-token'
+import { getOperationalSettings } from '@/lib/system-settings.server'
 
 export async function GET(request: Request) {
   const url = new URL(request.url)
@@ -70,31 +72,101 @@ export async function GET(request: Request) {
       console.warn(`[google-callback] ID token 校验失败: ${verified.reason}`)
       return Response.redirect(`${origin}/login?error=google_id_token_invalid`, 302)
     }
-    const { email, name, sub: googleId } = verified.identity
-
-    const db = getDb()
-    let user = await db
-      .prepare('SELECT id, email, name, role, created_at FROM users WHERE email = ?')
-      .bind(email)
-      .first<{ id: string; email: string; name: string | null; role: string; created_at: string }>()
-
-    if (!user) {
-      const id = crypto.randomUUID()
-      // 管理员身份只来自显式白名单，绝不因为「是新账号」就自动获得。
-      // 此前这里硬编码 'admin'，任何持有 Google 账号的人走完授权即拿到管理员，
-      // 从而可读全库账单并调 getSystemSettings 取走 AI 密钥。
-      const role = isAdminEmail(email) ? 'admin' : 'member'
-      await db
-        .prepare('INSERT INTO users (id, email, password_hash, name, role) VALUES (?, ?, ?, ?, ?)')
-        .bind(id, email, `google:${googleId}`, name || null, role)
-        .run()
-      user = { id, email, name: name || null, role, created_at: new Date().toISOString() }
+    const email = verified.identity.email.trim().toLowerCase()
+    const { name, sub: googleId } = verified.identity
+    const resolvedRole = isAdminEmail(email) ? 'admin' : 'member'
+    const opSettings = await getOperationalSettings()
+    if (opSettings.maintenance_mode.enabled && resolvedRole !== 'admin') {
+      return Response.redirect(`${origin}/login?error=maintenance_mode`, 302)
     }
 
-    // 会话角色一律以白名单为准，而不是照抄 users.role：白名单是唯一事实来源，
-    // 这样历史遗留的 admin 行（例如测试账号）在下次登录时会被自动降级，
-    // 不必等到有人手动改库。
-    const sessionUser: SessionUser = { id: user.id, email: user.email, name: user.name, role: isAdminEmail(user.email) ? 'admin' : 'member', created_at: user.created_at }
+    const db = getDb()
+    const [hasEmailVerified, hasGoogleSub, hasSessionEpoch] = await Promise.all([
+      hasColumns('users', ['email_verified_at']),
+      hasColumns('users', ['google_sub']),
+      hasColumns('users', ['session_epoch']),
+    ])
+    const cols = [
+      'id',
+      'email',
+      'name',
+      'role',
+      'created_at',
+      hasEmailVerified ? 'email_verified_at' : 'created_at AS email_verified_at',
+      hasGoogleSub ? 'google_sub' : 'NULL AS google_sub',
+      hasSessionEpoch ? 'session_epoch' : '1 AS session_epoch',
+    ].join(', ')
+
+    type CallbackUser = {
+      id: string
+      email: string
+      name: string | null
+      role: string
+      created_at: string
+      email_verified_at: string | null
+      google_sub: string | null
+      session_epoch: number | null
+    }
+
+    let user: CallbackUser | null = null
+    if (hasGoogleSub) {
+      user = await db
+        .prepare(`SELECT ${cols} FROM users WHERE google_sub = ? LIMIT 1`)
+        .bind(googleId)
+        .first<CallbackUser>()
+    }
+    if (!user) {
+      user = await db
+        .prepare(`SELECT ${cols} FROM users WHERE lower(email) = ? LIMIT 1`)
+        .bind(email)
+        .first<CallbackUser>()
+      if (user && hasEmailVerified && !user.email_verified_at) {
+        // T2-4 防抢注规则：同邮箱存在未验证密码账号时拒绝自动合并
+        return Response.redirect(`${origin}/login?error=email_unverified_conflict`, 302)
+      }
+      if (user && hasGoogleSub && !user.google_sub) {
+        await db.prepare('UPDATE users SET google_sub = ? WHERE id = ?').bind(googleId, user.id).run()
+      }
+    }
+
+    if (!user) {
+      if (!opSettings.allow_registration && resolvedRole !== 'admin') {
+        return Response.redirect(`${origin}/login?error=registration_closed`, 302)
+      }
+      const id = crypto.randomUUID()
+      const createdAt = new Date().toISOString()
+      if (hasEmailVerified && hasGoogleSub) {
+        await db
+          .prepare('INSERT INTO users (id, email, password_hash, name, role, created_at, email_verified_at, google_sub) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+          .bind(id, email, `google:${googleId}`, name || null, resolvedRole, createdAt, createdAt, googleId)
+          .run()
+      } else {
+        await db
+          .prepare('INSERT INTO users (id, email, password_hash, name, role) VALUES (?, ?, ?, ?, ?)')
+          .bind(id, email, `google:${googleId}`, name || null, resolvedRole)
+          .run()
+      }
+      user = {
+        id,
+        email,
+        name: name || null,
+        role: resolvedRole,
+        created_at: createdAt,
+        email_verified_at: createdAt,
+        google_sub: googleId,
+        session_epoch: 1,
+      }
+    }
+
+    const ep = typeof user.session_epoch === 'number' && user.session_epoch >= 1 ? user.session_epoch : 1
+    const sessionUser: SessionUser = {
+      id: user.id,
+      email: user.email,
+      name: user.name,
+      role: isAdminEmail(user.email) ? 'admin' : 'member',
+      created_at: user.created_at,
+      ...(hasSessionEpoch ? { ep } : {}),
+    }
     const cookieValue = await createSessionValue(sessionUser)
     console.log(`[google-callback] session issued for ${sessionUser.email} role=${sessionUser.role} cookieBytes=${cookieValue.length}`)
     const headers = new Headers()

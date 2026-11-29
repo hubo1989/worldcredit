@@ -1,7 +1,10 @@
 // app/api/sync/pull/route.ts — Incremental sync with optional authoritative recovery.
 
 import { getDb } from "@/lib/db";
-import { readSession, type SessionUser } from "@/lib/session";
+import { hasColumns } from "@/lib/db/schema-capabilities";
+import { buildHolderScopeSql } from "@/lib/api/member-scope";
+import { requireVerifiedActiveSession } from "@/lib/auth-guard.server";
+import type { SessionUser } from "@/lib/session";
 
 const DEFAULT_LIMIT = 500;
 const MAX_LIMIT = 1000;
@@ -20,67 +23,79 @@ const D1_MAX_BIND_PARAMS = 100;
 // role-aware scope (admin: created_by OR managed_by, member: auth_user_id) that
 // matches lib/opportunities/scope.server.ts.
 type OwnerPredicate = { sql: string; binds: unknown[] };
-type OwnerResolver = (session: SessionUser, scope: OwnerPredicate) => OwnerPredicate;
-
-/** `ch` is the card_holders alias every holder-scoped Phase 2 predicate joins on. */
-function holderScope(session: SessionUser): OwnerPredicate {
-  return session.role === "admin"
-    ? { sql: "(ch.created_by = ? OR ch.managed_by = ?)", binds: [session.id, session.id] }
-    : { sql: "ch.auth_user_id = ?", binds: [session.id] };
-}
+type OwnerResolver = (
+  session: SessionUser,
+  scope: OwnerPredicate,
+  opts: { privateBanksReady: boolean; privateProductsReady: boolean },
+) => OwnerPredicate | null;
 
 const SYNCABLE_TABLES = {
-  banks: { pk: "id", owner: null },
-  card_products: { pk: "id", owner: null },
+  banks: {
+    pk: "id",
+    owner: (session, _scope, opts) =>
+      opts.privateBanksReady
+        ? { sql: "(t.owner_user_id IS NULL OR t.owner_user_id = ?)", binds: [session.id] }
+        : null,
+  },
+  card_products: {
+    pk: "id",
+    owner: (session, _scope, opts) =>
+      opts.privateProductsReady
+        ? { sql: "(t.owner_user_id IS NULL OR t.owner_user_id = ?)", binds: [session.id] }
+        : null,
+  },
   benefits: { pk: "id", owner: null },
   promos: { pk: "id", owner: null },
   card_holders: {
     pk: "id",
-    owner: (session) => ({ sql: "t.managed_by = ?", binds: [session.id] }),
+    owner: (_session, scope) => ({
+      sql: scope.sql.replace(/\bch\./g, "t."),
+      binds: scope.binds,
+    }),
   },
   credit_accounts: {
     pk: "id",
-    owner: (session) => ({
+    owner: (_session, scope) => ({
       sql: `EXISTS (SELECT 1 FROM card_holders ch
-      WHERE ch.id = t.holder_id AND ch.managed_by = ?)`,
-      binds: [session.id],
+      WHERE ch.id = t.holder_id AND ${scope.sql})`,
+      binds: scope.binds,
     }),
   },
   credit_cards: {
     pk: "id",
-    owner: (session) => ({
+    owner: (_session, scope) => ({
       sql: `EXISTS (SELECT 1 FROM card_holders ch
-      WHERE ch.id = t.holder_id AND ch.managed_by = ?)`,
-      binds: [session.id],
+      WHERE ch.id = t.holder_id AND ${scope.sql})`,
+      binds: scope.binds,
     }),
   },
   bills: {
     pk: "id",
-    owner: (session) => ({
+    owner: (_session, scope) => ({
       sql: `EXISTS (SELECT 1 FROM credit_cards cc
       JOIN card_holders ch ON ch.id = cc.holder_id
-      WHERE cc.id = t.card_id AND ch.managed_by = ?)`,
-      binds: [session.id],
+      WHERE cc.id = t.card_id AND ${scope.sql})`,
+      binds: scope.binds,
     }),
   },
   bill_card_subtotals: {
     pk: "id",
-    owner: (session) => ({
+    owner: (_session, scope) => ({
       sql: `EXISTS (SELECT 1 FROM bills b
       JOIN credit_cards cc ON cc.id = b.card_id
       JOIN card_holders ch ON ch.id = cc.holder_id
-      WHERE b.id = t.bill_id AND ch.managed_by = ?)`,
-      binds: [session.id],
+      WHERE b.id = t.bill_id AND ${scope.sql})`,
+      binds: scope.binds,
     }),
   },
   payments: {
     pk: "id",
-    owner: (session) => ({
+    owner: (_session, scope) => ({
       sql: `EXISTS (SELECT 1 FROM bills b
       JOIN credit_cards cc ON cc.id = b.card_id
       JOIN card_holders ch ON ch.id = cc.holder_id
-      WHERE b.id = t.bill_id AND ch.managed_by = ?)`,
-      binds: [session.id],
+      WHERE b.id = t.bill_id AND ${scope.sql})`,
+      binds: scope.binds,
     }),
   },
   user_preferences: {
@@ -110,21 +125,21 @@ const SYNCABLE_TABLES = {
   // --- Direction 3: bill items, installments & merchant category rules (HUB-169) ---
   bill_items: {
     pk: "id",
-    owner: (session) => ({
+    owner: (_session, scope) => ({
       sql: `EXISTS (SELECT 1 FROM bills b
       JOIN credit_cards cc ON cc.id = b.card_id
       JOIN card_holders ch ON ch.id = cc.holder_id
-      WHERE b.id = t.bill_id AND ch.managed_by = ?)`,
-      binds: [session.id],
+      WHERE b.id = t.bill_id AND ${scope.sql})`,
+      binds: scope.binds,
     }),
   },
   installment_plans: {
     pk: "id",
-    owner: (session) => ({
+    owner: (_session, scope) => ({
       sql: `EXISTS (SELECT 1 FROM credit_cards cc
       JOIN card_holders ch ON ch.id = cc.holder_id
-      WHERE cc.id = t.card_id AND ch.managed_by = ?)`,
-      binds: [session.id],
+      WHERE cc.id = t.card_id AND ${scope.sql})`,
+      binds: scope.binds,
     }),
   },
   merchant_category_rules: {
@@ -291,13 +306,20 @@ function isEntityTarget(value: unknown): value is EntityTarget {
 }
 
 export async function POST(request: Request) {
-  const session = await readSession(request);
-  if (!session) {
-    return Response.json({ error: "未登录" }, { status: 401 });
+  const guard = await requireVerifiedActiveSession(request, { isWrite: false });
+  if (!guard.ok) {
+    return guard.response;
   }
+  const session = guard.session;
+  const syncEpoch = guard.syncEpoch;
 
   const parsed: unknown = await request.json().catch(() => ({}));
   const body = isRecord(parsed) ? parsed : {};
+  const clientSyncEpoch =
+    typeof body.client_sync_epoch === "number" && Number.isInteger(body.client_sync_epoch)
+      ? body.client_sync_epoch
+      : null;
+  const resetRequired = clientSyncEpoch !== null && clientSyncEpoch < syncEpoch;
   const reconcile = body.reconcile === undefined ? [] : body.reconcile;
   if (
     !Array.isArray(reconcile) ||
@@ -367,11 +389,17 @@ export async function POST(request: Request) {
   const rowsByKey = new Map<string, Record<string, unknown>>();
   const batchMeta: Array<{ tbl: SyncTable; pk: readonly string[] }> = [];
   const batchStatements: D1PreparedStatement[] = [];
-  const scope = holderScope(session);
+  const [scopeSqlObj, privateBanksReady, privateProductsReady] = await Promise.all([
+    buildHolderScopeSql("ch", session.id),
+    hasColumns("banks", ["owner_user_id"]),
+    hasColumns("card_products", ["owner_user_id"]),
+  ]);
+  const scope: OwnerPredicate = { sql: scopeSqlObj.sql, binds: scopeSqlObj.params };
+  const ownerOpts = { privateBanksReady, privateProductsReady };
   for (const [tbl, ids] of targetsByTable) {
     const pkCols = pkColumns(tbl);
     const owner = SYNCABLE_TABLES[tbl].owner;
-    const ownerClause = owner ? owner(session, scope) : null;
+    const ownerClause = owner ? owner(session, scope, ownerOpts) : null;
     const ownerBinds = ownerClause?.binds ?? [];
     const colsPerRow = pkCols.length;
     // ownerBinds reserve slots on every chunk; the remainder is split across rows.
@@ -412,7 +440,11 @@ export async function POST(request: Request) {
     const batchResults = await db.batch<Record<string, unknown>>(batchStatements);
     for (let i = 0; i < batchResults.length; i++) {
       const { tbl, pk } = batchMeta[i];
-      for (const row of batchResults[i].results ?? []) {
+      for (const rawRow of batchResults[i].results ?? []) {
+        const row =
+          tbl === "banks" && typeof rawRow.display_name === "string" && rawRow.display_name
+            ? { ...rawRow, name: rawRow.display_name }
+            : rawRow;
         const key =
           pk.length === 1 ? String(row[pk[0]]) : JSON.stringify(pk.map((col) => row[col]));
         rowsByKey.set(`${tbl}:${key}`, row);
@@ -428,6 +460,8 @@ export async function POST(request: Request) {
   return Response.json({
     cursor: maxSeq,
     has_more: hasMore,
+    sync_epoch: syncEpoch,
+    reset_required: resetRequired,
     changes,
     server_time: new Date().toISOString(),
   });

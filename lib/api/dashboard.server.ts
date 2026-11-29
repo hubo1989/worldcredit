@@ -1,4 +1,5 @@
 import { query } from '../db'
+import { hasColumns } from '../db/schema-capabilities'
 
 export interface DashboardStats {
   totalUsers: number
@@ -69,11 +70,13 @@ export interface CardProductStat {
 }
 
 export async function getCardProductStats(): Promise<CardProductStat[]> {
+  const hasOwner = await hasColumns('card_products', ['owner_user_id'])
   const { data, error } = await query<CardProductStat>(`
     SELECT cp.id, cp.bank_name, cp.card_name, cp.currency, cp.annual_fee, cp.annual_fee_waiver,
            COUNT(cc.id) AS card_count
     FROM card_products cp
     LEFT JOIN credit_cards cc ON cc.card_product_id = cp.id
+    ${hasOwner ? 'WHERE cp.owner_user_id IS NULL' : ''}
     GROUP BY cp.id
     ORDER BY cp.bank_name
   `)

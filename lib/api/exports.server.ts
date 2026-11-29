@@ -37,9 +37,11 @@ export const EXPORT_TABLES = [
 export type ExportTable = (typeof EXPORT_TABLES)[number]
 
 export interface FamilyExportRequest {
-  /** family = 全家庭（仅管理员）；holder = 单持卡人。 */
+  /** family = 当前用户可访问的全部持卡人；holder = 单持卡人。 */
   scope?: 'family' | 'holder'
   holder_id?: string
+  /** 服务端守卫注入的持卡人作用域列表，禁止全库 null 扫描。 */
+  holder_ids?: string[]
   mode?: 'monthly' | 'annual'
   /** monthly: YYYY-MM；annual: YYYY。 */
   period?: string
@@ -365,9 +367,11 @@ async function loadInstallments(ctx: ReportContext): Promise<StatementInstallmen
 }
 
 async function loadPayables(ctx: ReportContext, userId: string): Promise<StatementPayable[]> {
+  if (!userId) return []
   const today = getLocalTodayString('Asia/Shanghai')
   const todayObj = new Date(`${today}T00:00:00`)
-  const rows = await queryWithHolders<{
+  const singleHolder = ctx.holderIds && ctx.holderIds.length === 1 ? ctx.holderIds[0] : null
+  const { data: rawRows, error: payablesError } = await query<{
     id: string
     holder_id: string | null
     holder_name: string | null
@@ -381,25 +385,17 @@ async function loadPayables(ctx: ReportContext, userId: string): Promise<Stateme
     due_month: number | null
     created_by: string
   }>(
-    // 固定支出按 created_by / holder_id 双维度过滤，与现金流预测同一隐私口径。
-    null,
-    () => `SELECT rp.*, ch.name AS holder_name
+    `SELECT rp.*, ch.name AS holder_name
      FROM recurring_payables rp
      LEFT JOIN card_holders ch ON ch.id = rp.holder_id
      WHERE rp.is_active = 1
-       AND (
-         (? IS NULL AND rp.created_by = ?)
-         OR (? IS NOT NULL AND (rp.holder_id = ? OR (rp.created_by = ? AND rp.holder_id IS NULL)))
-       )
+       AND rp.created_by = ?
+       AND (? IS NULL OR rp.holder_id = ? OR rp.holder_id IS NULL)
      ORDER BY rp.due_day`,
-    [
-      ctx.holderIds ? ctx.holderIds[0] : null,
-      userId,
-      ctx.holderIds ? ctx.holderIds[0] : null,
-      ctx.holderIds ? ctx.holderIds[0] : null,
-      userId,
-    ],
+    [userId, singleHolder, singleHolder],
   )
+  if (payablesError) throw new Error(payablesError.message)
+  const rows = rawRows || []
   if (rows.length === 0) return []
 
   const payableIds = rows.map(row => row.id)
@@ -456,7 +452,11 @@ async function collectReport(
 ): Promise<FamilyStatementReport> {
   const range = resolvePeriod(req)
   const displayCurrency = normalizeCurrencyOrDefault(req.display_currency, 'CNY')
-  const holderIds = req.holder_id ? [req.holder_id] : null
+  const holderIds = Array.isArray(req.holder_ids)
+    ? req.holder_ids
+    : req.holder_id
+      ? [req.holder_id]
+      : null
   const rates: FxRates | null = await fetchRates()
   const ctx: ReportContext = { range, holderIds, displayCurrency, rates }
 
@@ -511,6 +511,7 @@ async function collectReport(
     from_month: range.startMonth,
     to_month: range.endMonth,
     holder_id: req.holder_id,
+    holder_ids: holderIds ?? undefined,
     display_currency: displayCurrency,
   })
 
@@ -716,7 +717,11 @@ async function loadUsageRows(
   req: FamilyExportRequest,
   _userId: string,
 ): Promise<{ headers: string[]; rows: Record<string, string | number | null | undefined>[] }> {
-  const holderIds = req.holder_id ? [req.holder_id] : null
+  const holderIds = Array.isArray(req.holder_ids)
+    ? req.holder_ids
+    : req.holder_id
+      ? [req.holder_id]
+      : null
   if (table === 'benefit_usages') {
     const rows = await queryWithHolders<{
       used_at: string

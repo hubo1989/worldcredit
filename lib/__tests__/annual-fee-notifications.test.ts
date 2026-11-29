@@ -8,6 +8,7 @@ import { setDb } from '../db/client'
 import { formatMoneySingle } from '../notifications.shared'
 import { buildDailyNotificationCandidates, ensureDailyNotificationsForUser } from '../notifications-engine.server'
 import { createOpportunityDb, SQLITE_D1_MIGRATIONS_DIR, type SqliteD1 } from './helpers/sqlite-d1'
+import { ensureW1W2Schema } from './helpers/w1-w2-migrations'
 
 const { sendPush, sendApns, fetchRates } = vi.hoisted(() => ({
   sendPush: vi.fn(), sendApns: vi.fn(), fetchRates: vi.fn(),
@@ -83,6 +84,7 @@ let d1: D1Database
 describe('年费续卡决策通知', () => {
   beforeEach(() => {
     db = createOpportunityDb()
+    ensureW1W2Schema(db)
     d1 = db as unknown as D1Database
     setDb(d1)
     sendPush.mockReset().mockResolvedValue({ statusCode: 201 })
@@ -94,9 +96,11 @@ describe('年费续卡决策通知', () => {
         ('member', 'member@example.test', 'x', 'member'),
         ('other', 'other@example.test', 'x', 'admin');
       INSERT INTO card_holders (id, created_by, managed_by, name, auth_user_id) VALUES
-        ('family', 'admin', 'admin', 'Family', 'member'),
+        ('family', 'admin', 'admin', 'Family', NULL),
         ('only-admin', 'member', 'admin', 'Admin', NULL),
         ('different', 'other', 'other', 'Other', 'admin');
+      INSERT INTO holder_shares (id, holder_id, grantee_user_id, granted_by_user_id, permission, status) VALUES
+        ('share-family-member', 'family', 'member', 'admin', 'read', 'active');
       INSERT INTO card_products (
         id, bank_name, card_name, annual_fee, annual_fee_cycle_type, annual_fee_waiver_rules_json
       ) VALUES ('p', '发卡行', '白金卡', 3600, 'anniversary_issued',

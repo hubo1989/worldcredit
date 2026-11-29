@@ -13,6 +13,33 @@
 import { getDb } from './client'
 
 let cache = new WeakMap<object, Map<string, Promise<Set<string>>>>()
+let tableExistsCache = new WeakMap<object, Map<string, Promise<boolean>>>()
+
+/** 探测表是否存在（按 D1Database 实例缓存，供并行分支兼容尚未合入的迁移）。 */
+export async function hasTable(table: string, dbOverride?: D1Database): Promise<boolean> {
+  const db = dbOverride ?? getDb()
+  let perDb = tableExistsCache.get(db as unknown as object)
+  if (!perDb) {
+    perDb = new Map<string, Promise<boolean>>()
+    tableExistsCache.set(db as unknown as object, perDb)
+  }
+  const cached = perDb.get(table)
+  if (cached) return cached
+
+  const pending = (async () => {
+    try {
+      const row = await db
+        .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1")
+        .bind(table)
+        .first<{ ok: number }>()
+      return !!row
+    } catch {
+      return false
+    }
+  })()
+  perDb.set(table, pending)
+  return pending
+}
 
 /** 读取某张表的列名集合（探测失败时返回空集，调用方按「列不存在」降级）。 */
 export async function tableColumns(table: string): Promise<Set<string>> {
@@ -50,4 +77,5 @@ export async function hasColumns(table: string, columns: readonly string[]): Pro
 /** 测试侧清空缓存（同一进程内重复初始化数据库时使用）。 */
 export function resetSchemaCapabilityCache(): void {
   cache = new WeakMap()
+  tableExistsCache = new WeakMap()
 }

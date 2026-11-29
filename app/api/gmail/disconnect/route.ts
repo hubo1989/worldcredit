@@ -2,7 +2,7 @@
 //
 // HUB-156 扩展（HUB-154 §3.3(3)）：可选 body { connectionId? }。
 // 传 connectionId 只删该邮箱及其专属 R2 前缀；省略保持旧行为（断开全部）。
-import { readSession } from "@/lib/session";
+import { requireVerifiedActiveSession } from "@/lib/auth-guard.server";
 import {
   disconnectGmail,
   disconnectGmailConnection,
@@ -11,10 +11,9 @@ import { MemberScopeError } from "@/lib/api/member-scope";
 import { RpcDomainError } from "@/lib/api/errors";
 
 export async function POST(request: Request) {
-  const session = await readSession(request);
-  if (!session) {
-    return Response.json({ error: "未登录" }, { status: 401 });
-  }
+  const guard = await requireVerifiedActiveSession(request, { isWrite: true });
+  if (!guard.ok) return guard.response;
+  const session = guard.session;
   try {
     const body = (await request.json().catch(() => ({}))) as { connectionId?: string };
     const connectionId =

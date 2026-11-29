@@ -115,6 +115,13 @@ describe("RPC registry contract", () => {
     ["gmail-ledger", "getGmailLedgerBanks"],
     ["sync-gmail", "syncGmailLedgerToCardsAndBills"],
     ["holders", "createHolder"],
+    // W1: 本人持卡人编辑/合并/删除、删卡、删账单、私有银行已开放给所有用户（带严格所有权守卫）
+    ["holders", "updateHolder"],
+    ["holders", "mergeHolders"],
+    ["holders", "deleteHolder"],
+    ["cards", "deleteCard"],
+    ["bills", "deleteBill"],
+    ["banks", "createPrivateBank"],
     // 方向 4：消费前推荐与年费 ROI 必须绑定本人持卡人范围
     ["recommendations", "getCardRecommendations"],
     ["recommendations", "getFamilyAnnualFeeRoi"],
@@ -122,8 +129,6 @@ describe("RPC registry contract", () => {
   ];
 
   const ADMIN_ONLY: Array<[string, string]> = [
-    ["holders", "updateHolder"],
-    ["holders", "mergeHolders"],
     ["promos", "createUserPromo"],
     ["emailBills", "syncEmailBillToAccount"],
     ["admin", "getSystemSettings"],

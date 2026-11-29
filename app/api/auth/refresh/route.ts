@@ -2,8 +2,11 @@
 // 一次性轮换：旧 refresh token 移入墓碑，响应携带新的。
 // 公开入口按客户端 IP 简单限流（复用 auth_login_attempts 的窗口机制）。
 import { getDb } from "@/lib/db";
+import { hasColumns } from "@/lib/db/schema-capabilities";
+import { isAdminEmail } from "@/lib/admin-emails";
 import { createSessionValue, SESSION_TTL_SECONDS, type SessionUser } from "@/lib/session";
 import { rotateRefreshToken } from "@/lib/refresh-tokens.server";
+import { checkMaintenanceMode } from "@/lib/auth-guard.server";
 
 const NO_STORE_HEADERS = { "Cache-Control": "no-store" };
 
@@ -55,15 +58,37 @@ export async function POST(request: Request) {
       return Response.json({ error: "refresh token 无效或已过期" }, { status: 401, headers: NO_STORE_HEADERS });
     }
 
+    const hasSessionEpoch = await hasColumns("users", ["session_epoch"]);
     const row = await getDb()
-      .prepare("SELECT id, email, name, role, created_at FROM users WHERE id = ?")
+      .prepare(
+        `SELECT id, email, name, role, created_at${hasSessionEpoch ? ", session_epoch" : ""} FROM users WHERE id = ?`,
+      )
       .bind(rotated.userId)
-      .first<{ id: string; email: string; name: string | null; role: "admin" | "member"; created_at: string }>();
+      .first<{
+        id: string;
+        email: string;
+        name: string | null;
+        role: "admin" | "member";
+        created_at: string;
+        session_epoch?: number | null;
+      }>();
     if (!row) {
       return Response.json({ error: "用户不存在" }, { status: 401, headers: NO_STORE_HEADERS });
     }
 
-    const user: SessionUser = { id: row.id, email: row.email, name: row.name, role: row.role, created_at: row.created_at };
+    const resolvedRole = isAdminEmail(row.email) ? "admin" : "member";
+    const maint = await checkMaintenanceMode(resolvedRole);
+    if (maint) return maint;
+
+    const ep = typeof row.session_epoch === "number" && row.session_epoch >= 1 ? row.session_epoch : 1;
+    const user: SessionUser = {
+      id: row.id,
+      email: row.email,
+      name: row.name,
+      role: resolvedRole,
+      created_at: row.created_at,
+      ...(hasSessionEpoch ? { ep } : {}),
+    };
     const token = await createSessionValue(user);
     return Response.json(
       { token, token_type: "Bearer", expires_in: SESSION_TTL_SECONDS, user, refresh_token: rotated.rotatedToken },

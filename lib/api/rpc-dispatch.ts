@@ -71,10 +71,10 @@ export async function dispatchRpc(
   const impl = entry.impl as (...args: unknown[]) => unknown;
   const finalArgs = bindEntryArgs(args, entry, session);
 
-  // Member isolation: resolve bound holders, validate args, and prepare the
-  // response filter. Admins skip all of this.
+  // User isolation (W1 / T1-3): every non-admin RPC runs the exact same
+  // ownership guards and response filters for both `admin` and `member`.
   let memberCtx: MemberContext | null = null;
-  if (session.role === "member") {
+  if (!entry.admin) {
     memberCtx = await buildMemberContext(session);
     if (entry.memberGuard) {
       try {
@@ -82,6 +82,15 @@ export async function dispatchRpc(
       } catch (err) {
         if (err instanceof MemberScopeError) {
           return { ok: false, error: err.message, status: 403 };
+        }
+        if (err instanceof OpportunityError || err instanceof RpcDomainError) {
+          return {
+            ok: false,
+            error: err.message,
+            code: err.code,
+            details: err.details,
+            status: err.status,
+          };
         }
         throw err;
       }

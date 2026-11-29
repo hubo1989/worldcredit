@@ -109,18 +109,24 @@ describe("explicit bill business errors on the RPC and sync surfaces", () => {
     { input: { ...payment, paid_at: "2026-02-30" }, status: 400, code: "VALIDATION_FAILED" },
     { input: { ...payment, channel: {} }, status: 400, code: "VALIDATION_FAILED" },
     { input: { ...payment, note: [] }, status: 400, code: "VALIDATION_FAILED" },
-    { input: { ...payment, bill_id: "missing" }, status: 404, code: "NOT_FOUND" },
+    // W1: missing bill fails closed at ownership guard (403) for all roles to prevent ID enumeration
+    { input: { ...payment, bill_id: "missing" }, status: 403, code: undefined },
     { input: { ...payment, amount: 1001 }, status: 409, code: "CONFLICT" },
   ])("maps recordPayment business refusal to $status/$code", async ({ input, status, code }) => {
     const response = await rpc("recordPayment", [input]);
     expect(response.status).toBe(status);
-    expect(await response.json()).toMatchObject({
-      data: null,
-      code,
-      error: expect.any(String),
-      details: {},
-      request_id: expect.any(String),
-    });
+    const body = await response.json();
+    if (code) {
+      expect(body).toMatchObject({
+        data: null,
+        code,
+        error: expect.any(String),
+        details: {},
+        request_id: expect.any(String),
+      });
+    } else {
+      expect(body).toMatchObject({ data: null, error: expect.any(String) });
+    }
     expect(db.raw.prepare("SELECT COUNT(*) AS n FROM payments").get()).toEqual({ n: 0 });
   });
 
@@ -129,11 +135,17 @@ describe("explicit bill business errors on the RPC and sync surfaces", () => {
     { args: ["bill", "100"], status: 400, code: "VALIDATION_FAILED" },
     { args: ["bill"], status: 400, code: "VALIDATION_FAILED" },
     { args: ["", 100], status: 400, code: "VALIDATION_FAILED" },
-    { args: ["missing", 100], status: 404, code: "NOT_FOUND" },
+    // W1: missing bill fails closed at ownership guard (403) for all roles to prevent ID enumeration
+    { args: ["missing", 100], status: 403, code: undefined },
   ])("maps amount override business refusal to $status/$code", async ({ args, status, code }) => {
     const response = await rpc("setBillAmountOverride", args);
     expect(response.status).toBe(status);
-    expect(await response.json()).toMatchObject({ data: null, code });
+    const body = await response.json();
+    if (code) {
+      expect(body).toMatchObject({ data: null, code });
+    } else {
+      expect(body).toMatchObject({ data: null, error: expect.any(String) });
+    }
     expect(db.raw.prepare("SELECT bill_amount_override FROM bills WHERE id='bill'").get()).toEqual({
       bill_amount_override: null,
     });

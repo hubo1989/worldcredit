@@ -1,18 +1,27 @@
 // app/api/rpc/[module]/[fn]/route.ts — HTTP entry point for the named RPC API.
 
-import { readSession } from "@/lib/session";
+import { requireVerifiedActiveSession } from "@/lib/auth-guard.server";
 import { dispatchRpc, rpcErrorResponseBody } from "@/lib/api/rpc-dispatch";
+
+const READ_ONLY_PREFIXES = ["get", "list", "has", "export", "preview"];
+
+function isReadOnlyRpc(fn: string): boolean {
+  return READ_ONLY_PREFIXES.some((prefix) => fn.startsWith(prefix));
+}
 
 export async function POST(
   request: Request,
   { params }: { params: Promise<{ module: string; fn: string }> },
 ) {
-  const session = await readSession(request);
-  if (!session) {
-    return Response.json({ error: "未登录" }, { status: 401 });
-  }
-
   const { module, fn } = await params;
+
+  const guard = await requireVerifiedActiveSession(request, {
+    isWrite: !isReadOnlyRpc(fn),
+  });
+  if (!guard.ok) {
+    return guard.response;
+  }
+  const session = guard.session;
 
   const contentLength = Number(request.headers.get("Content-Length") ?? "0");
   if (contentLength > 1_000_000) {

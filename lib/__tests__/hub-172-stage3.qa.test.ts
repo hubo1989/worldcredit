@@ -56,8 +56,8 @@ describe('HUB-172 Stage 3 integration', () => {
       INSERT INTO users (id, email, password_hash) VALUES
         ('qa-admin', 'admin@example.test', 'hash'), ('qa-member', 'member@example.test', 'hash');
       INSERT INTO card_holders (id, created_by, managed_by, name, auth_user_id) VALUES
-        ('holder-a', 'qa-admin', 'qa-admin', 'Admin holder', 'qa-admin'),
-        ('holder-b', 'qa-admin', 'qa-member', 'Member holder', 'qa-member');
+        ('holder-a', 'qa-admin', 'qa-admin', 'Admin holder', NULL),
+        ('holder-b', 'qa-admin', 'qa-admin', 'Second holder', NULL);
       INSERT INTO banks (id, name) VALUES ('qa-bank', 'QA bank');
       INSERT INTO card_products (id, bank_id, bank_name, card_name, currency, payment_due_type, payment_due_value)
         VALUES ('usd', 'qa-bank', 'QA bank', 'USD card', 'USD', 'after_billing', 20),
@@ -283,11 +283,14 @@ describe('HUB-172 Stage 3 integration', () => {
     expect(webFinance.statementReportToCsv(report)).toContain('USD')
   })
 
-  it('成员只能读取自己名下的预测和报表，整户请求返回 403', async () => {
+  it('成员只能读取自己名下的预测和报表，越权他人持卡人返回 403', async () => {
+    db.exec("UPDATE card_holders SET managed_by = 'qa-member' WHERE id = 'holder-b'")
     const forecast = await dispatchRpc('analytics', 'getCashflowForecast', [{ horizon_days: 30 }], member)
     expect(forecast).toMatchObject({ status: 200, data: { timeline: [expect.objectContaining({ ref_id: 'bill-b' })] } })
     const family = await dispatchRpc('exports', 'getStatementReport', [monthly], member)
-    expect(family.status).toBe(403)
+    expect(family).toMatchObject({ status: 200, data: { bills: [expect.objectContaining({ holder_id: 'holder-b' })] } })
+    const forbidden = await dispatchRpc('exports', 'getStatementReport', [{ ...monthly, scope: 'holder', holder_id: 'holder-a' }], member)
+    expect(forbidden.status).toBe(403)
     const own = await dispatchRpc('exports', 'getStatementReport', [{ ...monthly, scope: 'holder', holder_id: 'holder-b' }], member)
     expect(own).toMatchObject({ status: 200, data: { bills: [expect.objectContaining({ holder_id: 'holder-b' })] } })
   })

@@ -1,4 +1,5 @@
 import { getDb, uuid } from '@/lib/db'
+import { hasColumns, hasTable } from '@/lib/db/schema-capabilities'
 import { pbkdf2Hash } from '@/lib/auth-crypto'
 import {
   createSessionValue,
@@ -8,6 +9,14 @@ import {
 } from '@/lib/session'
 import { isAdminEmail } from '@/lib/admin-emails'
 import { prepareIssueRefreshToken } from '@/lib/refresh-tokens.server'
+import { checkMaintenanceMode } from '@/lib/auth-guard.server'
+import { getOperationalSettings } from '@/lib/system-settings.server'
+import {
+  checkIpRegisterRateLimit,
+  createAuthVerificationCode,
+  normalizeEmailInput,
+} from '@/lib/auth-codes.server'
+import { isEmailSuppressed, sendTransactionalEmail } from '@/lib/email/sender.server'
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' }
 
@@ -25,53 +34,111 @@ export async function POST(request: Request) {
       issue_token?: unknown
     }
     const issueToken = body.issue_token === true
-    const email = typeof body.email === 'string' ? body.email.trim() : ''
+    const rawEmail = typeof body.email === 'string' ? body.email.trim() : ''
     const password = typeof body.password === 'string' ? body.password : ''
-    const name = typeof body.name === 'string' ? body.name : null
+    const name = typeof body.name === 'string' ? body.name.trim() || null : null
 
-    if (!email || !password) {
+    if (!rawEmail || !password) {
       return Response.json(
         { error: '缺少邮箱或密码' },
         { status: 400, headers: withHeaders() }
       )
     }
+
+    const email = normalizeEmailInput(rawEmail)
+    if (!email) {
+      return Response.json(
+        { error: '邮箱格式不正确', code: 'VALIDATION_FAILED' },
+        { status: 400, headers: withHeaders() }
+      )
+    }
+    if (password.length < 6 || password.length > 128) {
+      return Response.json(
+        { error: '密码长度须在 6–128 个字符之间', code: 'VALIDATION_FAILED' },
+        { status: 400, headers: withHeaders() }
+      )
+    }
+
+    const role = isAdminEmail(email) ? 'admin' : 'member'
+
+    // T2-7: 维护模式与注册开关守卫（管理员邮箱豁免）
+    const maint = await checkMaintenanceMode(role)
+    if (maint) return maint
+
+    const opSettings = await getOperationalSettings()
+    if (!opSettings.allow_registration && role !== 'admin') {
+      return Response.json(
+        { error: '当前暂未开放新用户注册，如有疑问请联系客服支持', code: 'REGISTRATION_CLOSED' },
+        { status: 403, headers: withHeaders() }
+      )
+    }
+
+    const ipRate = await checkIpRegisterRateLimit(request)
+    if (!ipRate.allowed) {
+      return Response.json(
+        { error: '注册请求过于频繁，请稍后再试', code: 'RATE_LIMITED' },
+        { status: 429, headers: withHeaders({ 'Retry-After': String(ipRate.retryAfter) }) }
+      )
+    }
+
+    if (await isEmailSuppressed(email)) {
+      return Response.json(
+        { error: '该邮箱因退信或投诉已被限制投递，请更换其他邮箱地址', code: 'EMAIL_SUPPRESSED' },
+        { status: 400, headers: withHeaders() }
+      )
+    }
+
     const db = getDb()
-    const existing = await db.prepare('SELECT id FROM users WHERE email = ?').bind(email).first()
+    const existing = await db
+      .prepare('SELECT id FROM users WHERE lower(email) = ? LIMIT 1')
+      .bind(email)
+      .first()
     if (existing) {
       return Response.json(
         { error: '该邮箱已注册' },
         { status: 409, headers: withHeaders() }
       )
     }
-    // Admin is granted only from the explicit allowlist. The previous
-    // "first row in the table wins" bootstrap was a race: two concurrent
-    // registrations on an empty database both read n=0 and both became admin,
-    // and it re-armed on every fresh database.
-    const role = isAdminEmail(email) ? 'admin' : 'member'
+
+    const [hasEmailVerified, hasSessionEpoch, hasCodesTable] = await Promise.all([
+      hasColumns('users', ['email_verified_at']),
+      hasColumns('users', ['session_epoch']),
+      hasTable('auth_verification_codes'),
+    ])
+
     const hash = await pbkdf2Hash(password)
     const id = uuid()
     const createdAt = new Date().toISOString()
-    const user: SessionUser = { id, email, name: name || null, role, created_at: createdAt }
-    // createSessionValue 仅依赖本地构建的 user，不涉及 DB：先签发再入库，
-    // 签名失败时直接走 500 分支且库中尚无用户行，避免孤儿账号重试恒 409
+    const user: SessionUser = {
+      id,
+      email,
+      name,
+      role,
+      created_at: createdAt,
+      ...(hasSessionEpoch ? { ep: 1 } : {}),
+    }
     const token = await createSessionValue(user)
-    const insertUserStmt = db
-      .prepare(
-        'INSERT INTO users (id, email, password_hash, name, role, created_at) VALUES (?, ?, ?, ?, ?, ?)'
-      )
-      .bind(id, email, hash, name || null, role, createdAt)
+    const insertUserStmt = hasEmailVerified
+      ? db
+          .prepare(
+            'INSERT INTO users (id, email, password_hash, name, role, created_at, email_verified_at) VALUES (?, ?, ?, ?, ?, ?, NULL)'
+          )
+          .bind(id, email, hash, name, role, createdAt)
+      : db
+          .prepare(
+            'INSERT INTO users (id, email, password_hash, name, role, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+          )
+          .bind(id, email, hash, name, role, createdAt)
+
     const preparedRefresh = issueToken ? await prepareIssueRefreshToken(id) : null
     try {
       if (preparedRefresh) {
-        // 与 INSERT users 放入同一 db.batch（D1 隐式事务），任一失败整批回滚，消除孤儿账号窗口
         await db.batch([insertUserStmt, preparedRefresh.statement])
       } else {
         await insertUserStmt.run()
       }
     } catch (insertErr) {
       const msg = insertErr instanceof Error ? insertErr.message : String(insertErr)
-      // users.email 为内联 UNIQUE，D1 固定报 "UNIQUE constraint failed: users.email"；
-      // 其余 users 表（如 users.id）或 refresh token 约束冲突继续抛出走 500
       if (msg.includes('UNIQUE constraint failed: users.email')) {
         return Response.json(
           { error: '该邮箱已注册' },
@@ -81,15 +148,41 @@ export async function POST(request: Request) {
       throw insertErr
     }
 
+    // T2-2: 0047 迁移后生成 6 位验证码并经 D8 发信服务投递
+    let verificationRequired = false
+    if (hasEmailVerified && hasCodesTable) {
+      verificationRequired = true
+      try {
+        const issued = await createAuthVerificationCode({
+          email,
+          userId: id,
+          purpose: 'register_verify',
+          request,
+        })
+        await sendTransactionalEmail({
+          to: email,
+          userId: id,
+          template: 'register_verify',
+          code: issued.code,
+          expiresMinutes: 10,
+        })
+      } catch (mailErr) {
+        console.warn('[register] Verification email dispatch failed:', mailErr)
+      }
+    }
+
+    const responseUser = verificationRequired ? { ...user, email_verified: false } : user
+    const verificationPayload = verificationRequired ? { verification_required: true } : {}
+
     if (preparedRefresh) {
-      // App 端静默续期凭据：原文仅此一次下发（库内只存哈希），与 /api/auth/token 同构
       return Response.json(
         {
           token,
           token_type: 'Bearer',
           expires_in: SESSION_TTL_SECONDS,
-          user,
+          user: responseUser,
           refresh_token: preparedRefresh.token,
+          ...verificationPayload,
         },
         {
           headers: withHeaders({
@@ -100,7 +193,7 @@ export async function POST(request: Request) {
     }
 
     return Response.json(
-      { user },
+      { user: responseUser, ...verificationPayload },
       {
         headers: withHeaders({
           'Set-Cookie': sessionCookieHeader(token),
