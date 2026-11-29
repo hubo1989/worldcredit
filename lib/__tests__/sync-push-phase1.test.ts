@@ -491,7 +491,7 @@ describe("Phase 1 /api/sync/push OFFLINE_SYNC_MUTATIONS expansion", () => {
     expect(forbidden).toMatchObject({ ok: false, permanent: true });
     expect(forbidden.error).toContain("无权访问");
 
-    // Admin updating missing payable returns NOT_FOUND permanent failure
+    // W1: Admin also runs assertPayableAccess — missing payable fails closed with 403 FORBIDDEN (permanent)
     const [missing] = await push(
       [
         {
@@ -505,8 +505,8 @@ describe("Phase 1 /api/sync/push OFFLINE_SYNC_MUTATIONS expansion", () => {
     expect(missing).toMatchObject({
       ok: false,
       permanent: true,
-      code: "NOT_FOUND",
     });
+    expect(missing.error).toContain("无权访问");
 
     const pulled = await pullSince(startCursor);
     expect(

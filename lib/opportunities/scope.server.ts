@@ -1,29 +1,24 @@
-// lib/opportunities/scope.server.ts — actor → holder universe and object-level
-// authorization for the opportunity ledger. Scope rules (tech spec §2.2):
-//   admin:  card_holders.created_by = actor OR managed_by = actor
-//   member: card_holders.auth_user_id = actor
-// Accounts, usages, cards and later tasks/fulfillments are all authorized
-// through their holder association, in SQL, before any row is returned.
+// lib/opportunities/scope.server.ts — unified actor → holder universe and
+// object-level authorization for the opportunity ledger (W1 / T1-2 / T1-3).
+//
+// Scope rules apply identically to BOTH admin and member:
+//   h.managed_by = actor.user_id OR EXISTS (active holder_shares for actor.user_id)
 // “Not found” and “not yours” are the same error so private objects cannot
 // be probed.
 
 import { getDb } from '../db/client'
+import { buildHolderScopeSql, holderScopeSql } from '../api/member-scope'
 import type { OpportunityActor } from './types'
 import { forbiddenOrNotFound, invalidId } from './errors'
 
 /** All holder ids the actor may see. Empty array is a valid, load-bearing state. */
 export async function resolveOpportunityScope(actor: OpportunityActor): Promise<string[]> {
   const db = getDb()
-  const rows =
-    actor.role === 'admin'
-      ? await db
-          .prepare('SELECT id FROM card_holders WHERE created_by = ? OR managed_by = ?')
-          .bind(actor.user_id, actor.user_id)
-          .all<{ id: string }>()
-      : await db
-          .prepare('SELECT id FROM card_holders WHERE auth_user_id = ?')
-          .bind(actor.user_id)
-          .all<{ id: string }>()
+  const scope = await buildHolderScopeSql('h', actor.user_id)
+  const rows = await db
+    .prepare(`SELECT h.id FROM card_holders h WHERE ${scope.sql}`)
+    .bind(...scope.params)
+    .all<{ id: string }>()
   return rows.results.map((r) => r.id)
 }
 
@@ -34,11 +29,21 @@ function requireId(value: unknown, field: string): string {
   return value
 }
 
-/** The holder-scope predicate for each role, parameterized on one bind. */
+/**
+ * Synchronous holder-scope predicate (requires 0046 holder_shares table).
+ * Prefer `holderScopePredicateAsync` inside async DB functions for pre-0046 compat.
+ */
 export function holderScopePredicate(actor: OpportunityActor): { sql: string; binds: unknown[] } {
-  return actor.role === 'admin'
-    ? { sql: '(h.created_by = ? OR h.managed_by = ?)', binds: [actor.user_id, actor.user_id] }
-    : { sql: 'h.auth_user_id = ?', binds: [actor.user_id] }
+  const { sql, params } = holderScopeSql('h', actor.user_id)
+  return { sql, binds: params }
+}
+
+/** Migration-safe async holder-scope predicate (unified across admin & member). */
+export async function holderScopePredicateAsync(
+  actor: OpportunityActor,
+): Promise<{ sql: string; binds: unknown[] }> {
+  const { sql, params } = await buildHolderScopeSql('h', actor.user_id)
+  return { sql, binds: params }
 }
 
 async function findScopedHolder(
@@ -66,7 +71,7 @@ export async function assertAccountAccess(
   actor: OpportunityActor,
 ): Promise<ScopedAccount> {
   const id = requireId(accountId, 'account_id')
-  const scope = holderScopePredicate(actor)
+  const scope = await holderScopePredicateAsync(actor)
   const row = await findScopedHolder(
     `SELECT a.id, a.definition_id, a.holder_id, a.scope_kind, a.scope_key
      FROM opportunity_accounts a
@@ -90,7 +95,7 @@ export async function assertCardAccess(
   actor: OpportunityActor,
 ): Promise<ScopedCard> {
   const id = requireId(cardId, 'card_id')
-  const scope = holderScopePredicate(actor)
+  const scope = await holderScopePredicateAsync(actor)
   const row = await findScopedHolder(
     `SELECT c.id, c.holder_id
      FROM credit_cards c
@@ -117,7 +122,7 @@ export async function assertUsageAccess(
   actor: OpportunityActor,
 ): Promise<ScopedUsage> {
   const id = requireId(usageId, 'usage_id')
-  const scope = holderScopePredicate(actor)
+  const scope = await holderScopePredicateAsync(actor)
   const row = await findScopedHolder(
     `SELECT u.id, u.account_id, u.cycle_id, u.card_id, u.status
      FROM opportunity_usages u

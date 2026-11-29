@@ -318,11 +318,11 @@ describe('annual fee ROI · 权限隔离', () => {
     await expect(getCardAnnualFeeRoi(MEMBER, 'c-member', { period_mode: 'year', year: 2026 })).resolves.toBeTruthy()
   })
 
-  it('AC-4.1 guardRecommendationScope rejects "all" and foreign holder ids', async () => {
+  it('AC-4.1 guardRecommendationScope scopes "all" to own holders and rejects foreign holder ids', async () => {
     const ctx = { userId: 'u-member', role: 'member' as const, holderIds: ['h-member'] }
-    await expect(guardRecommendationScope([{ amount: 100, holder_id: 'all' }], ctx)).rejects.toBeInstanceOf(
-      MemberScopeError
-    )
+    const allArgs: [{ amount: number; holder_id?: string }] = [{ amount: 100, holder_id: 'all' }]
+    await expect(guardRecommendationScope(allArgs, ctx)).resolves.toBeUndefined()
+    expect(allArgs[0].holder_id).toBeUndefined()
     await expect(
       guardRecommendationScope([{ amount: 100, holder_id: 'h-self' }], ctx)
     ).rejects.toBeInstanceOf(MemberScopeError)

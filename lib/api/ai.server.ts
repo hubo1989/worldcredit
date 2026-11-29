@@ -1,3 +1,4 @@
+import { assertUserAiConsent } from '../ai-consent.server'
 import { getSystemSettingsWithSecrets } from './admin.server'
 import { fetchPage, rootDomain } from '../site-fetch'
 import { runBillImportCore } from './bill-import-core.server'
@@ -238,7 +239,10 @@ const CARD_SYSTEM_PROMPT = `你是一个信用卡产品专家。根据用户提�
  * 3. 调用 LLM 生成结构化数据
  * 4. 后处理（自动生成 logo_url 等）
  */
-export async function aiComplete(params: AiCompleteRequest) {
+export async function aiComplete(params: AiCompleteRequest, userId?: string) {
+  if (params.type === 'bill_text' || params.type === 'card_text') {
+    await assertUserAiConsent(userId)
+  }
   // 1. 获取 AI 配置
   const settings = await getSystemSettingsWithSecrets()
   const baseURL = (typeof settings.ai_base_url === 'string' && settings.ai_base_url) || 'https://api.openai.com/v1'

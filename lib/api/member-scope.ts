@@ -1,40 +1,113 @@
-// lib/api/member-scope.ts — family-member data isolation (server only).
+// lib/api/member-scope.ts — unified user data isolation (W1, server only).
 //
-// Members are bound to card_holders rows via card_holders.auth_user_id.
-// Every member RPC goes through a guard here before the server function
-// runs; guards fail closed with MemberScopeError (mapped to HTTP 403).
-// Admins skip all guards: the route only calls memberGuard when
-// session.role === 'member', so nothing here is expected to be role-aware.
+// Accessible holders for EVERY role (admin & member) =
+//   { h.id | h.managed_by = userId } ∪ { s.holder_id | s.grantee_user_id = userId AND s.status = 'active' }
+// Every non-admin RPC goes through guards here before the server function runs;
+// guards fail closed with MemberScopeError (mapped to HTTP 403).
 
 import { query, queryOne } from '../db'
+import { hasColumns, hasTable } from '../db/schema-capabilities'
 
 export class MemberScopeError extends Error {}
 
 export interface MemberContext {
   userId: string
   role: 'admin' | 'member'
+  /** managed_by = userId ∪ active holder_shares(grantee_user_id = userId) */
   holderIds: string[]
+  /** 仅 managed_by = userId，供 deleteHolder / mergeHolders 属主专享校验 */
+  ownedHolderIds?: string[]
+  /** write 权限持卡人集合：managed_by = userId ∪ active write shares */
+  writableHolderIds?: string[]
+}
+
+/** 统一持卡人归属 SQL 谓词（需已应用 0046 holder_shares 迁移）。 */
+export function holderScopeSql(
+  alias = 'ch',
+  userId: string,
+): { sql: string; params: [string, string] } {
+  return {
+    sql: `(${alias}.managed_by = ? OR EXISTS (SELECT 1 FROM holder_shares hs WHERE hs.holder_id = ${alias}.id AND hs.grantee_user_id = ? AND hs.status = 'active'))`,
+    params: [userId, userId],
+  }
+}
+
+/**
+ * 兼容迁移前后的持卡人归属 SQL 谓词：
+ * - 存在 holder_shares 表（0046+）：managed_by = ? OR EXISTS (active holder_shares)
+ * - 尚未合入 0046 的旧测试库：仅 managed_by = ?
+ */
+export async function buildHolderScopeSql(
+  alias = 'ch',
+  userId: string,
+  dbOverride?: D1Database,
+): Promise<{ sql: string; params: string[] }> {
+  if (await hasTable('holder_shares', dbOverride)) {
+    return holderScopeSql(alias, userId)
+  }
+  return { sql: `${alias}.managed_by = ?`, params: [userId] }
 }
 
 export async function buildMemberContext(user: {
   id: string
   role: 'admin' | 'member'
 }): Promise<MemberContext> {
-  if (user.role === 'admin') {
-    return { userId: user.id, role: 'admin', holderIds: [] }
+  const sharesReady = await hasTable('holder_shares')
+  const { data } = sharesReady
+    ? await query<{ id: string; is_owner: number; permission: string }>(
+        `SELECT id, 1 AS is_owner, 'write' AS permission
+         FROM card_holders WHERE managed_by = ?
+         UNION ALL
+         SELECT hs.holder_id AS id, 0 AS is_owner, hs.permission
+         FROM holder_shares hs
+         JOIN card_holders ch ON ch.id = hs.holder_id
+         WHERE hs.grantee_user_id = ? AND hs.status = 'active' AND ch.managed_by != ?`,
+        [user.id, user.id, user.id],
+      )
+    : await query<{ id: string; is_owner: number; permission: string }>(
+        `SELECT id, 1 AS is_owner, 'write' AS permission
+         FROM card_holders WHERE managed_by = ?`,
+        [user.id],
+      )
+
+  const holderSet = new Set<string>()
+  const ownedSet = new Set<string>()
+  const writableSet = new Set<string>()
+  for (const row of data || []) {
+    if (!row?.id) continue
+    holderSet.add(row.id)
+    if (row.is_owner === 1) {
+      ownedSet.add(row.id)
+      writableSet.add(row.id)
+    } else if (row.permission === 'write') {
+      writableSet.add(row.id)
+    }
   }
-  const { data } = await query<{ id: string }>('SELECT id FROM card_holders WHERE auth_user_id = ?', [
-    user.id,
-  ])
-  return { userId: user.id, role: 'member', holderIds: (data || []).map(h => h.id) }
+  return {
+    userId: user.id,
+    role: user.role,
+    holderIds: Array.from(holderSet),
+    ownedHolderIds: Array.from(ownedSet),
+    writableHolderIds: Array.from(writableSet),
+  }
 }
 
-function memberAssert(condition: boolean, message: string): void {
+export function memberAssert(condition: boolean, message: string): void {
   if (!condition) throw new MemberScopeError(message)
 }
 
 export function assertHolderAccess(holderId: unknown, ctx: MemberContext): void {
   memberAssert(typeof holderId === 'string' && ctx.holderIds.includes(holderId), '无权访问其他成员的数据')
+}
+
+export function assertOwnedHolderAccess(holderId: unknown, ctx: MemberContext): void {
+  const owned = ctx.ownedHolderIds ?? ctx.holderIds
+  memberAssert(typeof holderId === 'string' && owned.includes(holderId), '仅持卡人创建者本人可执行该操作')
+}
+
+export function assertWritableHolderAccess(holderId: unknown, ctx: MemberContext): void {
+  const writable = ctx.writableHolderIds ?? ctx.holderIds
+  memberAssert(typeof holderId === 'string' && writable.includes(holderId), '无权修改该持卡人的数据')
 }
 
 export function assertHolderIdsAccess(holderIds: unknown, ctx: MemberContext): void {
@@ -58,6 +131,13 @@ export async function assertCardAccess(cardId: unknown, ctx: MemberContext): Pro
   memberAssert(!!data && ctx.holderIds.includes(data.holder_id), '无权访问其他成员的卡片')
 }
 
+export async function assertWritableCardAccess(cardId: unknown, ctx: MemberContext): Promise<void> {
+  memberAssert(typeof cardId === 'string', '参数必须是卡片 ID')
+  const { data } = await queryOne<{ holder_id: string }>('SELECT holder_id FROM credit_cards WHERE id = ?', [cardId])
+  const writable = ctx.writableHolderIds ?? ctx.holderIds
+  memberAssert(!!data && writable.includes(data.holder_id), '无权修改或删除其他成员的卡片')
+}
+
 export async function assertBillAccess(billId: unknown, ctx: MemberContext): Promise<void> {
   memberAssert(typeof billId === 'string', '参数必须是账单 ID')
   const { data } = await queryOne<{ holder_id: string }>(
@@ -67,7 +147,48 @@ export async function assertBillAccess(billId: unknown, ctx: MemberContext): Pro
   memberAssert(!!data && ctx.holderIds.includes(data.holder_id), '无权访问其他成员的账单')
 }
 
-/** 周期应付（房租/贷款）归属：按 created_by 判定，成员只能碰自己创建的记录。 */
+export async function assertWritableBillAccess(billId: unknown, ctx: MemberContext): Promise<void> {
+  memberAssert(typeof billId === 'string', '参数必须是账单 ID')
+  const { data } = await queryOne<{ holder_id: string }>(
+    'SELECT cc.holder_id FROM bills b JOIN credit_cards cc ON b.card_id = cc.id WHERE b.id = ?',
+    [billId]
+  )
+  const writable = ctx.writableHolderIds ?? ctx.holderIds
+  memberAssert(!!data && writable.includes(data.holder_id), '无权修改或删除其他成员的账单')
+}
+
+/** 校验所引用的银行或卡产品属于公共目录或当前用户私有目录（隔离他人私有银行/卡产品）。 */
+export async function assertCatalogAccess(
+  opts: { bankId?: unknown; cardProductId?: unknown },
+  userId: string,
+): Promise<void> {
+  if (typeof opts.bankId === 'string' && opts.bankId.trim()) {
+    if (await hasColumns('banks', ['owner_user_id'])) {
+      const { data } = await queryOne<{ owner_user_id: string | null }>(
+        'SELECT owner_user_id FROM banks WHERE id = ?',
+        [opts.bankId],
+      )
+      memberAssert(
+        !!data && (data.owner_user_id === null || data.owner_user_id === userId),
+        '无权引用其他用户的私有银行',
+      )
+    }
+  }
+  if (typeof opts.cardProductId === 'string' && opts.cardProductId.trim()) {
+    if (await hasColumns('card_products', ['owner_user_id'])) {
+      const { data } = await queryOne<{ owner_user_id: string | null }>(
+        'SELECT owner_user_id FROM card_products WHERE id = ?',
+        [opts.cardProductId],
+      )
+      memberAssert(
+        !!data && (data.owner_user_id === null || data.owner_user_id === userId),
+        '无权引用其他用户的私有卡产品',
+      )
+    }
+  }
+}
+
+/** 周期应付（房租/贷款）归属：按 created_by 判定，用户只能碰自己创建的记录。 */
 export async function assertPayableAccess(payableId: unknown, ctx: MemberContext): Promise<void> {
   memberAssert(typeof payableId === 'string', '参数必须是应付事项 ID')
   const { data } = await queryOne<{ created_by: string }>(
@@ -80,9 +201,6 @@ export async function assertPayableAccess(payableId: unknown, ctx: MemberContext
 export async function assertBenefitAccess(benefitId: unknown, ctx: MemberContext): Promise<void> {
   memberAssert(typeof benefitId === 'string', '参数必须是权益 ID')
   if (ctx.holderIds.length === 0) throw new MemberScopeError('无权使用其他成员卡片的权益')
-  // Scope the join to the member's own holders before taking any row: an
-  // unqualified LIMIT 1 could pick another holder's card and wrongly deny a
-  // member who genuinely holds the same product (P0, WC-BEN-12 spec).
   const placeholders = ctx.holderIds.map(() => '?').join(',')
   const { data } = await queryOne<{ holder_id: string }>(
     `SELECT cc.holder_id FROM benefits bn
@@ -126,36 +244,30 @@ export async function assertInstallmentAccess(planId: unknown, ctx: MemberContex
 }
 
 /**
- * 全家庭报表导出的成员隔离（AC-5.2）：
- * - `scope === 'family'` 一律 403（成员没有「全家庭」视野）；
- * - 传了非本人 `holder_id` 一律 403；
- * - 未传 holder_id 时仅当成员只绑定一个持卡人档案才自动补全，否则要求显式选择。
- * 就地改写入参对象，导出服务后续只认 `holder_id`。
+ * 报表导出作用域守卫（W1）：
+ * - 显式传了 holder_id（且不为 'all'）→ 校验 assertHolderAccess 并写入 holder_ids = [holder_id]；
+ * - scope === 'family' 或未传 holder_id → 锁定为当前用户全部可访问持卡人 holder_ids = [...ctx.holderIds]
+ *   （允许个人账号汇总本人名下多个持卡人，严禁退化为全库 null）。
  */
 export function guardFamilyExport(request: unknown, ctx: MemberContext): void {
   if (!request || typeof request !== 'object' || Array.isArray(request)) {
     throw new MemberScopeError('参数必须是导出请求对象')
   }
-  const req = request as { scope?: unknown; holder_id?: unknown }
-  if (req.scope === 'family') {
-    throw new MemberScopeError('无权导出全家庭对账单')
-  }
-  if (ctx.holderIds.length === 0) {
-    throw new MemberScopeError('当前账号未绑定持卡人档案')
-  }
-  if (typeof req.holder_id === 'string' && req.holder_id) {
+  const req = request as { scope?: unknown; holder_id?: unknown; holder_ids?: unknown }
+  if (typeof req.holder_id === 'string' && req.holder_id && req.holder_id !== 'all') {
     assertHolderAccess(req.holder_id, ctx)
+    req.holder_ids = [req.holder_id]
     return
   }
-  if (ctx.holderIds.length !== 1) {
-    throw new MemberScopeError('请选择你自己的持卡人档案后重试')
+  if (req.holder_id === 'all') {
+    delete req.holder_id
   }
-  req.holder_id = ctx.holderIds[0]
+  req.holder_ids = [...ctx.holderIds]
 }
 
 /**
  * Ledger rows are account-scoped: gmail_ledger_entries.created_by stores the
- * user id that ingested the statement mail. A member may only touch their own
+ * user id that ingested the statement mail. Every role may only touch their own
  * rows; rows with no owner fail closed.
  */
 export async function assertLedgerAccess(ledgerId: unknown, ctx: MemberContext): Promise<void> {
@@ -196,7 +308,6 @@ const RECORD_TYPE_GUARDS: Record<string, (id: unknown, ctx: MemberContext) => Pr
   bill: assertBillAccess,
   card: assertCardAccess,
   holder: async (id, ctx) => assertHolderAccess(id, ctx),
-  // record_type = 'draft' 时 record_id 是草稿 ID：只认本人创建的草稿。
   draft: async (id, ctx) => {
     memberAssert(typeof id === 'string', '参数必须是草稿 ID')
     const { data } = await queryOne<{ id: string }>(
@@ -214,9 +325,34 @@ export async function assertRecordAccess(recordType: unknown, recordId: unknown,
   await guard(recordId, ctx)
 }
 
+/**
+ * 权威附件删除校验（修复 IDOR）：
+ * 绝不信任客户端传入的 record_type / record_id / storage_path，
+ * 先按 id 从数据库读取真实附件行，再按其真实归属校验权限。
+ */
+export async function assertAttachmentAccessById(
+  attachmentId: unknown,
+  ctx: MemberContext,
+): Promise<void> {
+  memberAssert(typeof attachmentId === 'string' && attachmentId.trim().length > 0, '参数缺少附件 ID')
+  const { data } = await queryOne<{
+    id: string
+    record_type: string
+    record_id: string
+    uploaded_by: string | null
+  }>(
+    'SELECT id, record_type, record_id, uploaded_by FROM record_attachments WHERE id = ?',
+    [attachmentId],
+  )
+  memberAssert(!!data, '无权访问或删除该附件')
+  if (data!.record_type === 'draft') {
+    await assertDraftAttachmentAccess(data!.id, ctx.userId)
+    return
+  }
+  await assertRecordAccess(data!.record_type, data!.record_id, ctx)
+}
+
 export async function assertBillListAccess(targetBills: unknown, ctx: MemberContext): Promise<void> {
-  // Fail closed. Returning early on a non-array would let a member through with
-  // a payload we never validated; that contradicts the module contract above.
   memberAssert(Array.isArray(targetBills), '参数必须是账单 ID 数组')
   for (const bill of targetBills as unknown[]) {
     const id = bill && typeof bill === 'object' ? (bill as { id?: unknown }).id : bill
@@ -224,50 +360,45 @@ export async function assertBillListAccess(targetBills: unknown, ctx: MemberCont
   }
 }
 
-/** Rewrite analytics filters so a member can only ever aggregate their own holder. */
+/** Rewrite analytics filters so every role only ever aggregates their accessible holders. */
 export async function applyAnalyticsScope(filters: unknown, ctx: MemberContext): Promise<void> {
   memberAssert(!!filters && typeof filters === 'object' && !Array.isArray(filters), '参数必须是筛选对象')
-  const f = filters as { holder_id?: unknown; card_id?: unknown }
+  const f = filters as { holder_id?: unknown; holder_ids?: unknown; card_id?: unknown }
   if (typeof f.card_id === 'string' && f.card_id) {
     await assertCardAccess(f.card_id, ctx)
     return
   }
-  memberAssert(ctx.holderIds.length > 0, '当前账号未绑定持卡人档案')
-  if (typeof f.holder_id === 'string' && f.holder_id) {
+  if (typeof f.holder_id === 'string' && f.holder_id && f.holder_id !== 'all') {
     assertHolderAccess(f.holder_id, ctx)
-  } else {
-    memberAssert(ctx.holderIds.length === 1, '请选择你自己的持卡人档案后重试')
-    f.holder_id = ctx.holderIds[0]
+    f.holder_ids = [f.holder_id]
+    return
   }
+  if (f.holder_id === 'all') {
+    delete f.holder_id
+  }
+  f.holder_ids = [...ctx.holderIds]
 }
 
 /**
- * 推荐/ROI 作用域守卫（HUB-175 §5、AC-4.1）。
- *
- * 成员只能看自己名下的持卡人：
- * - 未绑定任何持卡人档案的成员直接拒绝；
- * - 显式传 'all' 或非本人 holder_id 立即 403（MemberScopeError）；
- * - 未传 holder_id 时自动锁定到本人的持卡人范围（服务端 SQL 仍会二次过滤）。
- *
- * 注意 memberGuard 在 prependActor 之前运行，因此客户端第 1 个入参恒为 args[0]。
+ * 推荐/ROI 作用域守卫（W1 统一全角色口径）：
+ * - 未传 holder_id 或传 'all' → 清除 'all'，由服务端 SQL 按当前用户全部可访问持卡人收敛；
+ * - 显式传非本人 holder_id → 403 MemberScopeError。
  */
 export async function guardRecommendationScope(args: unknown[], ctx: MemberContext): Promise<void> {
   const input = args[0]
-  // 无入参（例如 getFamilyAnnualFeeRoi() 不带 filters）：交给服务端按本人范围收敛
   if (input === undefined || input === null) return
   if (typeof input !== 'object' || Array.isArray(input)) {
     throw new MemberScopeError('参数缺少推荐输入对象')
   }
   const payload = input as Record<string, unknown>
-  if (ctx.holderIds.length === 0) {
-    throw new MemberScopeError('当前账号未绑定持卡人档案')
-  }
   const holderId = payload.holder_id
-  if (holderId === undefined || holderId === null || holderId === '') {
-    // 未显式指定：交给服务端 SQL 的 holderScopePredicate 收敛到本人范围
+  if (holderId === undefined || holderId === null || holderId === '' || holderId === 'all') {
+    if (holderId === 'all') {
+      delete payload.holder_id
+    }
     return
   }
-  if (holderId === 'all' || typeof holderId !== 'string') {
+  if (typeof holderId !== 'string') {
     throw new MemberScopeError('无权查看其他成员的卡片推荐')
   }
   assertHolderAccess(holderId, ctx)

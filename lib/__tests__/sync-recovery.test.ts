@@ -402,6 +402,9 @@ describe("authoritative pull reconciliation", () => {
     };
     db.exec(fixture.seed_sql);
     const response = await pullData({ cursor: 0 }, "sync-fixture-user");
-    expect({ ...response, server_time: fixture.response.server_time }).toEqual(fixture.response);
+    expect({ ...response, server_time: fixture.response.server_time }).toMatchObject(
+      fixture.response,
+    );
+    expect(response.changes).toEqual(fixture.response.changes);
   });
 });

@@ -8,7 +8,7 @@
 import { getDb } from '../db/client'
 import type { OpportunityActor } from './types'
 import { OpportunityError, forbiddenOrNotFound, revisionConflict } from './errors'
-import { assertAccountAccess, holderScopePredicate } from './scope.server'
+import { assertAccountAccess, holderScopePredicateAsync } from './scope.server'
 import { runOpportunityCommand, replayCommittedResult, EventDraft } from './writes.server'
 import { listRuleVersions, newestRuleVersion, parseRules } from './catalog.server'
 import { isValidCivilDate } from './dates'
@@ -102,7 +102,7 @@ export async function recordOpportunityClaim(
     cycle_id: cycle.id,
     cycle_activation_state: 'active',
   }
-  const scope = holderScopePredicate(actor)
+  const scope = await holderScopePredicateAsync(actor)
 
   return (
     await runOpportunityCommand<RecordClaimResult>(
@@ -244,7 +244,7 @@ export async function recordTaskRewardReceived(
   if (replayed) return replayed
 
   // Task cycle + holder scope.
-  const scope = holderScopePredicate(actor)
+  const scope = await holderScopePredicateAsync(actor)
   const taskCycle = await db
     .prepare(
       `SELECT tc.id, tc.task_id, t.holder_id, tc.reward_snapshot_json,
@@ -523,7 +523,7 @@ export async function voidOpportunityClaim(
     actor, input.request_key, ['fulfillment_id', 'reason', 'expected_revision'], payload)
   if (replayed) return replayed
 
-  const scope = holderScopePredicate(actor)
+  const scope = await holderScopePredicateAsync(actor)
   const row = await db
     .prepare(
       `SELECT f.id, f.kind, f.account_id, f.cycle_id, f.status, f.revision,
@@ -713,7 +713,7 @@ export async function recordOpportunityBooking(
     reserved_count: cycle.reserved_count + input.quantity,
     reserved_minor: cycle.reserved_minor + input.amount_minor,
   }
-  const scope = holderScopePredicate(actor)
+  const scope = await holderScopePredicateAsync(actor)
   const recordedOn = now.slice(0, 10)
 
   return (
@@ -805,7 +805,7 @@ interface BookingRow {
 }
 
 async function loadScopedBooking(actor: OpportunityActor, fulfillmentId: string): Promise<BookingRow> {
-  const scope = holderScopePredicate(actor)
+  const scope = await holderScopePredicateAsync(actor)
   const row = await getDb()
     .prepare(
       `SELECT f.id, f.holder_id, f.kind, f.account_id, f.cycle_id, f.card_id, f.status,

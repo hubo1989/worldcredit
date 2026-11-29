@@ -126,12 +126,20 @@ export async function getAttachmentById(id: string): Promise<RecordAttachment | 
   return data ? { ...data, public_url: `/api/attachments/${data.id}` } : null
 }
 
-export async function deleteRecordAttachment(attachment: RecordAttachment): Promise<void> {
-  const bucket = getWorkerEnv().ATTACHMENTS as R2Bucket | undefined
-  if (bucket) {
-    await bucket.delete(attachment.storage_path)
+export async function deleteRecordAttachment(
+  attachment: Pick<RecordAttachment, 'id'> & Partial<RecordAttachment>,
+): Promise<void> {
+  if (!attachment || typeof attachment.id !== 'string' || !attachment.id.trim()) {
+    throw new Error('缺少附件 ID')
   }
-  await execute('DELETE FROM record_attachments WHERE id = ?', [attachment.id])
+  // 永远以数据库权威行的 storage_path 为准，绝不信任客户端传入的 storage_path（修复任意 R2 删除漏洞）
+  const authoritative = await getAttachmentById(attachment.id)
+  if (!authoritative) return
+  const bucket = getWorkerEnv().ATTACHMENTS as R2Bucket | undefined
+  if (bucket && authoritative.storage_path) {
+    await bucket.delete(authoritative.storage_path)
+  }
+  await execute('DELETE FROM record_attachments WHERE id = ?', [authoritative.id])
 }
 
 export function getAttachmentUrl(attachment: RecordAttachment): string {

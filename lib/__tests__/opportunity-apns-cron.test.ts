@@ -88,14 +88,15 @@ describe('opportunity cron APNs and Web Push', () => {
     expect(web).not.toHaveBeenCalled()
     expect(sendApns).toHaveBeenCalledTimes(1)
     expect(sendApns).toHaveBeenCalledWith('token-iphone', expect.objectContaining({
-      alert: { title: '今日截止：机场权益', body: expect.stringContaining('剩余 6 次') },
-      sound: 'default',
-      badge: 1,
+      isSilent: true,
       customData: {
-        type: 'opportunity_expiry', url: `/benefits?account_id=${accounts.self}`,
+        type: 'sync', category: 'opportunity_expiry', url: `/benefits?account_id=${accounts.self}`,
         delivery_key: expect.stringMatching(/:d0$/), event_key: expect.stringMatching(/^op:expiry:/),
       },
     }), expect.objectContaining({ keyId: 'test-id' }))
+    expect(sendApns.mock.calls[0][1].alert).toBeUndefined()
+    expect(db.raw.prepare('SELECT title, body FROM notification_history WHERE user_id = ?').get(users.adminA))
+      .toMatchObject({ title: '今日截止：机场权益', body: expect.stringContaining('剩余 6 次') })
     expect(deliveries()).toEqual([
       { subscription_id: 'apns:iphone', channel: 'apns', status: 'accepted', attempt_count: 1 },
     ])
@@ -157,8 +158,11 @@ describe('opportunity cron APNs and Web Push', () => {
     await addDevice('iphone')
     expect((await scan('2026-10-30T01:00:00Z')).sent).toBe(1)
     expect(sendApns).toHaveBeenCalledWith('token-iphone', expect.objectContaining({
-      alert: { title: '即将到期：机场权益', body: expect.stringContaining('1 天后（2026-10-31）') },
+      isSilent: true,
+      customData: expect.objectContaining({ type: 'sync', category: 'opportunity_expiry' }),
     }), expect.anything())
+    expect(db.raw.prepare('SELECT title, body FROM notification_history WHERE user_id = ?').get(users.adminA))
+      .toMatchObject({ title: '即将到期：机场权益', body: expect.stringContaining('1 天后（2026-10-31）') })
     // Queue the final node, then consume the balance before its time.
     await scan(clock('00:00'))
     await db.prepare('UPDATE opportunity_cycles SET used_count = count_limit WHERE id = ?').bind(cycles.self).run()
@@ -189,9 +193,11 @@ describe('opportunity cron APNs and Web Push', () => {
     await addDevice('iphone')
     expect((await scan('2026-11-01T01:00:00Z')).sent).toBe(1)
     expect(sendApns).toHaveBeenCalledWith('token-iphone', expect.objectContaining({
-      alert: { title: '额度已重置：机场权益', body: expect.stringContaining('剩余 6 次') },
-      customData: expect.objectContaining({ type: 'opportunity_reset' }),
+      isSilent: true,
+      customData: expect.objectContaining({ type: 'sync', category: 'opportunity_reset' }),
     }), expect.anything())
+    expect(db.raw.prepare('SELECT title, body FROM notification_history WHERE user_id = ?').get(users.adminA))
+      .toMatchObject({ title: '额度已重置：机场权益', body: expect.stringContaining('剩余 6 次') })
   })
 
   it('sends claim open and deadline nodes for a pending claim and cancels after activation', async () => {
@@ -208,18 +214,21 @@ describe('opportunity cron APNs and Web Push', () => {
       .bind(cycles.self).run()
     await scan('2026-10-29T01:00:00Z')
     expect(sendApns).toHaveBeenCalledWith('token-iphone', expect.objectContaining({
-      alert: expect.objectContaining({ title: '抢兑/领取开启：机场权益' }),
-      customData: expect.objectContaining({ url: `/benefits?account_id=${accounts.self}&action=claim` }),
+      isSilent: true,
+      customData: expect.objectContaining({ type: 'sync', url: `/benefits?account_id=${accounts.self}&action=claim` }),
     }), expect.anything())
+    expect(db.raw.prepare('SELECT title FROM notification_history WHERE user_id = ?').all(users.adminA))
+      .toEqual(expect.arrayContaining([expect.objectContaining({ title: '抢兑/领取开启：机场权益' })]))
     await scan('2026-10-30T01:00:00Z')
-    expect(sendApns).toHaveBeenCalledWith('token-iphone', expect.objectContaining({
-      alert: expect.objectContaining({ title: '1天后截止领取：机场权益' }),
-    }), expect.anything())
+    expect(sendApns).toHaveBeenCalledTimes(2)
+    expect(db.raw.prepare('SELECT title FROM notification_history WHERE user_id = ?').all(users.adminA))
+      .toEqual(expect.arrayContaining([expect.objectContaining({ title: '1天后截止领取：机场权益' })]))
     await scan(clock('00:00'))
     await db.prepare("UPDATE opportunity_cycles SET activation_state = 'active' WHERE id = ?")
       .bind(cycles.self).run()
     expect((await scan()).cancelled).toBe(1)
-    expect(sendApns.mock.calls.map(([, option]) => option.alert.title)).not.toContain('今日截止领取：机场权益')
+    expect((db.raw.prepare('SELECT title FROM notification_history WHERE user_id = ?').all(users.adminA) as { title: string }[]).map(r => r.title))
+      .not.toContain('今日截止领取：机场权益')
   })
 
   it('sends task, reward and booking events with their own routing keys', async () => {
@@ -258,17 +267,28 @@ describe('opportunity cron APNs and Web Push', () => {
       { object_id: 'pending', expires_at: '2026-10-31T15:59:00Z' },
     ])
     expect(options).toEqual(expect.arrayContaining([
-      expect.objectContaining({ customData: expect.objectContaining({
-        type: 'opportunity_task', url: '/benefits/tasks?task_cycle_id=pending',
-      }) }),
-      expect.objectContaining({ alert: expect.objectContaining({ title: '奖励预计到账窗口：消费任务' }),
-        customData: expect.objectContaining({ url: '/benefits/tasks?task_cycle_id=reward' }) }),
       expect.objectContaining({
-        alert: expect.objectContaining({ body: expect.stringContaining('2026-11-01 02:00') }),
+        isSilent: true,
         customData: expect.objectContaining({
-          type: 'opportunity_booking', url: expect.stringMatching(/^\/benefits\/calendar\?event_key=op%3Abooking_service/),
+          type: 'sync', category: 'opportunity_task', url: '/benefits/tasks?task_cycle_id=pending',
         }),
       }),
+      expect.objectContaining({
+        isSilent: true,
+        customData: expect.objectContaining({ type: 'sync', url: '/benefits/tasks?task_cycle_id=reward' }),
+      }),
+      expect.objectContaining({
+        isSilent: true,
+        customData: expect.objectContaining({
+          type: 'sync', category: 'opportunity_booking', url: expect.stringMatching(/^\/benefits\/calendar\?event_key=op%3Abooking_service/),
+        }),
+      }),
+    ]))
+    expect(options.every(opt => opt.alert === undefined)).toBe(true)
+    const inboxRows = db.raw.prepare('SELECT title, body FROM notification_history WHERE user_id = ?').all(users.adminA)
+    expect(inboxRows).toEqual(expect.arrayContaining([
+      expect.objectContaining({ title: '奖励预计到账窗口：消费任务' }),
+      expect.objectContaining({ body: expect.stringContaining('2026-11-01 02:00') }),
     ]))
     expect(db.raw.prepare(`SELECT DISTINCT object_kind FROM opportunity_notification_jobs ORDER BY object_kind`).all())
       .toEqual([{ object_kind: 'account' }, { object_kind: 'fulfillment' }, { object_kind: 'task' }])

@@ -1,8 +1,11 @@
 // lib/api/holders.ts
 import { query, queryOne, execute, uuid, now, batch } from '../db'
+import { getWorkerEnv } from '../db/client'
+import { hasTable } from '../db/schema-capabilities'
 import type { CardHolder, CreditCard, Bill, CardProduct } from '../types'
 import { normalizeAliases } from '../utils'
-import { MemberScopeError } from './member-scope'
+import { isValidUuid } from '../validation-patterns'
+import { buildHolderScopeSql, MemberScopeError } from './member-scope'
 import { RpcDomainError } from './errors'
 
 export interface HolderStats {
@@ -112,17 +115,11 @@ function normalizeHolderAliases<T extends { aliases?: unknown }>(row: T): T {
 }
 
 export async function getHolders(userId?: string): Promise<CardHolder[]> {
-  const conditions: string[] = []
-  const params: unknown[] = []
-  if (userId) {
-    // Admin sees holders they created; a member sees holders bound to their account.
-    conditions.push('(created_by = ? OR auth_user_id = ?)')
-    params.push(userId, userId)
-  }
-  const where = conditions.length > 0 ? ` WHERE ${conditions.join(' AND ')}` : ''
+  if (!userId) return []
+  const scope = await buildHolderScopeSql('ch', userId)
   const { data, error } = await query<CardHolder>(
-    `SELECT * FROM card_holders${where} ORDER BY created_at DESC`,
-    params
+    `SELECT ch.* FROM card_holders ch WHERE ${scope.sql} ORDER BY ch.created_at DESC`,
+    scope.params
   )
   if (error) throw new Error(error.message)
   return (data || []).map(normalizeHolderAliases)
@@ -179,51 +176,58 @@ export async function getHolderDetailStats(holderId: string): Promise<{ cards: C
   return { cards, stats }
 }
 
-/** Bind/unbind a holder to the user account matching the given email. */
-async function syncHolderAuthUser(holderId: string, email?: string | null): Promise<void> {
-  if (!email) {
-    await execute('UPDATE card_holders SET auth_user_id = NULL WHERE id = ?', [holderId])
-    return
-  }
-  const { data } = await queryOne<{ id: string }>('SELECT id FROM users WHERE lower(email) = lower(?)', [email])
-  await execute('UPDATE card_holders SET auth_user_id = ? WHERE id = ?', [data?.id ?? null, holderId])
-}
-
 export type CreateHolderInput = Omit<CardHolder, 'id' | 'created_at' | 'created_by'> & {
+  id?: string
   created_by?: string
 }
 
 export async function createHolder(holder: CreateHolderInput): Promise<CardHolder> {
   const trimmedName = holder.name ? holder.name.trim() : ''
-  if (!trimmedName) {
-    throw new Error('持卡人姓名不能为空')
+  if (!trimmedName || trimmedName.length > 20) {
+    throw new RpcDomainError('VALIDATION_FAILED', '持卡人姓名不能为空且不超过 20 个字符')
   }
-  const id = uuid()
-  const ts = now()
   const createdBy = holder.created_by || ''
-  // aliases 必须序列化落库：D1 的 TEXT 列不会替我们把数组转成 JSON 字符串，
-  // 直接绑定数组会被驱动拒绝（历史上因此一直存不进去）。
+  if (!createdBy) {
+    throw new MemberScopeError('未登录，无法创建持卡人')
+  }
+  const clientId = typeof holder.id === 'string' && isValidUuid(holder.id) ? holder.id : null
+  if (clientId) {
+    const existing = await queryOne<CardHolder>('SELECT * FROM card_holders WHERE id = ?', [clientId])
+    if (existing.data) {
+      if (existing.data.managed_by === createdBy) {
+        return normalizeHolderAliases(existing.data)
+      }
+      throw new MemberScopeError('持卡人 ID 冲突')
+    }
+  }
+  const id = clientId ?? uuid()
+  const ts = now()
   const aliasesJson = JSON.stringify(normalizeAliases(holder.aliases))
+  // W1: 彻底废除邮箱隐式绑定（syncHolderAuthUser），仅写入 managed_by = created_by
   const { error } = await execute(
     'INSERT INTO card_holders (id, created_by, managed_by, name, phone, email, avatar_color, aliases, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
     [id, createdBy, createdBy, trimmedName, holder.phone || null, holder.email || null, holder.avatar_color || '#7aadff', aliasesJson, ts]
   )
   if (error) throw new Error(error.message)
-  await syncHolderAuthUser(id, holder.email)
   return getHolder(id)
 }
 
 export async function updateHolder(id: string, updates: Partial<CardHolder>): Promise<CardHolder> {
   const fields: string[] = []
   const params: unknown[] = []
+  if (updates.name !== undefined) {
+    const trimmed = typeof updates.name === 'string' ? updates.name.trim() : ''
+    if (!trimmed || trimmed.length > 20) {
+      throw new RpcDomainError('VALIDATION_FAILED', '持卡人姓名不能为空且不超过 20 个字符')
+    }
+    fields.push('name = ?')
+    params.push(trimmed)
+  }
   const fieldMap: Record<string, unknown> = {
-    name: updates.name,
     phone: updates.phone,
     email: updates.email,
     avatar_color: updates.avatar_color,
   }
-  const extraFields: string[] = []
-  const extraParams: unknown[] = []
   for (const [key, value] of Object.entries(fieldMap)) {
     if (value !== undefined) {
       fields.push(`${key} = ?`)
@@ -231,29 +235,24 @@ export async function updateHolder(id: string, updates: Partial<CardHolder>): Pr
     }
   }
   if (updates.aliases !== undefined) {
-    extraFields.push('aliases = ?')
-    extraParams.push(JSON.stringify(normalizeAliases(updates.aliases)))
+    fields.push('aliases = ?')
+    params.push(JSON.stringify(normalizeAliases(updates.aliases)))
   }
-  if (fields.length === 0 && extraFields.length === 0) {
-    throw new Error('没有需要更新的字段')
+  if (fields.length === 0) {
+    throw new RpcDomainError('VALIDATION_FAILED', '没有需要更新的字段')
   }
-  const allFields = [...fields, ...extraFields]
-  const allParams = [...params, ...extraParams, id]
+  params.push(id)
+  // 白名单字段更新：严禁改写 created_by / managed_by / auth_user_id，也不再调用 syncHolderAuthUser
   const { error } = await execute(
-    `UPDATE card_holders SET ${allFields.join(', ')} WHERE id = ?`,
-    allParams,
+    `UPDATE card_holders SET ${fields.join(', ')} WHERE id = ?`,
+    params,
   )
   if (error) throw new Error(error.message)
-  if (updates.email !== undefined) await syncHolderAuthUser(id, updates.email)
   return getHolder(id)
 }
 
 /**
- * 成员自助维护「本人持卡人档案」的匹配别名（HUB-154 §3.3(4)）。
- *
- * 归属判定走 auth_user_id（成员 ↔ 持卡人的绑定列），与 getHolders() 的可见性
- * 谓词同源；admin 可以改任何档案。别名只影响解析归属，不涉及金额，所以
- * 成员自助是安全的。
+ * 用户维护本人可访问持卡人档案的匹配别名。
  */
 export async function updateMyHolderAliases(
   holderId: string,
@@ -267,13 +266,16 @@ export async function updateMyHolderAliases(
   if (!Array.isArray(aliases)) {
     throw new RpcDomainError('VALIDATION_FAILED', '别名必须是字符串数组')
   }
-  const { data } = await queryOne<{ id: string; created_by: string; auth_user_id: string | null }>(
-    'SELECT id, created_by, auth_user_id FROM card_holders WHERE id = ?',
-    [holderId],
+  const scope = await buildHolderScopeSql('ch', userId)
+  const { data } = await queryOne<{ id: string }>(
+    `SELECT ch.id FROM card_holders ch WHERE ch.id = ? AND ${scope.sql}`,
+    [holderId, ...scope.params],
   )
-  if (!data) throw new RpcDomainError('NOT_FOUND', '持卡人不存在')
-  const owns = data.auth_user_id === userId || data.created_by === userId
-  if (!owns) throw new MemberScopeError('无权修改其他成员的持卡人别名')
+  if (!data) {
+    const { data: exists } = await queryOne<{ id: string }>('SELECT id FROM card_holders WHERE id = ?', [holderId])
+    if (!exists) throw new RpcDomainError('NOT_FOUND', '持卡人不存在')
+    throw new MemberScopeError('无权修改其他成员的持卡人别名')
+  }
 
   const normalized = normalizeAliases(aliases)
   if (normalized.length > 20) {
@@ -286,9 +288,194 @@ export async function updateMyHolderAliases(
   return getHolder(holderId)
 }
 
-export async function deleteHolder(id: string): Promise<void> {
-  const { error } = await execute('DELETE FROM card_holders WHERE id = ?', [id])
+export async function deleteHolder(
+  id: string,
+  opts?: { cascade?: boolean },
+): Promise<{ deleted: true; card_count: number; bill_count: number }> {
+  if (typeof id !== 'string' || !id.trim()) {
+    throw new RpcDomainError('VALIDATION_FAILED', '缺少合法的持卡人 ID')
+  }
+  const { data: existing } = await queryOne<{ id: string }>(
+    'SELECT id FROM card_holders WHERE id = ?',
+    [id],
+  )
+  if (!existing) throw new RpcDomainError('NOT_FOUND', '持卡人不存在')
+
+  const [cardCountRes, billCountRes, payableCountRes] = await Promise.all([
+    queryOne<{ n: number }>('SELECT COUNT(*) AS n FROM credit_cards WHERE holder_id = ?', [id]),
+    queryOne<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM bills b
+       JOIN credit_cards cc ON cc.id = b.card_id
+       WHERE cc.holder_id = ?`,
+      [id],
+    ),
+    queryOne<{ n: number }>('SELECT COUNT(*) AS n FROM recurring_payables WHERE holder_id = ?', [id]),
+  ])
+  const cardCount = Number(cardCountRes.data?.n ?? 0)
+  const billCount = Number(billCountRes.data?.n ?? 0)
+  const payableCount = Number(payableCountRes.data?.n ?? 0)
+
+  if ((cardCount > 0 || payableCount > 0) && opts?.cascade !== true) {
+    throw new RpcDomainError(
+      'CONFLICT',
+      '该持卡人名下仍有卡片与账单，确认后将一并删除',
+      { card_count: cardCount, bill_count: billCount, payable_count: payableCount },
+    )
+  }
+
+  // 1. 清理持卡人、名下卡片、名下账单的 R2 附件
+  const { data: attRows } = await query<{ storage_path: string }>(
+    `SELECT storage_path FROM record_attachments
+     WHERE (record_type = 'holder' AND record_id = ?)
+        OR (record_type = 'card' AND record_id IN (SELECT id FROM credit_cards WHERE holder_id = ?))
+        OR (record_type = 'bill' AND record_id IN (
+          SELECT b.id FROM bills b JOIN credit_cards cc ON cc.id = b.card_id WHERE cc.holder_id = ?
+        ))`,
+    [id, id, id],
+  )
+  const bucket = getWorkerEnv().ATTACHMENTS as R2Bucket | undefined
+  if (bucket && attRows && attRows.length > 0) {
+    const keys = Array.from(new Set(attRows.map((r) => r.storage_path).filter(Boolean)))
+    for (let i = 0; i < keys.length; i += 500) {
+      const chunk = keys.slice(i, i + 500)
+      try {
+        await bucket.delete(chunk)
+      } catch {
+        for (const k of chunk) await bucket.delete(k).catch(() => undefined)
+      }
+    }
+  }
+
+  // 2. 在单事务中按叶 -> 根拓扑顺序清理全部外键依赖
+  const hasPurgeLocks = await hasTable('_cascade_purge_locks')
+  const stmts: Array<{ sql: string; params?: unknown[] }> = []
+
+  if (hasPurgeLocks) {
+    stmts.push({
+      sql: "INSERT OR REPLACE INTO _cascade_purge_locks (scope_type, scope_id) VALUES ('holder', ?)",
+      params: [id],
+    })
+  }
+
+  stmts.push(
+    {
+      sql: `DELETE FROM opportunity_notification_deliveries
+            WHERE job_id IN (SELECT id FROM opportunity_notification_jobs WHERE holder_id = ?)`,
+      params: [id],
+    },
+    { sql: 'DELETE FROM opportunity_notification_jobs WHERE holder_id = ?', params: [id] },
+    {
+      sql: `DELETE FROM opportunity_user_states
+            WHERE account_id IN (SELECT id FROM opportunity_accounts WHERE holder_id = ?)`,
+      params: [id],
+    },
+    { sql: 'DELETE FROM opportunity_fulfillments WHERE holder_id = ?', params: [id] },
+    {
+      sql: `DELETE FROM opportunity_legacy_links
+            WHERE target_usage_id IN (
+              SELECT id FROM opportunity_usages
+              WHERE account_id IN (SELECT id FROM opportunity_accounts WHERE holder_id = ?)
+            )`,
+      params: [id],
+    },
+    {
+      sql: `DELETE FROM opportunity_events
+            WHERE account_id IN (SELECT id FROM opportunity_accounts WHERE holder_id = ?)`,
+      params: [id],
+    },
+    {
+      sql: `DELETE FROM opportunity_usages
+            WHERE account_id IN (SELECT id FROM opportunity_accounts WHERE holder_id = ?)`,
+      params: [id],
+    },
+    {
+      sql: `DELETE FROM opportunity_task_cycles
+            WHERE task_id IN (SELECT id FROM opportunity_tasks WHERE holder_id = ?)`,
+      params: [id],
+    },
+    { sql: 'DELETE FROM opportunity_tasks WHERE holder_id = ?', params: [id] },
+    {
+      sql: `DELETE FROM opportunity_cycles
+            WHERE account_id IN (SELECT id FROM opportunity_accounts WHERE holder_id = ?)`,
+      params: [id],
+    },
+    { sql: 'DELETE FROM opportunity_account_cards WHERE holder_id = ?', params: [id] },
+    { sql: 'DELETE FROM opportunity_accounts WHERE holder_id = ?', params: [id] },
+    {
+      sql: `DELETE FROM opportunity_rule_versions
+            WHERE definition_id IN (
+              SELECT id FROM opportunity_definitions WHERE visibility = 'private' AND private_holder_id = ?
+            )`,
+      params: [id],
+    },
+    {
+      sql: "DELETE FROM opportunity_definitions WHERE visibility = 'private' AND private_holder_id = ?",
+      params: [id],
+    },
+    {
+      sql: 'DELETE FROM promo_usages WHERE card_id IN (SELECT id FROM credit_cards WHERE holder_id = ?)',
+      params: [id],
+    },
+    {
+      sql: `DELETE FROM record_attachments
+            WHERE (record_type = 'holder' AND record_id = ?)
+               OR (record_type = 'card' AND record_id IN (SELECT id FROM credit_cards WHERE holder_id = ?))
+               OR (record_type = 'bill' AND record_id IN (
+                 SELECT b.id FROM bills b JOIN credit_cards cc ON cc.id = b.card_id WHERE cc.holder_id = ?
+               ))`,
+      params: [id, id, id],
+    },
+    {
+      sql: `DELETE FROM payments WHERE bill_id IN (
+              SELECT b.id FROM bills b JOIN credit_cards cc ON cc.id = b.card_id WHERE cc.holder_id = ?
+            )`,
+      params: [id],
+    },
+    {
+      sql: `DELETE FROM bill_items WHERE bill_id IN (
+              SELECT b.id FROM bills b JOIN credit_cards cc ON cc.id = b.card_id WHERE cc.holder_id = ?
+            )`,
+      params: [id],
+    },
+    {
+      sql: `DELETE FROM bill_card_subtotals WHERE bill_id IN (
+              SELECT b.id FROM bills b JOIN credit_cards cc ON cc.id = b.card_id WHERE cc.holder_id = ?
+            )`,
+      params: [id],
+    },
+    {
+      sql: `DELETE FROM reminder_logs
+            WHERE card_id IN (SELECT id FROM credit_cards WHERE holder_id = ?)
+               OR bill_id IN (SELECT b.id FROM bills b JOIN credit_cards cc ON cc.id = b.card_id WHERE cc.holder_id = ?)`,
+      params: [id, id],
+    },
+    {
+      sql: 'DELETE FROM installment_plans WHERE card_id IN (SELECT id FROM credit_cards WHERE holder_id = ?)',
+      params: [id],
+    },
+    {
+      sql: `DELETE FROM bills
+            WHERE card_id IN (SELECT id FROM credit_cards WHERE holder_id = ?)
+               OR account_id IN (SELECT id FROM credit_accounts WHERE holder_id = ?)`,
+      params: [id, id],
+    },
+    { sql: 'DELETE FROM credit_cards WHERE holder_id = ?', params: [id] },
+    { sql: 'DELETE FROM credit_accounts WHERE holder_id = ?', params: [id] },
+    { sql: 'UPDATE recurring_payables SET holder_id = NULL WHERE holder_id = ?', params: [id] },
+    { sql: 'DELETE FROM card_holders WHERE id = ?', params: [id] },
+  )
+
+  if (hasPurgeLocks) {
+    stmts.push({
+      sql: "DELETE FROM _cascade_purge_locks WHERE scope_type = 'holder' AND scope_id = ?",
+      params: [id],
+    })
+  }
+
+  const { error } = await batch(stmts)
   if (error) throw new Error(error.message)
+
+  return { deleted: true, card_count: cardCount, bill_count: billCount }
 }
 
 /**

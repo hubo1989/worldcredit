@@ -10,7 +10,7 @@
 // 其余类型在 member 角色下必须通过 assertRecordAccess（AC-12）。
 
 import { uploadRecordAttachment, sha256Hex } from '@/lib/api/attachments.server'
-import { readSession } from '@/lib/session'
+import { requireVerifiedActiveSession } from '@/lib/auth-guard.server'
 import {
   buildMemberContext,
   assertRecordAccess,
@@ -53,19 +53,16 @@ function detectMagicType(bytes: Uint8Array): { mime: string | null; kind: 'pdf' 
   return { mime: null, kind: null }
 }
 
-async function sessionFrom(request: Request) {
-  return readSession(request)
-}
-
 function jsonError(error: string, status: number) {
   return Response.json({ error }, { status })
 }
 
 export async function POST(request: Request) {
-  const session = await sessionFrom(request)
-  if (!session) {
-    return jsonError('未登录', 401)
+  const guard = await requireVerifiedActiveSession(request, { isWrite: true })
+  if (!guard.ok) {
+    return guard.response
   }
+  const session = guard.session
 
   let form: FormData
   try {
@@ -94,8 +91,8 @@ export async function POST(request: Request) {
     )
   }
 
-  // 非草稿附件：member 必须证明自己对该记录有权限（fail-closed）。
-  if (recordType !== 'draft' && session.role === 'member') {
+  // 非草稿附件：全角色（admin 与 member）统一执行归属校验（fail-closed）。
+  if (recordType !== 'draft') {
     const ctx = await buildMemberContext(session)
     try {
       await assertRecordAccess(recordType, recordId, ctx)

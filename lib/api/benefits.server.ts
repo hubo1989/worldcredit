@@ -7,6 +7,7 @@ import { OpportunityError } from '../opportunities/errors'
 import { recordOpportunityUsage } from '../opportunities/usages.server'
 import { materializeCycleForDate } from '../opportunities/accounts.server'
 import { archiveLegacyDefinition } from '../opportunities/legacy.server'
+import { buildHolderScopeSql } from './member-scope'
 
 /**
  * 兼容写路径的统一周期起点：旧 benefit 经 legacyBenefitToRules 适配后用
@@ -70,24 +71,24 @@ export interface MyBenefitRow extends Benefit {
  */
 export async function getAllMyBenefits(userId?: string, nowOn?: string): Promise<MyBenefitRow[]> {
   const today = nowOn ?? new Date().toISOString().slice(0, 10)
-  let cardIdsFilter: string[] | null = null
-  let scopedHolderIds: string[] = []
 
-  if (userId) {
-    const { data: holders } = await query<{ id: string }>(
-      'SELECT id FROM card_holders WHERE created_by = ? OR auth_user_id = ?', [userId, userId]
-    )
-    scopedHolderIds = (holders || []).map(h => h.id)
-    if (scopedHolderIds.length === 0) return []
+  if (!userId) return []
 
-    const pPlaceholders = scopedHolderIds.map(() => '?').join(',')
-    const { data: userCards } = await query<{ card_product_id: string }>(
-      `SELECT card_product_id FROM credit_cards WHERE holder_id IN (${pPlaceholders})`,
-      scopedHolderIds
-    )
-    cardIdsFilter = (userCards || []).map(c => c.card_product_id).filter(Boolean)
-    if (cardIdsFilter.length === 0) return []
-  }
+  const scope = await buildHolderScopeSql('ch', userId)
+  const { data: holders } = await query<{ id: string }>(
+    `SELECT ch.id FROM card_holders ch WHERE ${scope.sql}`,
+    scope.params,
+  )
+  const scopedHolderIds = (holders || []).map(h => h.id)
+  if (scopedHolderIds.length === 0) return []
+
+  const pPlaceholdersHolders = scopedHolderIds.map(() => '?').join(',')
+  const { data: userCards } = await query<{ card_product_id: string }>(
+    `SELECT card_product_id FROM credit_cards WHERE holder_id IN (${pPlaceholdersHolders})`,
+    scopedHolderIds
+  )
+  const cardIdsFilter = (userCards || []).map(c => c.card_product_id).filter(Boolean)
+  if (cardIdsFilter.length === 0) return []
 
   // Get product IDs from cards
   let cardSql = 'SELECT DISTINCT card_product_id FROM credit_cards WHERE card_product_id IS NOT NULL'
@@ -241,19 +242,15 @@ export async function recordBenefitUsage(
   }
 
   // Accounts on the wrapped definition inside the actor's holder scope.
-  const scopeSql =
-    actor.role === 'admin'
-      ? '(h.created_by = ? OR h.managed_by = ?)'
-      : 'h.auth_user_id = ?'
-  const scopeBinds = actor.role === 'admin' ? [actor.user_id, actor.user_id] : [actor.user_id]
+  const scope = await buildHolderScopeSql('h', actor.user_id)
   const { data: accounts } = await query<{
     id: string; holder_id: string
   }>(
     `SELECT a.id, a.holder_id FROM opportunity_accounts a
      JOIN opportunity_definitions d ON d.id = a.definition_id
      JOIN card_holders h ON h.id = a.holder_id
-     WHERE d.legacy_benefit_id = ? AND a.status = 'active' AND ${scopeSql}`,
-    [usage.benefit_id, ...scopeBinds]
+     WHERE d.legacy_benefit_id = ? AND a.status = 'active' AND ${scope.sql}`,
+    [usage.benefit_id, ...scope.params]
   )
   if (!accounts || accounts.length === 0) {
     throw new OpportunityError('NEEDS_CONFIRMATION', '请先为该权益初始化账户后再登记使用')

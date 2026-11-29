@@ -22,7 +22,7 @@ import {
 } from '../annual-fee-cycle'
 import { localDateInZone } from '../opportunities/dates'
 import { evaluateTask, type ManualProgress, type TaskConditionsV1 } from '../opportunities/tasks'
-import { assertAccountAccess, assertCardAccess, holderScopePredicate } from '../opportunities/scope.server'
+import { assertAccountAccess, assertCardAccess, holderScopePredicateAsync, resolveOpportunityScope } from '../opportunities/scope.server'
 import { forbiddenOrNotFound, invalidId } from '../opportunities/errors'
 import type { OpportunityActor } from '../opportunities/types'
 import type { CardProduct } from '../types'
@@ -197,7 +197,7 @@ async function selectCardRows(
        cc.actual_fee_paid AS cc_actual_fee_paid, cc.manual_reward_value AS cc_manual_reward_value`
     : ''
 
-  const scope = holderScopePredicate(actor)
+  const scope = await holderScopePredicateAsync(actor)
   const conditions = [scope.sql, "cc.card_type = 'credit'"]
   const binds: unknown[] = [...scope.binds]
   if (options.holderId) {
@@ -1226,9 +1226,23 @@ export async function updateOpportunityValuation(
     return { ok: true, revision: data?.revision ?? 0 }
   }
 
-  // 目录级默认估值影响所有持卡人，仅管理员可改
-  if (actor.role !== 'admin') {
+  // 共享目录定义仅管理员可改；私有定义允许其 private_holder_id 归属当前用户作用域者修改
+  const { data: defRow } = await queryOne<{ visibility: string; private_holder_id: string | null }>(
+    'SELECT visibility, private_holder_id FROM opportunity_definitions WHERE id = ?',
+    [input.target_id],
+  )
+  if (!defRow) {
     throw forbiddenOrNotFound('definition')
+  }
+  if (defRow.visibility === 'shared') {
+    if (actor.role !== 'admin') {
+      throw forbiddenOrNotFound('definition')
+    }
+  } else {
+    const scopeHolders = await resolveOpportunityScope(actor)
+    if (!defRow.private_holder_id || !scopeHolders.includes(defRow.private_holder_id)) {
+      throw forbiddenOrNotFound('definition')
+    }
   }
   await ensureValuationColumns()
   const { error } = await execute(
