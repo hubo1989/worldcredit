@@ -13,6 +13,26 @@ export interface UserRow {
   name: string | null
   role: 'admin' | 'member'
   created_at: string
+  /** 0047：邮箱验证完成时间（NULL 表示未验证） */
+  email_verified_at?: string | null
+  /** 0047：Google OAuth sub */
+  google_sub?: string | null
+  /** 0047：Sign in with Apple sub */
+  apple_sub?: string | null
+  /** 0047：HKDF + AES-GCM 加密的 Apple refresh_token */
+  apple_refresh_token_enc?: string | null
+  /** 0047：是否为 Apple 隐藏邮箱中继地址（0 | 1） */
+  apple_email_is_private?: 0 | 1
+  /** 0047：会话纪元（改密/删号递增以秒级吊销旧令牌） */
+  session_epoch?: number
+  /** 0047：同步纪元（归属变更递增以触发客户端全量重拉兜底） */
+  sync_epoch?: number
+  /** 0047：AI 单独同意协议版本 */
+  ai_consent_version?: string | null
+  /** 0047：AI 单独同意时间 */
+  ai_consent_at?: string | null
+  /** 0047：AI 单独同意撤回时间 */
+  ai_consent_revoked_at?: string | null
 }
 
 export interface BankRow {
@@ -25,6 +45,10 @@ export interface BankRow {
   website_url: string | null
   is_active: number // 0 | 1
   created_at: string
+  /** 0046：公共目录为 NULL；用户私有银行为创建者 user_id */
+  owner_user_id?: string | null
+  /** 0046：用户私有银行真实展示名（banks.name 存隔离唯一键） */
+  display_name?: string | null
 }
 
 export interface CardProductRow {
@@ -44,6 +68,8 @@ export interface CardProductRow {
   annual_fee_waiver: string | null
   is_active: number
   created_at: string
+  /** 0046：公共目录为 NULL；用户私有卡产品为创建者 user_id */
+  owner_user_id?: string | null
 }
 
 export interface BenefitRow {
@@ -479,4 +505,86 @@ export interface OpportunityTaskCycleRow {
   revision: number
   updated_by: string | null
   updated_at: string
+}
+
+// ---------------------------------------------------------------------------
+// W1 ownership / W2-S account, Apple auth & deletion rows (0046 & 0047)
+// ---------------------------------------------------------------------------
+
+export interface HolderShareRow {
+  id: string
+  holder_id: string
+  grantee_user_id: string
+  granted_by_user_id: string
+  permission: 'read' | 'write'
+  status: 'pending' | 'active' | 'revoked'
+  created_at: string
+  updated_at: string
+}
+
+export interface CascadePurgeLockRow {
+  scope_type: 'user' | 'holder' | 'card'
+  scope_id: string
+  created_at: string
+}
+
+export interface AuthVerificationCodeRow {
+  id: string
+  email: string
+  user_id: string | null
+  purpose: 'register_verify' | 'login_otp' | 'reset_password' | 'delete_account'
+  code_hash: string
+  attempt_count: number
+  max_attempts: number
+  expires_at: string
+  consumed_at: string | null
+  request_ip_hash: string | null
+  created_at: string
+}
+
+export interface EmailDeliveryLogRow {
+  id: string
+  user_id: string | null
+  recipient_hash: string
+  template:
+    | 'register_verify'
+    | 'login_otp'
+    | 'reset_password'
+    | 'delete_account_confirm'
+    | 'password_changed_notice'
+  provider: string
+  provider_message_id: string | null
+  status: 'queued' | 'sent' | 'delivered' | 'bounced' | 'complained' | 'failed'
+  error_code: string | null
+  error_message: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface EmailSuppressionRow {
+  recipient_hash: string
+  reason: 'hard_bounce' | 'complaint' | 'manual'
+  created_at: string
+}
+
+export interface DeviceTokenRow {
+  id: string
+  user_id: string
+  platform: 'ios' | 'android'
+  token: string
+  app_version: string | null
+  apns_environment?: 'development' | 'production'
+  last_seen_at: string
+  created_at: string
+}
+
+export interface AccountDeletionAuditLogRow {
+  id: string
+  user_id_hash: string
+  auth_providers_json: string
+  deleted_counts_json: string
+  apple_revoke_status: 'not_applicable' | 'revoked' | 'failed'
+  gmail_revoke_status: 'not_applicable' | 'revoked' | 'partial_failed'
+  r2_objects_deleted: number
+  completed_at: string
 }
