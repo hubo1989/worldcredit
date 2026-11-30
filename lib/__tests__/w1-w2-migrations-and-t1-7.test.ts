@@ -317,6 +317,28 @@ describe("0046 & 0047 D1 migrations (W1 ownership + W2-S account/Apple/deletion)
       { owner_id: "u_member", tbl: "card_products", row_id: "cp_priv_a", op: "upsert" },
     ]);
 
+    // Changing owner_user_id on banks / card_products must emit delete for OLD scope before upsert for NEW scope
+    db.exec("DELETE FROM sync_changes;");
+    db.exec(`
+      UPDATE banks SET owner_user_id = 'u_wife', name = 'priv:u_wife:local bank moved' WHERE id = 'bk_priv_a';
+      UPDATE banks SET owner_user_id = 'u_admin' WHERE id = 'bk_cmb';
+      UPDATE card_products SET owner_user_id = NULL WHERE id = 'cp_priv_a';
+      UPDATE banks SET display_name = 'Local Bank Renamed' WHERE id = 'bk_priv_a';
+    `);
+    expect(
+      db.raw.prepare("SELECT owner_id, tbl, row_id, op FROM sync_changes ORDER BY seq").all(),
+    ).toEqual([
+      { owner_id: "u_member", tbl: "banks", row_id: "bk_priv_a", op: "delete" },
+      { owner_id: "u_wife", tbl: "banks", row_id: "bk_priv_a", op: "upsert" },
+      { owner_id: null, tbl: "banks", row_id: "bk_cmb", op: "delete" },
+      { owner_id: "u_admin", tbl: "banks", row_id: "bk_cmb", op: "upsert" },
+      { owner_id: "u_member", tbl: "card_products", row_id: "cp_priv_a", op: "delete" },
+      { owner_id: null, tbl: "card_products", row_id: "cp_priv_a", op: "upsert" },
+      { owner_id: "u_wife", tbl: "banks", row_id: "bk_priv_a", op: "upsert" },
+    ]);
+    // Restore bk_cmb to public so later assertions match fixture expectations
+    db.exec("UPDATE banks SET owner_user_id = NULL WHERE id = 'bk_cmb';");
+
     // Apple / Google unique partial indexes allow multiple NULLs and reject duplicates
     db.exec(`
       UPDATE users SET apple_sub = 'apple-sub-1', apple_refresh_token_enc = 'v1:enc', apple_email_is_private = 1
@@ -753,24 +775,27 @@ describe("T1-7 ownership audit, idempotent migration, reconciliation & sync tail
       ),
     ).toBe(cursorBeforeT17);
 
-    // First apply
+    // Phase 1 (Expand, default): creates holder_shares and repairs created_by while retaining
+    // active/self auth_user_id so pre-HUB-482 readers keep working with zero downtime.
     const firstRun = runOwnershipMigration(db, { apply: true });
     expect(firstRun.mode).toBe("apply");
     expect(firstRun.reconciliation.passed).toBe(true);
     expect(firstRun.reconciliation.mismatches).toEqual([]);
     expect(firstRun.applied.shares_created).toBe(1);
-    expect(firstRun.applied.holders_updated).toBe(3); // h_wife, h_member, h_legacy_creator
+    expect(firstRun.applied.holders_updated).toBe(1); // h_legacy_creator only
     expect(firstRun.applied.sync_epochs_bumped).toContain("u_wife");
+    expect(firstRun.after.ownership_invariants.holders_with_unmigrated_auth_user_id).toBe(0);
+    expect(firstRun.after.ownership_invariants.holders_with_legacy_auth_user_id).toBe(2);
 
     // Compare directly against the pre-0046 (0045) baseline: 100% parity!
-    const crossMigrationRec = compareReconciliationSnapshots(snapshotAt0045, firstRun.after, {
+    const crossMigrationExpand = compareReconciliationSnapshots(snapshotAt0045, firstRun.after, {
       expectPerUserParity: true,
       checkPostMigrationInvariants: true,
     });
-    expect(crossMigrationRec.passed).toBe(true);
-    expect(crossMigrationRec.mismatches).toEqual([]);
+    expect(crossMigrationExpand.passed).toBe(true);
+    expect(crossMigrationExpand.mismatches).toEqual([]);
 
-    // Verify ownership state
+    // Verify ownership state in Expand phase
     expect(
       db.raw
         .prepare(
@@ -794,8 +819,15 @@ describe("T1-7 ownership audit, idempotent migration, reconciliation & sync tail
       },
     ]);
     expect(
-      db.raw.prepare("SELECT COUNT(*) AS n FROM card_holders WHERE auth_user_id IS NOT NULL").get(),
-    ).toEqual({ n: 0 });
+      db.raw
+        .prepare(
+          "SELECT id, auth_user_id FROM card_holders WHERE auth_user_id IS NOT NULL ORDER BY id",
+        )
+        .all(),
+    ).toEqual([
+      { id: "h_member", auth_user_id: "u_member" },
+      { id: "h_wife", auth_user_id: "u_wife" },
+    ]);
 
     // Verify monotonic tail replay in sync_changes (seq > cursorBeforeT17) for u_wife in parent-first order
     const wifeTail = db.raw
@@ -815,7 +847,7 @@ describe("T1-7 ownership audit, idempotent migration, reconciliation & sync tail
     expect(seqOf("bills")).toBeLessThan(seqOf("bill_items"));
     expect(seqOf("credit_cards")).toBeLessThan(seqOf("installment_plans"));
 
-    // Second apply: strictly idempotent (zero mutations, zero new sync_changes, zero epoch bumps)
+    // Second Expand apply: strictly idempotent (zero mutations, zero new sync_changes, zero epoch bumps)
     const seqAfterFirst = firstRun.after.schema.max_sync_seq;
     const epochsAfterFirst = db.raw.prepare("SELECT id, sync_epoch FROM users ORDER BY id").all();
     const secondRun = runOwnershipMigration(db, { apply: true });
@@ -833,6 +865,39 @@ describe("T1-7 ownership audit, idempotent migration, reconciliation & sync tail
       epochsAfterFirst,
     );
     expect(secondRun.reconciliation.passed).toBe(true);
+
+    // Phase 2 (Contract, after HUB-482 deploys): clear legacy auth_user_id cleanly
+    const contractRun = runOwnershipMigration(db, {
+      apply: true,
+      clearLegacyAuthUserId: true,
+    });
+    expect(contractRun.reconciliation.passed).toBe(true);
+    expect(contractRun.applied.shares_created).toBe(0);
+    expect(contractRun.applied.holders_updated).toBe(2); // h_member, h_wife
+    expect(contractRun.after.ownership_invariants.holders_with_legacy_auth_user_id).toBe(0);
+    expect(contractRun.after.ownership_invariants.holders_with_unmigrated_auth_user_id).toBe(0);
+
+    const crossMigrationContract = compareReconciliationSnapshots(
+      snapshotAt0045,
+      contractRun.after,
+      {
+        expectPerUserParity: true,
+        checkPostMigrationInvariants: true,
+        requireClearedLegacyAuthUserId: true,
+      },
+    );
+    expect(crossMigrationContract.passed).toBe(true);
+    expect(crossMigrationContract.mismatches).toEqual([]);
+
+    // Second Contract apply: strictly idempotent
+    const seqAfterContract = contractRun.after.schema.max_sync_seq;
+    const contractRepeat = runOwnershipMigration(db, {
+      apply: true,
+      clearLegacyAuthUserId: true,
+    });
+    expect(contractRepeat.plan.has_changes).toBe(false);
+    expect(contractRepeat.applied.holders_updated).toBe(0);
+    expect(contractRepeat.after.schema.max_sync_seq).toBe(seqAfterContract);
   });
 
   it("revokes implicit auth_user_id binds with child-first delete tombstones when requested", () => {
@@ -914,9 +979,17 @@ describe("T1-7 ownership audit, idempotent migration, reconciliation & sync tail
     expect(
       db.raw.prepare("SELECT created_by, managed_by FROM card_holders WHERE id = 'h_orphan'").get(),
     ).toEqual({ created_by: "u_admin", managed_by: "u_admin" });
+
+    // Unknown holder IDs in --owner-override and --revoke-holder-bind must fail closed
+    expect(() =>
+      auditOwnershipMigration(db, { ownerOverrides: { h_nonexistent: "u_admin" } }),
+    ).toThrow(/--owner-override 指定的持卡人不存在: h_nonexistent/);
+    expect(() => auditOwnershipMigration(db, { revokeHolderBinds: ["h_nonexistent"] })).toThrow(
+      /--revoke-holder-bind 指定的持卡人不存在: h_nonexistent/,
+    );
   });
 
-  it("generates an idempotent standalone SQL script via generateMigrationSql", () => {
+  it("generates idempotent Expand and Contract SQL scripts via generateMigrationSql", () => {
     const db = newDb();
     applyUpTo(db, MIGRATION_0045);
     seedLegacy0045FamilyWorld(db);
@@ -924,41 +997,100 @@ describe("T1-7 ownership audit, idempotent migration, reconciliation & sync tail
     db.exec(readMigration(MIGRATION_0046));
     db.exec(readMigration(MIGRATION_0047));
 
-    const generatedSql = generateMigrationSql(db);
-    expect(generatedSql).toContain("INSERT OR IGNORE INTO holder_shares");
-    expect(generatedSql).toContain("UPDATE card_holders SET managed_by");
+    // Phase 1 (Expand) SQL
+    const expandSql = generateMigrationSql(db);
+    expect(expandSql).toContain("Phase 1 (Expand)");
+    expect(expandSql).toContain("INSERT OR IGNORE INTO holder_shares");
+    expect(expandSql).toContain("UPDATE card_holders SET managed_by");
 
-    // Execute generated SQL once
-    db.exec(generatedSql);
-    const afterFirst = captureReconciliationSnapshot(db);
+    db.exec(expandSql);
+    const afterExpand = captureReconciliationSnapshot(db);
+    expect(afterExpand.ownership_invariants.holders_with_unmigrated_auth_user_id).toBe(0);
+    expect(afterExpand.ownership_invariants.holders_with_legacy_auth_user_id).toBe(2);
     expect(
-      compareReconciliationSnapshots(before, afterFirst, {
+      compareReconciliationSnapshots(before, afterExpand, {
         expectPerUserParity: true,
         checkPostMigrationInvariants: true,
       }).passed,
     ).toBe(true);
 
-    // Executing the exact same generated SQL a second time must not advance sync_changes or sync_epoch
-    const epochsAfterFirst = db.raw.prepare("SELECT id, sync_epoch FROM users ORDER BY id").all();
-    db.exec(generatedSql);
-    const afterSecond = captureReconciliationSnapshot(db);
-    expect(afterSecond.schema.max_sync_seq).toBe(afterFirst.schema.max_sync_seq);
+    // Executing Expand SQL a second time must not advance sync_changes or sync_epoch
+    const epochsAfterExpand = db.raw.prepare("SELECT id, sync_epoch FROM users ORDER BY id").all();
+    db.exec(expandSql);
+    const afterExpandSecond = captureReconciliationSnapshot(db);
+    expect(afterExpandSecond.schema.max_sync_seq).toBe(afterExpand.schema.max_sync_seq);
     expect(db.raw.prepare("SELECT id, sync_epoch FROM users ORDER BY id").all()).toEqual(
-      epochsAfterFirst,
+      epochsAfterExpand,
+    );
+
+    // Phase 2 (Contract) SQL
+    const contractSql = generateMigrationSql(db, { clearLegacyAuthUserId: true });
+    expect(contractSql).toContain("Phase 2 (Contract)");
+    db.exec(contractSql);
+    const afterContract = captureReconciliationSnapshot(db);
+    expect(afterContract.ownership_invariants.holders_with_legacy_auth_user_id).toBe(0);
+    expect(
+      compareReconciliationSnapshots(before, afterContract, {
+        expectPerUserParity: true,
+        checkPostMigrationInvariants: true,
+        requireClearedLegacyAuthUserId: true,
+      }).passed,
+    ).toBe(true);
+
+    // Executing Contract SQL a second time must not advance sync_changes or sync_epoch
+    const epochsAfterContract = db.raw
+      .prepare("SELECT id, sync_epoch FROM users ORDER BY id")
+      .all();
+    db.exec(contractSql);
+    const afterContractSecond = captureReconciliationSnapshot(db);
+    expect(afterContractSecond.schema.max_sync_seq).toBe(afterContract.schema.max_sync_seq);
+    expect(db.raw.prepare("SELECT id, sync_epoch FROM users ORDER BY id").all()).toEqual(
+      epochsAfterContract,
     );
   });
 
-  it("refuses --remote and runs dry-run/apply/idempotent-replay end-to-end via CLI", () => {
+  it("upgrades existing pre-0046 backups via applyLocalMigrations / --apply-migrations with or without d1_migrations", () => {
+    // 1. Existing backup WITHOUT d1_migrations (e.g., stripped dump at 0045): auto-detects and applies 0046+0047
+    const ledgerlessDb = newDb();
+    applyUpTo(ledgerlessDb, MIGRATION_0045);
+    seedLegacy0045FamilyWorld(ledgerlessDb);
+    expect(applyLocalMigrations(ledgerlessDb, SQLITE_D1_MIGRATIONS_DIR)).toEqual([
+      MIGRATION_0046,
+      MIGRATION_0047,
+    ]);
+    // Re-running is a clean no-op
+    expect(applyLocalMigrations(ledgerlessDb, SQLITE_D1_MIGRATIONS_DIR)).toEqual([]);
+
+    // 2. Explicit --from-migration on a ledger-less 0045 backup
+    const explicitFromDb = newDb();
+    applyUpTo(explicitFromDb, MIGRATION_0045);
+    seedLegacy0045FamilyWorld(explicitFromDb);
+    expect(
+      applyLocalMigrations(explicitFromDb, SQLITE_D1_MIGRATIONS_DIR, null, {
+        fromMigration: "0046",
+      }),
+    ).toEqual([MIGRATION_0046, MIGRATION_0047]);
+    expect(() =>
+      applyLocalMigrations(explicitFromDb, SQLITE_D1_MIGRATIONS_DIR, null, {
+        fromMigration: "9999",
+      }),
+    ).toThrow(/--from-migration 未匹配到任何迁移文件/);
+
+    // 3. Unrecognized older ledger-less DB fails closed asking for --from-migration
+    const oldDb = newDb();
+    applyUpTo(oldDb, "0002_member_binding.sql");
+    expect(() => applyLocalMigrations(oldDb, SQLITE_D1_MIGRATIONS_DIR)).toThrow(/--from-migration/);
+  });
+
+  it("refuses --remote and runs --apply-migrations, Expand/Contract, and fail-closed checks via CLI", () => {
     const dir = mkdtempSync(join(tmpdir(), "wc-t1-7-cli-"));
     tempDirs.push(dir);
 
-    // Seed a local file database at 0045, then apply 0046+0047
+    // Seed a local file database at 0045 (with d1_migrations tracked) WITHOUT applying 0046/0047 yet
     const localDb = openLocalDatabase(dir);
     try {
       applyLocalMigrations(localDb, SQLITE_D1_MIGRATIONS_DIR, MIGRATION_0045);
       seedLegacy0045FamilyWorld(localDb);
-      localDb.exec(readMigration(MIGRATION_0046));
-      localDb.exec(readMigration(MIGRATION_0047));
     } finally {
       localDb.close();
     }
@@ -971,26 +1103,46 @@ describe("T1-7 ownership audit, idempotent migration, reconciliation & sync tail
       }),
     ).toThrow();
 
-    // Dry-run via CLI
-    const dryJson = execFileSync(process.execPath, [SCRIPT_PATH, "--persist-to", dir, "--json"], {
-      encoding: "utf8",
-    });
+    // --apply-migrations on an existing 0045 backup skips 0001..0045 and applies 0046+0047 cleanly
+    const dryJson = execFileSync(
+      process.execPath,
+      [SCRIPT_PATH, "--persist-to", dir, "--apply-migrations", "--json"],
+      { encoding: "utf8" },
+    );
     const dryReport = JSON.parse(dryJson) as OwnershipMigrationReport;
     expect(dryReport.mode).toBe("dry-run");
     expect(dryReport.plan.has_changes).toBe(true);
 
-    // Apply via CLI
+    // Unknown holder ID fails closed via CLI
+    expect(() =>
+      execFileSync(
+        process.execPath,
+        [SCRIPT_PATH, "--persist-to", dir, "--owner-override", "h_typo=u_admin", "--apply"],
+        { stdio: "pipe", encoding: "utf8" },
+      ),
+    ).toThrow();
+    expect(() =>
+      execFileSync(
+        process.execPath,
+        [SCRIPT_PATH, "--persist-to", dir, "--revoke-holder-bind", "h_typo", "--apply"],
+        { stdio: "pipe", encoding: "utf8" },
+      ),
+    ).toThrow();
+
+    // Phase 1 (Expand) Apply via CLI (with --apply-migrations re-run as no-op)
     const applyJson = execFileSync(
       process.execPath,
-      [SCRIPT_PATH, "--persist-to", dir, "--apply", "--json"],
+      [SCRIPT_PATH, "--persist-to", dir, "--apply-migrations", "--apply", "--json"],
       { encoding: "utf8" },
     );
     const applyReport = JSON.parse(applyJson) as OwnershipMigrationReport;
     expect(applyReport.mode).toBe("apply");
     expect(applyReport.reconciliation.passed).toBe(true);
     expect(applyReport.applied.shares_created).toBe(1);
+    expect(applyReport.after.ownership_invariants.holders_with_unmigrated_auth_user_id).toBe(0);
+    expect(applyReport.after.ownership_invariants.holders_with_legacy_auth_user_id).toBe(2);
 
-    // Re-apply via CLI is a verified no-op
+    // Re-apply Expand via CLI is a verified no-op
     const replayJson = execFileSync(
       process.execPath,
       [SCRIPT_PATH, "--persist-to", dir, "--apply", "--json"],
@@ -1001,6 +1153,16 @@ describe("T1-7 ownership audit, idempotent migration, reconciliation & sync tail
     expect(replayReport.applied.shares_created).toBe(0);
     expect(replayReport.applied.holders_updated).toBe(0);
     expect(replayReport.reconciliation.passed).toBe(true);
+
+    // Phase 2 (Contract) via CLI clears remaining legacy auth_user_id
+    const contractJson = execFileSync(
+      process.execPath,
+      [SCRIPT_PATH, "--persist-to", dir, "--apply", "--clear-legacy-auth-user-id", "--json"],
+      { encoding: "utf8" },
+    );
+    const contractReport = JSON.parse(contractJson) as OwnershipMigrationReport;
+    expect(contractReport.reconciliation.passed).toBe(true);
+    expect(contractReport.after.ownership_invariants.holders_with_legacy_auth_user_id).toBe(0);
 
     // --owner-override transfers holder ownership and cleans up redundant self-share
     const overrideJson = execFileSync(

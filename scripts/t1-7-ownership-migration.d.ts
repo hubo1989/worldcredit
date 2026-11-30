@@ -57,6 +57,7 @@ export interface OwnershipInvariantsSnapshot {
   holders_missing_created_by_user: number;
   holders_created_by_differs_from_managed_by: number;
   holders_with_legacy_auth_user_id: number;
+  holders_with_unmigrated_auth_user_id: number;
   active_self_shares: number;
   foreign_key_violations: number;
 }
@@ -103,6 +104,7 @@ export interface ReconciliationResult {
 export interface OwnershipMigrationOptions {
   apply?: boolean;
   preserveLegacyShares?: boolean;
+  clearLegacyAuthUserId?: boolean;
   revokeHolderBinds?: Iterable<string>;
   ownerOverrides?: Record<string, string>;
   defaultOwnerUserId?: string | null;
@@ -117,12 +119,14 @@ export interface HolderMigrationFix {
   current_created_by: string | null;
   target_created_by: string;
   current_auth_user_id: string | null;
+  target_auth_user_id: string | null;
   share_action:
     | "none"
     | "create_share"
     | "already_shared"
     | "respect_existing_non_active_share"
     | "clear_self_bind"
+    | "retain_self_bind_for_legacy_readers"
     | "clear_dangling_bind"
     | "revoke_implicit_bind";
   share_id: string | null;
@@ -134,6 +138,7 @@ export interface HolderMigrationFix {
 export interface OwnershipMigrationPlan {
   options: {
     preserve_legacy_shares: boolean;
+    clear_legacy_auth_user_id: boolean;
     revoke_holder_binds: string[];
     owner_overrides: Record<string, string>;
     default_owner_user_id: string | null;
@@ -194,6 +199,7 @@ export function applyLocalMigrations(
   dbOrWrapper: MigrationDbInput,
   dir?: string,
   upToFile?: string | null,
+  options?: { fromMigration?: string | null },
 ): string[];
 export function captureReconciliationSnapshot(
   dbOrWrapper: MigrationDbInput,
@@ -201,7 +207,11 @@ export function captureReconciliationSnapshot(
 export function compareReconciliationSnapshots(
   before: ReconciliationSnapshot,
   after: ReconciliationSnapshot,
-  options?: { expectPerUserParity?: boolean; checkPostMigrationInvariants?: boolean },
+  options?: {
+    expectPerUserParity?: boolean;
+    checkPostMigrationInvariants?: boolean;
+    requireClearedLegacyAuthUserId?: boolean;
+  },
 ): ReconciliationResult;
 export function auditOwnershipMigration(
   dbOrWrapper: MigrationDbInput,

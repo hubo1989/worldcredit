@@ -8,6 +8,9 @@
 //   - 默认 dry-run，仅输出审计与对账基线，不写入任何数据；
 //   - 写入本地 SQLite 必须同时显式传入 (--db <file> 或 --persist-to <dir>) 与 --apply；
 //   - 明确拒绝 --remote（生产 D1 须先导出备份，再用 --emit-sql 生成可审计幂等 SQL 走变更窗口）；
+//   - 默认 Expand 阶段（不传 --clear-legacy-auth-user-id）只补齐 holder_shares 与归属修复，
+//     保留有效 auth_user_id 兼容尚未切流的旧版代码；待 HUB-482 服务端上线后再传
+//     --clear-legacy-auth-user-id 执行 Contract 阶段清理遗留 auth_user_id；
 //   - 全部变更在单一事务内执行，提交前校验迁移前后全局计数、分币种金额与外键完整性，
 //     任何漂移立即 ROLLBACK 并返回非零退出码；
 //   - 100% 幂等：重复执行零写入、零新增 sync_changes、零 sync_epoch 漂移。
@@ -15,7 +18,8 @@
 // 用法：
 //   node scripts/t1-7-ownership-migration.mjs --persist-to /tmp/wc-t1-7
 //   node scripts/t1-7-ownership-migration.mjs --persist-to /tmp/wc-t1-7 --apply
-//   node scripts/t1-7-ownership-migration.mjs --db /path/to/worldcredit.sqlite3 --apply --json
+//   node scripts/t1-7-ownership-migration.mjs --persist-to /tmp/wc-t1-7 --apply --clear-legacy-auth-user-id
+//   node scripts/t1-7-ownership-migration.mjs --db /path/to/worldcredit.sqlite3 --apply-migrations --apply --json
 //   node scripts/t1-7-ownership-migration.mjs --db /path/to/worldcredit.sqlite3 --emit-sql ./t1-7.sql
 
 import { DatabaseSync } from "node:sqlite";
@@ -52,20 +56,125 @@ export function openDatabaseFile(dbPath) {
   return db;
 }
 
+function ensureD1MigrationsTable(db) {
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS d1_migrations (
+       id INTEGER PRIMARY KEY AUTOINCREMENT,
+       name TEXT UNIQUE,
+       applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+     )`,
+  );
+}
+
+function hasAnyUserTables(db) {
+  return (
+    countRows(
+      db,
+      "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+    ) > 0
+  );
+}
+
+function findMigrationStartIndex(files, fromMigration) {
+  const idx = files.findIndex((file) => file === fromMigration || file.startsWith(fromMigration));
+  if (idx === -1) {
+    throw new Error(`--from-migration 未匹配到任何迁移文件: ${fromMigration}`);
+  }
+  return idx;
+}
+
+function inferStartIndexWithoutLedger(db, files) {
+  if (
+    hasTable(db, "holder_shares") &&
+    hasTable(db, "account_deletion_audit_logs") &&
+    hasColumn(db, "device_tokens", "apns_environment")
+  ) {
+    const idx0047 = files.findIndex((file) => file.startsWith("0047_"));
+    return idx0047 === -1 ? files.length : idx0047 + 1;
+  }
+  if (
+    hasTable(db, "holder_shares") &&
+    hasTable(db, "_cascade_purge_locks") &&
+    hasColumn(db, "banks", "owner_user_id")
+  ) {
+    const idx0046 = files.findIndex((file) => file.startsWith("0046_"));
+    if (idx0046 !== -1) return idx0046 + 1;
+  }
+  if (
+    hasTable(db, "users") &&
+    hasColumn(db, "credit_cards", "annual_fee_cycle_type") &&
+    hasTable(db, "bill_items") &&
+    hasTable(db, "installment_plans") &&
+    hasTable(db, "opportunity_accounts")
+  ) {
+    const idx0046 = files.findIndex((file) => file.startsWith("0046_"));
+    if (idx0046 !== -1) return idx0046;
+  }
+  throw new Error(
+    "现有数据库缺少 d1_migrations 记录表且未能唯一识别当前迁移版本；请通过 --from-migration <前缀或文件名>（如 --from-migration 0046）显式指定起始迁移。",
+  );
+}
+
 /**
  * @param {DatabaseSync | { raw: DatabaseSync }} dbOrWrapper
  * @param {string} [dir]
  * @param {string | null} [upToFile]
+ * @param {{ fromMigration?: string | null }} [options]
  */
-export function applyLocalMigrations(dbOrWrapper, dir = MIGRATIONS_DIR, upToFile = null) {
+export function applyLocalMigrations(
+  dbOrWrapper,
+  dir = MIGRATIONS_DIR,
+  upToFile = null,
+  options = {},
+) {
   const db = unwrapDb(dbOrWrapper);
-  const files = readdirSync(dir)
+  const fromMigration = options?.fromMigration ?? null;
+  const allFiles = readdirSync(dir)
     .filter((file) => file.endsWith(".sql"))
     .sort();
+  const boundedFiles = upToFile ? allFiles.filter((file) => file <= upToFile) : allFiles;
+
+  const hasLedger = hasTable(db, "d1_migrations");
+  let filesToApply = boundedFiles;
+  let recordToLedger = hasLedger;
+
+  if (hasLedger) {
+    const appliedNames = new Set(
+      db
+        .prepare("SELECT name FROM d1_migrations")
+        .all()
+        .map((row) => String(row.name)),
+    );
+    let candidates = boundedFiles;
+    if (fromMigration) {
+      const startIndex = findMigrationStartIndex(boundedFiles, fromMigration);
+      candidates = boundedFiles.slice(startIndex);
+    }
+    filesToApply = candidates.filter((file) => !appliedNames.has(file));
+  } else if (!hasAnyUserTables(db)) {
+    ensureD1MigrationsTable(db);
+    recordToLedger = true;
+    if (fromMigration) {
+      const startIndex = findMigrationStartIndex(boundedFiles, fromMigration);
+      filesToApply = boundedFiles.slice(startIndex);
+    }
+  } else if (fromMigration) {
+    const startIndex = findMigrationStartIndex(boundedFiles, fromMigration);
+    filesToApply = boundedFiles.slice(startIndex);
+  } else {
+    const startIndex = inferStartIndexWithoutLedger(db, boundedFiles);
+    filesToApply = boundedFiles.slice(startIndex);
+  }
+
+  const recordStmt = recordToLedger
+    ? db.prepare("INSERT OR IGNORE INTO d1_migrations (name) VALUES (?)")
+    : null;
   const applied = [];
-  for (const file of files) {
-    if (upToFile && file > upToFile) break;
+  for (const file of filesToApply) {
     db.exec(readFileSync(join(dir, file), "utf8"));
+    if (recordStmt) {
+      recordStmt.run(file);
+    }
     applied.push(file);
   }
   return applied;
@@ -313,6 +422,27 @@ export function captureReconciliationSnapshot(dbOrWrapper) {
     holders_with_legacy_auth_user_id: hasAuthUserId
       ? countRows(db, "SELECT COUNT(*) AS n FROM card_holders WHERE auth_user_id IS NOT NULL")
       : 0,
+    holders_with_unmigrated_auth_user_id: hasAuthUserId
+      ? countRows(
+          db,
+          hasHolderShares
+            ? `SELECT COUNT(*) AS n FROM card_holders ch
+               WHERE ch.auth_user_id IS NOT NULL
+                 AND (
+                   NOT EXISTS (SELECT 1 FROM users u WHERE u.id = ch.auth_user_id)
+                   OR (
+                     ch.auth_user_id IS NOT ch.managed_by
+                     AND NOT EXISTS (
+                       SELECT 1 FROM holder_shares hs
+                       WHERE hs.holder_id = ch.id
+                         AND hs.grantee_user_id = ch.auth_user_id
+                         AND hs.status = 'active'
+                     )
+                   )
+                 )`
+            : "SELECT COUNT(*) AS n FROM card_holders WHERE auth_user_id IS NOT NULL",
+        )
+      : 0,
     active_self_shares: hasHolderShares
       ? countRows(
           db,
@@ -361,7 +491,11 @@ const IMMUTABLE_GLOBAL_COUNT_KEYS = [
 ];
 
 export function compareReconciliationSnapshots(before, after, options = {}) {
-  const { expectPerUserParity = true, checkPostMigrationInvariants = true } = options;
+  const {
+    expectPerUserParity = true,
+    checkPostMigrationInvariants = true,
+    requireClearedLegacyAuthUserId = false,
+  } = options;
   const mismatches = [];
 
   for (const key of IMMUTABLE_GLOBAL_COUNT_KEYS) {
@@ -450,7 +584,15 @@ export function compareReconciliationSnapshots(before, after, options = {}) {
         after: inv.holders_missing_created_by_user,
       });
     }
-    if (inv.holders_with_legacy_auth_user_id > 0) {
+    if (inv.holders_with_unmigrated_auth_user_id > 0) {
+      mismatches.push({
+        scope: "invariants",
+        key: "holders_with_unmigrated_auth_user_id",
+        before: 0,
+        after: inv.holders_with_unmigrated_auth_user_id,
+      });
+    }
+    if (requireClearedLegacyAuthUserId && inv.holders_with_legacy_auth_user_id > 0) {
       mismatches.push({
         scope: "invariants",
         key: "holders_with_legacy_auth_user_id",
@@ -493,6 +635,7 @@ function normalizeOptions(options = {}) {
   const ownerOverrides = { ...(options.ownerOverrides ?? {}) };
   return {
     preserveLegacyShares: options.preserveLegacyShares !== false,
+    clearLegacyAuthUserId: options.clearLegacyAuthUserId === true,
     revokeHolderBinds: revokeSet,
     ownerOverrides,
     defaultOwnerUserId: options.defaultOwnerUserId ?? null,
@@ -530,6 +673,18 @@ export function auditOwnershipMigration(dbOrWrapper, rawOptions = {}) {
         : "SELECT id, name, created_by, managed_by, NULL AS auth_user_id FROM card_holders ORDER BY id ASC",
     )
     .all();
+
+  const holderMap = new Map(holders.map((h) => [String(h.id), h]));
+  for (const holderId of Object.keys(opts.ownerOverrides)) {
+    if (!holderMap.has(holderId)) {
+      throw new Error(`--owner-override 指定的持卡人不存在: ${holderId}`);
+    }
+  }
+  for (const holderId of opts.revokeHolderBinds) {
+    if (!holderMap.has(holderId)) {
+      throw new Error(`--revoke-holder-bind 指定的持卡人不存在: ${holderId}`);
+    }
+  }
 
   const existingShares = db
     .prepare(
@@ -610,17 +765,24 @@ export function auditOwnershipMigration(dbOrWrapper, rawOptions = {}) {
 
     let shareAction = "none";
     let shareId = null;
+    let targetAuthUserId = currentAuthUserId;
     if (currentAuthUserId !== null) {
       if (!userMap.has(currentAuthUserId)) {
         shareAction = "clear_dangling_bind";
+        targetAuthUserId = null;
         anomalies.dangling_auth_user_ids.push({
           holder_id: holderId,
           auth_user_id: currentAuthUserId,
         });
         reasons.push("clear_dangling_auth_user_id");
       } else if (currentAuthUserId === targetManagedBy) {
-        shareAction = "clear_self_bind";
-        reasons.push("clear_redundant_self_auth_user_id");
+        if (opts.clearLegacyAuthUserId) {
+          shareAction = "clear_self_bind";
+          targetAuthUserId = null;
+          reasons.push("clear_redundant_self_auth_user_id");
+        } else {
+          shareAction = "retain_self_bind_for_legacy_readers";
+        }
       } else {
         anomalies.legacy_auth_bindings.push({
           holder_id: holderId,
@@ -630,21 +792,30 @@ export function auditOwnershipMigration(dbOrWrapper, rawOptions = {}) {
         const shouldRevoke = !opts.preserveLegacyShares || opts.revokeHolderBinds.has(holderId);
         if (shouldRevoke) {
           shareAction = "revoke_implicit_bind";
+          targetAuthUserId = null;
           reasons.push("revoke_implicit_auth_user_id");
         } else {
           const existing = shareByPair.get(`${holderId}::${currentAuthUserId}`);
           if (existing && existing.status === "active") {
             shareAction = "already_shared";
             shareId = String(existing.id);
-            reasons.push("clear_migrated_auth_user_id");
+            if (opts.clearLegacyAuthUserId) {
+              targetAuthUserId = null;
+              reasons.push("clear_migrated_auth_user_id");
+            }
           } else if (existing) {
             shareAction = "respect_existing_non_active_share";
             shareId = String(existing.id);
+            targetAuthUserId = null;
             reasons.push(`respect_existing_${existing.status}_share_and_clear_auth_user_id`);
           } else {
             shareAction = "create_share";
             shareId = deterministicShareId(holderId, currentAuthUserId);
             reasons.push("migrate_auth_user_id_to_holder_shares");
+            if (opts.clearLegacyAuthUserId) {
+              targetAuthUserId = null;
+              reasons.push("clear_migrated_auth_user_id");
+            }
           }
         }
       }
@@ -668,7 +839,7 @@ export function auditOwnershipMigration(dbOrWrapper, rawOptions = {}) {
     const needsHolderRowUpdate =
       targetManagedBy !== currentManagedBy ||
       targetCreatedBy !== currentCreatedBy ||
-      currentAuthUserId !== null;
+      targetAuthUserId !== currentAuthUserId;
 
     if (
       needsHolderRowUpdate ||
@@ -683,6 +854,7 @@ export function auditOwnershipMigration(dbOrWrapper, rawOptions = {}) {
         current_created_by: currentCreatedBy,
         target_created_by: targetCreatedBy,
         current_auth_user_id: currentAuthUserId,
+        target_auth_user_id: targetAuthUserId,
         share_action: shareAction,
         share_id: shareId,
         removed_phase2_creator_user_id: removedPhase2CreatorUserId,
@@ -708,6 +880,7 @@ export function auditOwnershipMigration(dbOrWrapper, rawOptions = {}) {
   return {
     options: {
       preserve_legacy_shares: opts.preserveLegacyShares,
+      clear_legacy_auth_user_id: opts.clearLegacyAuthUserId,
       revoke_holder_binds: [...opts.revokeHolderBinds].sort(),
       owner_overrides: opts.ownerOverrides,
       default_owner_user_id: opts.defaultOwnerUserId,
@@ -1081,7 +1254,7 @@ export function runOwnershipMigration(dbOrWrapper, options = {}) {
        VALUES (?, ?, ?, ?, 'write', 'active')`,
     );
     const updateHolderStmt = db.prepare(
-      "UPDATE card_holders SET managed_by = ?, created_by = ?, auth_user_id = NULL WHERE id = ?",
+      "UPDATE card_holders SET managed_by = ?, created_by = ?, auth_user_id = ? WHERE id = ?",
     );
     const deleteShareStmt = db.prepare("DELETE FROM holder_shares WHERE id = ?");
 
@@ -1103,6 +1276,7 @@ export function runOwnershipMigration(dbOrWrapper, options = {}) {
         const res = updateHolderStmt.run(
           fix.target_managed_by,
           fix.target_created_by,
+          fix.target_auth_user_id,
           fix.holder_id,
         );
         if (Number(res.changes) > 0) {
@@ -1162,6 +1336,7 @@ export function runOwnershipMigration(dbOrWrapper, options = {}) {
     const reconciliation = compareReconciliationSnapshots(before, after, {
       expectPerUserParity,
       checkPostMigrationInvariants: true,
+      requireClearedLegacyAuthUserId: opts.clearLegacyAuthUserId,
     });
 
     if (!reconciliation.passed) {
@@ -1196,6 +1371,7 @@ export function runOwnershipMigration(dbOrWrapper, options = {}) {
 
 export function generateMigrationSql(dbOrWrapper, options = {}) {
   const db = unwrapDb(dbOrWrapper);
+  const opts = normalizeOptions(options);
   const plan = auditOwnershipMigration(db, options);
   if (plan.unresolvable_holders.length > 0) {
     throw new Error(
@@ -1215,6 +1391,9 @@ export function generateMigrationSql(dbOrWrapper, options = {}) {
 
   const lines = [
     "-- Generated by scripts/t1-7-ownership-migration.mjs (idempotent T1-7 D1 script)",
+    opts.clearLegacyAuthUserId
+      ? "-- Phase 2 (Contract): Execute AFTER HUB-482 Workers are deployed (clears card_holders.auth_user_id)."
+      : "-- Phase 1 (Expand): Safe to execute BEFORE HUB-482 Workers deploy (preserves active card_holders.auth_user_id).",
     "-- Execute AFTER backing up production D1 and applying 0046 + 0047 migrations.",
     "",
   ];
@@ -1241,9 +1420,13 @@ export function generateMigrationSql(dbOrWrapper, options = {}) {
       affectedUsers.add(fix.current_auth_user_id);
     }
     if (fix.needs_holder_row_update) {
+      const authDiffPredicate =
+        fix.target_auth_user_id === null
+          ? "auth_user_id IS NOT NULL"
+          : `auth_user_id IS NOT ${sqlLiteral(fix.target_auth_user_id)}`;
       lines.push(
-        `UPDATE card_holders SET managed_by = ${sqlLiteral(fix.target_managed_by)}, created_by = ${sqlLiteral(fix.target_created_by)}, auth_user_id = NULL` +
-          ` WHERE id = ${sqlLiteral(fix.holder_id)} AND (managed_by IS NOT ${sqlLiteral(fix.target_managed_by)} OR created_by IS NOT ${sqlLiteral(fix.target_created_by)} OR auth_user_id IS NOT NULL);`,
+        `UPDATE card_holders SET managed_by = ${sqlLiteral(fix.target_managed_by)}, created_by = ${sqlLiteral(fix.target_created_by)}, auth_user_id = ${sqlLiteral(fix.target_auth_user_id)}` +
+          ` WHERE id = ${sqlLiteral(fix.holder_id)} AND (managed_by IS NOT ${sqlLiteral(fix.target_managed_by)} OR created_by IS NOT ${sqlLiteral(fix.target_created_by)} OR ${authDiffPredicate});`,
       );
       if (fix.current_managed_by !== fix.target_managed_by) {
         if (fix.current_managed_by) affectedUsers.add(fix.current_managed_by);
@@ -1398,7 +1581,13 @@ export function generateMigrationSql(dbOrWrapper, options = {}) {
     "-- Post-migration verification queries",
     "SELECT COUNT(*) AS holders_count FROM card_holders;",
     "SELECT COUNT(*) AS active_shares_count FROM holder_shares WHERE status = 'active';",
-    "SELECT COUNT(*) AS unmigrated_auth_user_id FROM card_holders WHERE auth_user_id IS NOT NULL;",
+    "SELECT COUNT(*) AS unmigrated_auth_user_id FROM card_holders ch" +
+      " WHERE ch.auth_user_id IS NOT NULL AND (" +
+      " NOT EXISTS (SELECT 1 FROM users u WHERE u.id = ch.auth_user_id)" +
+      " OR (ch.auth_user_id IS NOT ch.managed_by AND NOT EXISTS (" +
+      "   SELECT 1 FROM holder_shares hs WHERE hs.holder_id = ch.id AND hs.grantee_user_id = ch.auth_user_id AND hs.status = 'active'" +
+      " )));",
+    "SELECT COUNT(*) AS remaining_legacy_auth_user_id FROM card_holders WHERE auth_user_id IS NOT NULL;",
     "SELECT UPPER(COALESCE(NULLIF(TRIM(cp.currency), ''), NULLIF(TRIM(ca.currency), ''), 'CNY')) AS bill_currency," +
       " COUNT(*) AS bill_count," +
       " SUM(CAST(ROUND(COALESCE(b.bill_amount, 0) * 100) AS INTEGER)) AS bill_amount_cents," +
@@ -1440,7 +1629,7 @@ function printHumanReport(result) {
     );
   }
   console.log(
-    `归属不变量: missingManagedBy=${result.after.ownership_invariants.holders_missing_managed_by_user}, missingCreatedBy=${result.after.ownership_invariants.holders_missing_created_by_user}, legacyAuthUserId=${result.after.ownership_invariants.holders_with_legacy_auth_user_id}, fkViolations=${result.after.ownership_invariants.foreign_key_violations}`,
+    `归属不变量: missingManagedBy=${result.after.ownership_invariants.holders_missing_managed_by_user}, missingCreatedBy=${result.after.ownership_invariants.holders_missing_created_by_user}, unmigratedAuthUserId=${result.after.ownership_invariants.holders_with_unmigrated_auth_user_id}, legacyAuthUserId=${result.after.ownership_invariants.holders_with_legacy_auth_user_id}, fkViolations=${result.after.ownership_invariants.foreign_key_violations}`,
   );
   console.log(`对账结论: ${result.reconciliation.passed ? "PASS (100% 一致)" : "FAIL"}`);
   if (!result.reconciliation.passed) {
@@ -1454,7 +1643,9 @@ function parseCliArgs(argv) {
     dbPath: null,
     apply: false,
     applyMigrations: false,
+    fromMigration: null,
     preserveLegacyShares: true,
+    clearLegacyAuthUserId: false,
     alignCreatedByToManagedBy: true,
     revokeHolderBinds: [],
     ownerOverrides: {},
@@ -1472,6 +1663,12 @@ function parseCliArgs(argv) {
       args.apply = true;
     } else if (token === "--apply-migrations") {
       args.applyMigrations = true;
+    } else if (token === "--from-migration") {
+      const value = argv[++i];
+      if (!value) throw new Error("--from-migration 需要传入迁移前缀或文件名");
+      args.fromMigration = value;
+    } else if (token === "--clear-legacy-auth-user-id") {
+      args.clearLegacyAuthUserId = true;
     } else if (token === "--revoke-legacy-shares") {
       args.preserveLegacyShares = false;
     } else if (token === "--preserve-legacy-shares") {
@@ -1505,7 +1702,9 @@ function parseCliArgs(argv) {
           "用法: node scripts/t1-7-ownership-migration.mjs (--db <sqlite文件> | --persist-to <目录>) [选项]",
           "选项:",
           "  --apply                        执行原子迁移并做迁移前后对账（默认 dry-run）",
-          "  --apply-migrations             迁移前对本地库顺序应用 migrations/d1/*.sql",
+          "  --apply-migrations             迁移前对本地库增量应用未执行的 migrations/d1/*.sql",
+          "  --from-migration <prefix>      配合 --apply-migrations 指定起始迁移前缀/文件名（如 0046）",
+          "  --clear-legacy-auth-user-id    Contract 阶段：清理已迁移/自绑定的 card_holders.auth_user_id（须在 HUB-482 上线后执行）",
           "  --preserve-legacy-shares       将存量 auth_user_id 转为显式 holder_shares（默认）",
           "  --revoke-legacy-shares         撤销全部存量隐式 auth_user_id 绑定并下发删除墓碑",
           "  --revoke-holder-bind <id>      仅撤销指定持卡人的隐式 auth_user_id 绑定（可重复）",
@@ -1541,12 +1740,15 @@ function main() {
   const db = args.dbPath ? openDatabaseFile(args.dbPath) : openLocalDatabase(args.persistTo);
   try {
     if (args.applyMigrations) {
-      applyLocalMigrations(db);
+      applyLocalMigrations(db, MIGRATIONS_DIR, null, {
+        fromMigration: args.fromMigration,
+      });
     }
 
     const migrationOptions = {
       apply: args.apply,
       preserveLegacyShares: args.preserveLegacyShares,
+      clearLegacyAuthUserId: args.clearLegacyAuthUserId,
       revokeHolderBinds: args.revokeHolderBinds,
       ownerOverrides: args.ownerOverrides,
       defaultOwnerUserId: args.defaultOwnerUserId,

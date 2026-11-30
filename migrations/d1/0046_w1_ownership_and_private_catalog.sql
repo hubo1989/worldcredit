@@ -144,6 +144,10 @@ END;
 
 CREATE TRIGGER trg_banks_update AFTER UPDATE ON banks BEGIN
   INSERT INTO sync_changes (owner_id, tbl, row_id, op)
+  SELECT OLD.owner_user_id, 'banks', OLD.id, 'delete'
+  WHERE OLD.owner_user_id IS NOT NEW.owner_user_id;
+
+  INSERT INTO sync_changes (owner_id, tbl, row_id, op)
   VALUES (NEW.owner_user_id, 'banks', NEW.id, 'upsert');
 END;
 
@@ -162,6 +166,10 @@ CREATE TRIGGER trg_card_products_insert AFTER INSERT ON card_products BEGIN
 END;
 
 CREATE TRIGGER trg_card_products_update AFTER UPDATE ON card_products BEGIN
+  INSERT INTO sync_changes (owner_id, tbl, row_id, op)
+  SELECT OLD.owner_user_id, 'card_products', OLD.id, 'delete'
+  WHERE OLD.owner_user_id IS NOT NEW.owner_user_id;
+
   INSERT INTO sync_changes (owner_id, tbl, row_id, op)
   VALUES (NEW.owner_user_id, 'card_products', NEW.id, 'upsert');
 END;
