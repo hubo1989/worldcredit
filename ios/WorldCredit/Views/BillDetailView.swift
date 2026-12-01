@@ -366,10 +366,11 @@ struct BillDetailView: View {
                 }
             )
         }
-        .sheet(isPresented: $showingAmountOverrideSheet) {
-            // onSave 只负责业务写入；详情刷新交给 appState.isSyncing 变更后的
-            // onChange / .task。若把 await loadDetails() 放进回调，它一慢就会
-            // 阻塞弹窗 dismiss()，表现为「提交转圈永不结束」。
+        .sheet(isPresented: $showingAmountOverrideSheet, onDismiss: {
+            Task { await loadDetails() }
+        }) {
+            // onSave 只负责业务写入；详情刷新交给 reloadSequence/onDismiss/isSyncing，
+            // 避免把 await loadDetails() 放进回调导致弹窗 dismiss 被阻塞。
             BillAmountOverrideSheetView(item: item) { newAmount in
                 try await appState.setBillAmountOverride(billId: item.bill.id, amount: newAmount)
             }
@@ -390,12 +391,11 @@ struct BillDetailView: View {
                 await loadDetails()
             }
         }
-        .sheet(isPresented: $showingCardEditSheet) {
+        .sheet(isPresented: $showingCardEditSheet, onDismiss: {
+            Task { await loadDetails() }
+        }) {
             CardEditSheetView(card: matchedCard ?? fallbackCard) { input in
-                // 回调只做写入：reloadData+loadDetails 交给已有的
-                // onChange(of: appState.isSyncing)/.task 路径，避免重载阻塞弹窗 dismiss
                 try await appState.updateCard(cardId: item.card.id, input: input)
-                Task { await appState.reloadData() }
             }
         }
         .confirmationDialog(
@@ -425,6 +425,9 @@ struct BillDetailView: View {
             if !isSyncing {
                 Task { await loadDetails() }
             }
+        }
+        .onChange(of: appState.reloadSequence) { _, _ in
+            Task { await loadDetails() }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {

@@ -430,4 +430,37 @@ final class AppStateRefreshTests: XCTestCase {
         XCTAssertEqual(state.pendingBenefitsRoute, .promos)
         XCTAssertNil(state.pendingWebDestination)
     }
+
+    func testOverlappingReloadDataDoesNotOverwriteNewerSnapshotWithStaleRead() async throws {
+        let fixture = try fixture(loggedIn: true)
+        let state = fixture.state
+        let gate = Gate()
+
+        state.beforeLocalReload = {
+            await gate.wait()
+        }
+
+        // First reload pauses while SQLite only contains the original 'bill'.
+        let staleReload = Task { await state.reloadData() }
+        await fulfillment(of: [gate.entered], timeout: 2)
+
+        // Insert a second bill while staleReload is still paused, then run a newer reload.
+        state.beforeLocalReload = nil
+        try await state.dbManager.dbWriter.write { db in
+            try db.execute(sql: """
+                INSERT INTO bills (id, card_id, bill_month, bill_amount, due_date, status)
+                VALUES ('bill-new', 'card', '2026-11', 1200, '2026-11-30', 'unpaid');
+                """)
+        }
+        let freshResult = await state.reloadData()
+        XCTAssertTrue(freshResult)
+        XCTAssertEqual(Set(state.allBills.map(\.id)), Set(["bill", "bill-new"]))
+
+        // Resume staleReload: it must never clobber the newer snapshot back to ["bill"].
+        gate.release()
+        let staleResult = await staleReload.value
+        XCTAssertTrue(staleResult)
+        XCTAssertEqual(Set(state.allBills.map(\.id)), Set(["bill", "bill-new"]))
+        XCTAssertEqual(state.cards.map(\.id), ["card"])
+    }
 }

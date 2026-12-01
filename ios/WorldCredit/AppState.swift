@@ -91,6 +91,14 @@ public final class AppState {
     @ObservationIgnored private var dashboardRequestID = UUID()
     @ObservationIgnored private let refreshState = SessionDataRefreshState()
     @ObservationIgnored private var sessionEpoch: UUID { refreshState.sessionEpoch }
+    @ObservationIgnored private var reloadGeneration: Int = 0
+    @ObservationIgnored private var inFlightReloads: [UUID: (epoch: UUID, generation: Int)] = [:]
+    @ObservationIgnored private var lastFinishedReload: (epoch: UUID, generation: Int, result: Bool)?
+    public private(set) var reloadSequence: Int = 0
+    #if DEBUG
+    public private(set) var isUITestBootstrapCompleted: Bool = !UITestConfiguration.isEnabled
+    @ObservationIgnored private var uitestBootstrapTask: Task<Void, Never>?
+    #endif
     /// 推进会话（登出/换号/登录前调用）：旧 epoch 失效并取消在途首载/跨日刷新。
     /// 不暴露为可赋值属性，避免「赋值即替换」被误读成普通 setter。
     @discardableResult
@@ -197,6 +205,8 @@ public final class AppState {
     public var reminderPreferencesError: String?
     @ObservationIgnored private var reminderPrefsRevision: Int = 0
     @ObservationIgnored private var reminderPrefsSaveTail: Task<Void, Never>?
+    @ObservationIgnored private var notificationRescheduleRevision: Int = 0
+    @ObservationIgnored private var notificationRescheduleTask: Task<Void, Never>?
     @ObservationIgnored private var lastConfirmedReminderPreferences: UserReminderPreferences?
     @ObservationIgnored private var displayConfigRevision: Int = 0
     @ObservationIgnored private var hasRemotePayables: Bool = false
@@ -358,8 +368,35 @@ public final class AppState {
         }
     }
 
+    #if DEBUG
+    public func bootstrapUITestsIfNeeded() async {
+        guard UITestConfiguration.isEnabled else {
+            isUITestBootstrapCompleted = true
+            return
+        }
+        if isUITestBootstrapCompleted { return }
+        if let existing = uitestBootstrapTask {
+            await existing.value
+            return
+        }
+        let task = Task { @MainActor in
+            await loadDemoData(onlyIfNeeded: true)
+            refreshState.markLoaded(today: Date())
+            isUITestBootstrapCompleted = true
+        }
+        uitestBootstrapTask = task
+        await task.value
+        uitestBootstrapTask = nil
+    }
+    #endif
+
     /// 一次会话只做一次首屏加载；切页和回到前台都复用内存快照。
     public func loadInitialDataIfNeeded() async {
+        #if DEBUG
+        if UITestConfiguration.isEnabled && !isUITestBootstrapCompleted {
+            await bootstrapUITestsIfNeeded()
+        }
+        #endif
         await refreshState.loadInitialIfNeeded(
             isLoggedIn: { self.isLoggedIn },
             initialLoad: { epoch in
@@ -432,137 +469,185 @@ public final class AppState {
     public func reloadData(today: Date = Date()) async -> Bool {
         guard isLoggedIn, !Task.isCancelled else { return false }
         let epoch = sessionEpoch
+        let token = UUID()
+        reloadGeneration &+= 1
+        var attemptGeneration = reloadGeneration
+        inFlightReloads[token] = (epoch, attemptGeneration)
+        defer { inFlightReloads.removeValue(forKey: token) }
+
         #if DEBUG
         await beforeLocalReload?()
         #endif
-        guard isLoggedIn, sessionEpoch == epoch, !Task.isCancelled else { return false }
-        do {
-            let userId = currentUser?.id
-            let sum = try await queryService.fetchDashboardSummary(today: today)
-            // 只读一次全量账单，筛选与模式切换在内存完成。
-            let allBillsList = try await queryService.fetchBills(filter: .all, today: today)
-            let bList = allBillsList
-            let cList = try await queryService.fetchCards(today: today)
-            let dashboardList = try await queryService.fetchDashboardBills(today: today)
-            let holders = try await queryService.fetchHolders()
-            let localBanks = try await queryService.fetchBanks()
-            let accountGroups = try await queryService.fetchCreditAccountGroups(today: today)
-            let promoList = try await queryService.fetchPromos(activeOnly: true, asOf: today, includeUpcoming: true)
-            let loadedDisplayConfig = try await queryService.fetchDisplayConfig(userId: userId)
-            let offlinePayables = try await fetchOfflinePayablesFallback(today: today)
-            let ledgerResult = (try? await opportunityQueryService.fetchLedger(userId: userId, today: today))
-                ?? (items: [], counts: [:])
-            let localReminders = (try? await opportunityQueryService.fetchReminders(userId: userId, today: today)) ?? []
-            let localTasks = (try? await opportunityQueryService.fetchTasks(today: today)) ?? []
-            let rejectedNotices = await syncEngine.fetchRejectedNotices()
 
-            // 读失败只保留旧值，不把同步状态静默重置为「0 待同步/从未同步」。
-            let meta: (String?, Int, [[String: String]], Bool)? = try? await dbManager.dbWriter.read { db in
-                let lastSync = try SyncMeta.fetchOne(db, key: "last_synced_at")?.value
-                let outboxCount = try MutationOutbox.fetchCount(db)
-                let isolatedRaw = try SyncMeta.fetchOne(db, key: "sync_isolated_changes")?.value
-                let isolated: [[String: String]] = isolatedRaw.flatMap {
-                    try? JSONDecoder().decode([[String: String]].self, from: Data($0.utf8))
-                } ?? []
-                let hasPrefRow: Bool
-                if let userId, !userId.isEmpty {
-                    hasPrefRow = (try UserPreferenceRecord.fetchOne(db, key: userId)) != nil
-                } else {
-                    hasPrefRow = try UserPreferenceRecord.fetchCount(db) > 0
-                }
-                return (lastSync, outboxCount, isolated, hasPrefRow)
-            }
+        while true {
             guard isLoggedIn, sessionEpoch == epoch, !Task.isCancelled else { return false }
+            if attemptGeneration != reloadGeneration {
+                reloadGeneration &+= 1
+                attemptGeneration = reloadGeneration
+                inFlightReloads[token] = (epoch, attemptGeneration)
+            }
+            do {
+                let userId = currentUser?.id
+                let sum = try await queryService.fetchDashboardSummary(today: today)
+                // 只读一次全量账单，筛选与模式切换在内存完成。
+                let allBillsList = try await queryService.fetchBills(filter: .all, today: today)
+                let bList = allBillsList
+                let cList = try await queryService.fetchCards(today: today)
+                let dashboardList = try await queryService.fetchDashboardBills(today: today)
+                let holders = try await queryService.fetchHolders()
+                let localBanks = try await queryService.fetchBanks()
+                let accountGroups = try await queryService.fetchCreditAccountGroups(today: today)
+                let promoList = try await queryService.fetchPromos(activeOnly: true, asOf: today, includeUpcoming: true)
+                let loadedDisplayConfig = try await queryService.fetchDisplayConfig(userId: userId)
+                let offlinePayables = try await fetchOfflinePayablesFallback(today: today)
+                let ledgerResult = (try? await opportunityQueryService.fetchLedger(userId: userId, today: today))
+                    ?? (items: [], counts: [:])
+                let localReminders = (try? await opportunityQueryService.fetchReminders(userId: userId, today: today)) ?? []
+                let localTasks = (try? await opportunityQueryService.fetchTasks(today: today)) ?? []
+                let rejectedNotices = await syncEngine.fetchRejectedNotices()
 
-            self.summary = sum
-            self.bills = bList
-            self.allBills = allBillsList
-            self.cards = cList
-            self.dashboardBills = dashboardList
-            self.dashboardHolders = holders
-            if self.bankOptions.isEmpty && !localBanks.isEmpty {
-                self.bankOptions = localBanks.filter(\.isActive).map { BankOption(id: $0.id, name: $0.name) }
-            }
-            self.creditAccountGroups = accountGroups
-            self.promos = promoList
-            self.opportunityLedger = ledgerResult.items
-            self.opportunityLedgerCounts = ledgerResult.counts
-            self.opportunityReminders = localReminders
-            self.opportunityTasks = localTasks
-            self.syncRejectedNotices = rejectedNotices
-            self.displayConfig = loadedDisplayConfig
-            let hasSyncedDisplayConfig = (meta?.3 ?? false) || (loadedDisplayConfig != UserDisplayConfig())
-            if hasSyncedDisplayConfig {
-                self.dashboardPrivacy = loadedDisplayConfig.privacyMode
-                self.dashboardCurrency = loadedDisplayConfig.defaultCurrency
-            }
-            if !UITestConfiguration.isEnabled,
-               !CommandLine.arguments.contains("--demo-mode"),
-               !hasRemotePayables,
-               !offlinePayables.isEmpty {
-                self.payables = offlinePayables
-            }
-            if self.dashboardAvailableCount == nil || !ledgerResult.items.isEmpty {
-                let localCount = (ledgerResult.counts[OpportunityAvailabilityStatus.availableToday.rawValue] ?? 0)
-                    + (ledgerResult.counts[OpportunityAvailabilityStatus.expiringSoon.rawValue] ?? 0)
-                    + (ledgerResult.counts[OpportunityAvailabilityStatus.claimable.rawValue] ?? 0)
-                if self.dashboardAvailableCount == nil {
-                    self.dashboardAvailableCount = localCount
+                // 读失败只保留旧值，不把同步状态静默重置为「0 待同步/从未同步」。
+                let meta: (String?, Int, [[String: String]], Bool)? = try? await dbManager.dbWriter.read { db in
+                    let lastSync = try SyncMeta.fetchOne(db, key: "last_synced_at")?.value
+                    let outboxCount = try MutationOutbox.fetchCount(db)
+                    let isolatedRaw = try SyncMeta.fetchOne(db, key: "sync_isolated_changes")?.value
+                    let isolated: [[String: String]] = isolatedRaw.flatMap {
+                        try? JSONDecoder().decode([[String: String]].self, from: Data($0.utf8))
+                    } ?? []
+                    let hasPrefRow: Bool
+                    if let userId, !userId.isEmpty {
+                        hasPrefRow = (try UserPreferenceRecord.fetchOne(db, key: userId)) != nil
+                    } else {
+                        hasPrefRow = try UserPreferenceRecord.fetchCount(db) > 0
+                    }
+                    return (lastSync, outboxCount, isolated, hasPrefRow)
                 }
-            }
-            if self.dashboardReminders.isEmpty && !localReminders.isEmpty {
-                self.dashboardReminders = Self.mapToDashboardReminders(Array(localReminders.prefix(3)))
-            }
-            self.dashboardLoadError = nil
-            self.refreshState.markLoaded(today: today)
-            if let meta {
-                self.lastSyncedAt = meta.0
-                self.pendingSyncCount = meta.1
-                self.isolatedSyncChanges = meta.2
-            }
+                guard isLoggedIn, sessionEpoch == epoch, !Task.isCancelled else { return false }
 
-            // 同步写入 Share Extension 轻量化脱敏卡片缓存
-            let shareCards = cList.map { item in
-                ShareCardLite(
-                    id: item.id,
-                    bankName: item.bankName,
-                    cardName: item.displayName,
-                    last4: item.last4,
-                    currency: item.product?.currency ?? "CNY",
-                    holderName: item.holderName
+                if attemptGeneration != reloadGeneration {
+                    // A newer reloadData started while our reads were in flight; never clobber newer state with stale reads.
+                    if let finished = lastFinishedReload,
+                       finished.epoch == epoch,
+                       finished.generation >= reloadGeneration {
+                        return finished.result
+                    }
+                    while isLoggedIn,
+                          sessionEpoch == epoch,
+                          !Task.isCancelled,
+                          inFlightReloads.contains(where: { $0.key != token && $0.value.epoch == epoch && $0.value.generation > attemptGeneration }) {
+                        try? await Task.sleep(for: .milliseconds(5))
+                    }
+                    if let finished = lastFinishedReload,
+                       finished.epoch == epoch,
+                       finished.generation >= reloadGeneration {
+                        return finished.result
+                    }
+                    continue
+                }
+
+                self.summary = sum
+                self.bills = bList
+                self.allBills = allBillsList
+                self.cards = cList
+                self.dashboardBills = dashboardList
+                self.dashboardHolders = holders
+                if self.bankOptions.isEmpty && !localBanks.isEmpty {
+                    self.bankOptions = localBanks.filter(\.isActive).map { BankOption(id: $0.id, name: $0.name) }
+                }
+                self.creditAccountGroups = accountGroups
+                self.promos = promoList
+                self.opportunityLedger = ledgerResult.items
+                self.opportunityLedgerCounts = ledgerResult.counts
+                self.opportunityReminders = localReminders
+                self.opportunityTasks = localTasks
+                self.syncRejectedNotices = rejectedNotices
+                self.displayConfig = loadedDisplayConfig
+                let hasSyncedDisplayConfig = (meta?.3 ?? false) || (loadedDisplayConfig != UserDisplayConfig())
+                if hasSyncedDisplayConfig {
+                    self.dashboardPrivacy = loadedDisplayConfig.privacyMode
+                    self.dashboardCurrency = loadedDisplayConfig.defaultCurrency
+                }
+                if !UITestConfiguration.isEnabled,
+                   !CommandLine.arguments.contains("--demo-mode"),
+                   !hasRemotePayables,
+                   !offlinePayables.isEmpty {
+                    self.payables = offlinePayables
+                }
+                if self.dashboardAvailableCount == nil || !ledgerResult.items.isEmpty {
+                    let localCount = (ledgerResult.counts[OpportunityAvailabilityStatus.availableToday.rawValue] ?? 0)
+                        + (ledgerResult.counts[OpportunityAvailabilityStatus.expiringSoon.rawValue] ?? 0)
+                        + (ledgerResult.counts[OpportunityAvailabilityStatus.claimable.rawValue] ?? 0)
+                    if self.dashboardAvailableCount == nil {
+                        self.dashboardAvailableCount = localCount
+                    }
+                }
+                if self.dashboardReminders.isEmpty && !localReminders.isEmpty {
+                    self.dashboardReminders = Self.mapToDashboardReminders(Array(localReminders.prefix(3)))
+                }
+                self.dashboardLoadError = nil
+                self.refreshState.markLoaded(today: today)
+                if let meta {
+                    self.lastSyncedAt = meta.0
+                    self.pendingSyncCount = meta.1
+                    self.isolatedSyncChanges = meta.2
+                }
+
+                // 同步写入 Share Extension 轻量化脱敏卡片缓存
+                let shareCards = cList.map { item in
+                    ShareCardLite(
+                        id: item.id,
+                        bankName: item.bankName,
+                        cardName: item.displayName,
+                        last4: item.last4,
+                        currency: item.product?.currency ?? "CNY",
+                        holderName: item.holderName
+                    )
+                }
+                ShareExtensionCacheStore.writeCards(shareCards)
+
+                // 生成并更新 Apple Watch 与桌面组件快照（复用本次已查数据，避免重复查询）
+                let snapshot = watchSnapshots.buildSnapshot(
+                    summary: sum,
+                    bills: bList,
+                    cards: cList,
+                    today: today,
+                    displayCurrency: self.dashboardCurrency,
+                    rates: self.dashboardRates,
+                    payables: self.payables,
+                    creditAccounts: accountGroups.map(\.account)
                 )
-            }
-            ShareExtensionCacheStore.writeCards(shareCards)
-
-            // 生成并更新 Apple Watch 与桌面组件快照（复用本次已查数据，避免重复查询）
-            let snapshot = watchSnapshots.buildSnapshot(
-                summary: sum,
-                bills: bList,
-                cards: cList,
-                today: today,
-                displayCurrency: self.dashboardCurrency,
-                rates: self.dashboardRates,
-                payables: self.payables,
-                creditAccounts: accountGroups.map(\.account)
-            )
-            // 仅主线程写盘与传表前再二次校验会话未切号。
-            if isLoggedIn, sessionEpoch == epoch, !Task.isCancelled {
-                try? saveWatchSnapshot(snapshot)
-                try? sendWatchSnapshot(snapshot)
-                #if canImport(WidgetKit)
-                WidgetCenter.shared.reloadAllTimelines()
+                // 仅主线程写盘与传表前再二次校验会话未切号。
+                if isLoggedIn, sessionEpoch == epoch, !Task.isCancelled {
+                    try? saveWatchSnapshot(snapshot)
+                    try? sendWatchSnapshot(snapshot)
+                    #if canImport(WidgetKit)
+                    WidgetCenter.shared.reloadAllTimelines()
+                    #endif
+                }
+                reloadSequence &+= 1
+                lastFinishedReload = (epoch, attemptGeneration, true)
+                #if DEBUG
+                if UITestConfiguration.isEnabled {
+                    // 证据采集不得阻塞业务链路：放后台，失败也不影响 UI 测试主流程。
+                    Task { await UITestConfiguration.recordMetadata() }
+                }
                 #endif
+                return true
+            } catch {
+                guard isLoggedIn, sessionEpoch == epoch, !Task.isCancelled else { return false }
+                if attemptGeneration != reloadGeneration {
+                    if let finished = lastFinishedReload,
+                       finished.epoch == epoch,
+                       finished.generation >= reloadGeneration {
+                        return finished.result
+                    }
+                    continue
+                }
+                dashboardLoadError = "本地数据加载失败：\(error.localizedDescription)"
+                print("Failed to reload local data: \(error)")
+                lastFinishedReload = (epoch, attemptGeneration, false)
+                return false
             }
-            #if DEBUG
-            // 证据采集不得阻塞业务链路：放后台，失败也不影响 UI 测试主流程。
-            Task { await UITestConfiguration.recordMetadata() }
-            #endif
-            return true
-        } catch {
-            guard isLoggedIn, sessionEpoch == epoch, !Task.isCancelled else { return false }
-            dashboardLoadError = "本地数据加载失败：\(error.localizedDescription)"
-            print("Failed to reload local data: \(error)")
-            return false
         }
     }
 
@@ -963,6 +1048,9 @@ public final class AppState {
         lastConfirmedReminderPreferences = nil
         reminderPrefsRevision += 1
         reminderPrefsSaveTail = nil
+        notificationRescheduleRevision += 1
+        notificationRescheduleTask?.cancel()
+        notificationRescheduleTask = nil
         isSavingReminderPreferences = false
         reminderPreferencesError = nil
         lastSyncError = nil
@@ -1265,10 +1353,57 @@ public final class AppState {
     // MARK: - Notifications & Reminder Preferences
 
     private func rescheduleLocalNotifications() async throws {
-        try await notificationScheduler.rescheduleAll(
-            payables: payables,
-            preferences: reminderPreferences
-        )
+        guard !UITestConfiguration.isEnabled else { return }
+        let epoch = sessionEpoch
+        notificationRescheduleRevision += 1
+        let revision = notificationRescheduleRevision
+        let previousTask = notificationRescheduleTask
+
+        let task = Task<Void, Error> { @MainActor [weak self] in
+            _ = await previousTask?.value
+            guard let self, self.sessionEpoch == epoch, self.notificationRescheduleRevision == revision else {
+                return
+            }
+            try await self.notificationScheduler.rescheduleAll(
+                payables: self.payables,
+                preferences: self.reminderPreferences
+            )
+        }
+        notificationRescheduleTask = Task<Void, Never> {
+            _ = try? await task.value
+        }
+        try await task.value
+    }
+
+    /// Runs notification rescheduling asynchronously after local DB mutations so modal
+    /// sheets and action buttons never stall waiting on UserNotificationsDaemon IPC.
+    private func scheduleLocalNotificationReschedule(errorMessagePrefix: String? = nil) {
+        guard !UITestConfiguration.isEnabled else { return }
+        let epoch = sessionEpoch
+        notificationRescheduleRevision += 1
+        let revision = notificationRescheduleRevision
+        let previousTask = notificationRescheduleTask
+
+        notificationRescheduleTask = Task<Void, Never> { @MainActor [weak self] in
+            _ = await previousTask?.value
+            guard let self, self.sessionEpoch == epoch, self.notificationRescheduleRevision == revision else {
+                return
+            }
+            do {
+                try await self.notificationScheduler.rescheduleAll(
+                    payables: self.payables,
+                    preferences: self.reminderPreferences
+                )
+            } catch is CancellationError {
+                return
+            } catch {
+                guard self.sessionEpoch == epoch else { return }
+                if let errorMessagePrefix {
+                    self.lastSyncError = "\(errorMessagePrefix)：\(error.localizedDescription)"
+                }
+                print("提醒更新失败：\(error)")
+            }
+        }
     }
 
     public func refreshUnreadNotificationCount() async {
@@ -1608,7 +1743,7 @@ public final class AppState {
             _ = urlError
             try await opportunityWriteService.deleteNotification(notificationId: id)
             await reloadData()
-            Task { await self.sync() }
+            scheduleBackgroundSync()
         } catch {
             notifications = prevItems
             unreadNotificationCount = prevUnread
@@ -1752,9 +1887,8 @@ public final class AppState {
     public func payDashboardBills(_ ids: [String]) async throws -> Int {
         let count = try await paymentService.recordFullPayments(billIds: ids)
         await reloadData()
-        do { try await rescheduleLocalNotifications() }
-        catch { lastSyncError = "还款已保存，提醒更新失败：\(error.localizedDescription)" }
-        Task { await self.sync() }
+        scheduleLocalNotificationReschedule(errorMessagePrefix: "还款已保存，提醒更新失败")
+        scheduleBackgroundSync()
         return count
     }
 
@@ -1797,6 +1931,12 @@ public final class AppState {
             }
         }
         await reloadData()
+    }
+
+    private func scheduleBackgroundSync() {
+        guard !UITestConfiguration.isEnabled,
+              !CommandLine.arguments.contains("--demo-mode") else { return }
+        Task { await self.sync() }
     }
 
     @discardableResult
@@ -1946,6 +2086,9 @@ public final class AppState {
         lastConfirmedReminderPreferences = nil
         reminderPrefsRevision += 1
         reminderPrefsSaveTail = nil
+        notificationRescheduleRevision += 1
+        notificationRescheduleTask?.cancel()
+        notificationRescheduleTask = nil
         isSavingReminderPreferences = false
         reminderPreferencesError = nil
         notificationScheduler.center.removeAllPendingNotificationRequests()
@@ -2069,39 +2212,23 @@ public final class AppState {
         )
         // Refresh local UI immediately
         await reloadData()
-        do {
-            try await rescheduleLocalNotifications()
-        } catch {
-            lastSyncError = "本地修改已保存，提醒更新失败：\(error.localizedDescription)"
-            print("提醒更新失败：\(error)")
-        }
+        scheduleLocalNotificationReschedule(errorMessagePrefix: "本地修改已保存，提醒更新失败")
 
         // Background trigger sync if online
-        Task {
-            await self.sync()
-        }
+        scheduleBackgroundSync()
     }
 
     public func setBillAmountOverride(billId: String, amount: Double?) async throws {
         try await billEditService.setBillAmountOverride(billId: billId, amount: amount)
         await reloadData()
-        do {
-            try await rescheduleLocalNotifications()
-        } catch {
-            lastSyncError = "本地修改已保存，提醒更新失败：\(error.localizedDescription)"
-            print("提醒更新失败：\(error)")
-        }
-        Task {
-            await self.sync()
-        }
+        scheduleLocalNotificationReschedule(errorMessagePrefix: "本地修改已保存，提醒更新失败")
+        scheduleBackgroundSync()
     }
 
     public func updateCard(cardId: String, input: CardUpdateInput) async throws {
         try await cardEditService.updateCard(cardId: cardId, input: input)
         await reloadData()
-        Task {
-            await self.sync()
-        }
+        scheduleBackgroundSync()
     }
 
     // MARK: - Phase 1 Bills, Payments, Accounts & Preferences
@@ -2148,7 +2275,7 @@ public final class AppState {
             )
             created = try await opportunityWriteService.createBillOffline(input: input)
             await reloadData()
-            Task { await self.sync() }
+            scheduleBackgroundSync()
         }
         try? await rescheduleLocalNotifications()
         return created
@@ -2169,27 +2296,15 @@ public final class AppState {
     public func updateBillFields(billId: String, input: BillFieldsUpdateInput) async throws {
         try await billEditService.updateBillFields(billId: billId, input: input)
         await reloadData()
-        do {
-            try await rescheduleLocalNotifications()
-        } catch {
-            lastSyncError = "本地修改已保存，提醒更新失败：\(error.localizedDescription)"
-        }
-        Task {
-            await self.sync()
-        }
+        scheduleLocalNotificationReschedule(errorMessagePrefix: "本地修改已保存，提醒更新失败")
+        scheduleBackgroundSync()
     }
 
     public func clearBillOverride(billId: String, fields: [BillOverrideField]) async throws {
         try await billEditService.clearOverride(billId: billId, fields: fields)
         await reloadData()
-        do {
-            try await rescheduleLocalNotifications()
-        } catch {
-            lastSyncError = "本地修改已保存，提醒更新失败：\(error.localizedDescription)"
-        }
-        Task {
-            await self.sync()
-        }
+        scheduleLocalNotificationReschedule(errorMessagePrefix: "本地修改已保存，提醒更新失败")
+        scheduleBackgroundSync()
     }
 
     public func deleteBill(billId: String) async throws {
