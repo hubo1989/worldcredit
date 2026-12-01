@@ -198,7 +198,7 @@ struct BillsView: View {
                     draftsBanner
 
                     ScrollView {
-                        LazyVStack(spacing: 14) {
+                        VStack(spacing: 14) {
                             if let error = appState.payablesError {
                                 HStack(spacing: 8) {
                                     Image(systemName: "wifi.exclamationmark")
@@ -269,7 +269,7 @@ struct BillsView: View {
                     .zIndex(100)
                 }
             }
-            .animation(.spring(response: 0.35, dampingFraction: 0.78), value: isFilterDrawerPresented)
+            .animation(UITestConfiguration.isEnabled ? nil : .spring(response: 0.35, dampingFraction: 0.78), value: isFilterDrawerPresented)
             .navigationDestination(for: BillDetailRoute.self) { route in
                 BillDetailView(item: route.item)
             }
@@ -912,7 +912,7 @@ struct BillsView: View {
             .padding(.vertical, 36)
             .background(WCColors.surface, in: RoundedRectangle(cornerRadius: 16))
         } else {
-            LazyVStack(spacing: 12) {
+            VStack(spacing: 12) {
                 // 账单与固定支出统一混合展示（按还款日排序）
                 ForEach(presentation.entries) { entry in
                     switch entry {
@@ -1600,7 +1600,7 @@ struct BillsView: View {
     }
 
     private var interestCardsList: some View {
-        LazyVStack(spacing: 12) {
+        VStack(spacing: 12) {
             ForEach(presentation.interestRows) { row in
                 interestCard(group: row.group, item: row.item)
             }
@@ -1818,6 +1818,13 @@ struct BillsView: View {
     /// 筛选按钮光环凝聚动效，凝聚后拽着面板滑出
     private func openFilterDrawerWithAnimation() {
         guard !isFilterDrawerPresented else { return }
+        if UITestConfiguration.isEnabled {
+            isFilterAuraCondensing = false
+            filterHaloScale = 1.0
+            filterHaloOpacity = 0.0
+            isFilterDrawerPresented = true
+            return
+        }
         isFilterAuraCondensing = true
         filterHaloScale = 1.6
         filterHaloOpacity = 0.85
@@ -1876,7 +1883,7 @@ private struct BillsSortButton: View {
             var transaction = Transaction()
             transaction.disablesAnimations = true
             withTransaction(transaction) { selection = mode }
-            guard !reduceMotion else { return }
+            guard !reduceMotion, !UITestConfiguration.isEnabled else { return }
             withAnimation(.easeIn(duration: 0.08)) { isCondensed = true }
             animationTask = Task { @MainActor in
                 do { try await Task.sleep(for: .milliseconds(80)) }
