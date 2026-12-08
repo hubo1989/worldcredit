@@ -1,7 +1,7 @@
 import { AiServiceError, BILL_SYSTEM_PROMPT, requestBillJson, type BillAiContent } from './ai'
 import { isCmbStatement, parseCmbStatement } from './cmb'
 import { isExactDueDate } from './due-date'
-import { MAX_ATTACHMENT_BYTES, MAX_TOTAL_ATTACHMENT_BYTES } from './mime'
+import { MAX_ATTACHMENT_BYTES, MAX_BODY_CHARS, MAX_TOTAL_ATTACHMENT_BYTES, windowBodyText } from './mime'
 import { hasPdfHeader, prepareStatementPdf } from './pdf'
 import type { AiConfig, MultimodalParseEnvelope, ParsedStatementItem } from './types'
 
@@ -28,6 +28,8 @@ export interface StatementParseOptions {
   context?: string
   fromEmail?: string | null
   subject?: string | null
+  date?: string | null
+  attachmentNames?: string[]
   text?: string | null
   pdf?: StatementFile
   images?: StatementFile[]
@@ -169,13 +171,56 @@ export function sniffStatementImage(bytes: Uint8Array): string | null {
   return null
 }
 
-function parseStatementText(options: StatementParseOptions, text: string): Promise<unknown> | unknown {
+const PDF_BODY_SUMMARY_CHARS = 2_000
+
+function buildEmailMetadataHeader(options: StatementParseOptions): string {
+  const attachmentNames = (
+    options.attachmentNames ??
+    [options.pdf?.filename, ...(options.images ?? []).map(file => file.filename)]
+  ).filter((name): name is string => Boolean(name && name.trim()))
+
+  const lines: string[] = []
+  if (options.fromEmail?.trim()) lines.push(`From: ${options.fromEmail.trim()}`)
+  if (options.subject?.trim()) lines.push(`Subject: ${options.subject.trim()}`)
+  if (options.date?.trim()) lines.push(`Date: ${options.date.trim()}`)
+  if (attachmentNames.length) lines.push(`Attachments: ${attachmentNames.join(', ')}`)
+  return lines.length ? `[Email Metadata]\n${lines.join('\n')}` : ''
+}
+
+function buildBodySummary(text?: string | null): string {
+  const trimmed = text?.trim()
+  if (!trimmed) return ''
+  return windowBodyText(trimmed, PDF_BODY_SUMMARY_CHARS)
+}
+
+function buildPromptIntro(instruction: string, metadata: string, bodySummary: string): string {
+  return [instruction, metadata, bodySummary ? `[Email Body Summary]\n${bodySummary}` : '']
+    .filter(Boolean)
+    .join('\n\n')
+}
+
+function parseStatementText(
+  options: StatementParseOptions,
+  text: string,
+  extra?: { bodySummary?: string; isPdfText?: boolean },
+): Promise<unknown> | unknown {
   // The existing CMB template emits only CNY. Give multi-currency layouts to the general parser.
   if (!/\b(?:USD|HKD|EUR|JPY|GBP|AUD|SGD|CAD|CHF|NZD|KRW|TWD|MYR|THB)\b|美元|美金|港币|港元|外币|双币|欧元|日元|[$€£]/i.test(text) &&
       isCmbStatement({ fromEmail: options.fromEmail, subject: options.subject, text })) {
     return parseCmbStatement(text)
   }
-  return requestBillJson(options.config, MULTIMODAL_PROMPT, text)
+  const metadata = buildEmailMetadataHeader(options)
+  const parts: string[] = []
+  if (metadata) parts.push(metadata)
+  if (extra?.bodySummary) parts.push(`[Email Body Summary]\n${extra.bodySummary}`)
+  if (extra?.isPdfText) {
+    parts.push(`[PDF Content]\n${text}`)
+  } else if (metadata || extra?.bodySummary) {
+    parts.push(`[Email Body]\n${text}`)
+  } else {
+    parts.push(text)
+  }
+  return requestBillJson(options.config, MULTIMODAL_PROMPT, parts.join('\n\n'))
 }
 
 async function resizeStatementImage(file: StatementFile, binding: Pick<ImagesBinding, 'input'>): Promise<StatementFile> {
@@ -201,11 +246,21 @@ export async function parseMultimodalStatement(options: StatementParseOptions): 
       const pdf = await prepareStatementPdf(options.pdf.bytes, options)
       if (pdf.status !== 'ready') return pdf
       preparedPdf = pdf.bytes
-      if (pdf.text) parsed = await parseStatementText(options, pdf.text)
-      else if (pdf.visionBytes) {
+      const metadata = buildEmailMetadataHeader(options)
+      const bodySummary = buildBodySummary(options.text)
+      if (pdf.text) {
+        parsed = await parseStatementText(options, pdf.text, { bodySummary, isPdfText: true })
+      } else if (pdf.visionBytes) {
+        const promptText = buildPromptIntro('解析这份信用卡月结单。', metadata, bodySummary)
         parsed = await requestBillJson(options.config, MULTIMODAL_PROMPT, [
-          { type: 'text', text: '解析这份信用卡月结单。' },
-          { type: 'file', file: { filename: 'statement.pdf', file_data: dataUrl(pdf.visionBytes, 'application/pdf') } },
+          { type: 'text', text: promptText },
+          {
+            type: 'file',
+            file: {
+              filename: options.pdf.filename?.trim() || 'statement.pdf',
+              file_data: dataUrl(pdf.visionBytes, 'application/pdf'),
+            },
+          },
         ])
       }
     } else if (options.images?.length) {
@@ -213,7 +268,10 @@ export async function parseMultimodalStatement(options: StatementParseOptions): 
           options.images.reduce((size, file) => size + file.bytes.length, 0) > MAX_TOTAL_ATTACHMENT_BYTES) {
         return { status: 'parse_failed', error: '图片数量或大小超出上限' }
       }
-      const content: Exclude<BillAiContent, string> = [{ type: 'text', text: '解析这些账单截图。' }]
+      const metadata = buildEmailMetadataHeader(options)
+      const bodySummary = buildBodySummary(options.text)
+      const promptText = buildPromptIntro('解析这些账单截图。', metadata, bodySummary)
+      const content: Exclude<BillAiContent, string> = [{ type: 'text', text: promptText }]
       for (const input of options.images) {
         let mime = sniffStatementImage(input.bytes)
         const image = options.imagesBinding && mime && (mime === 'image/heic' || input.bytes.length > 4 * 1024 * 1024)
@@ -226,7 +284,7 @@ export async function parseMultimodalStatement(options: StatementParseOptions): 
       }
       parsed = await requestBillJson(options.config, MULTIMODAL_PROMPT, content)
     } else if (options.text?.trim()) {
-      parsed = await parseStatementText(options, options.text.slice(0, 16_000))
+      parsed = await parseStatementText(options, windowBodyText(options.text, MAX_BODY_CHARS))
     } else {
       return { status: 'parse_failed', error: '未找到可解析的账单内容' }
     }

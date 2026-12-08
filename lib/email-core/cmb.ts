@@ -58,7 +58,7 @@ export function parseCmbStatement(text: string): BillParseResult {
   }
 
   // 2. 最后还款日（due_date），年份按账单月推导
-  const dueMatch = text.match(/最后还款日(?:\(Payment Due Date\))?\s*(\d{1,2})月(\d{1,2})日/)
+  const dueMatch = text.match(/最后还款日(?:\(Payment Due Date\))?[\s|]*(\d{1,2})月(\d{1,2})日/)
   let dueDate: string | null = null
   let dueDateStatus: 'exact' | 'missing' = 'missing'
   if (dueMatch && billMonth) {
@@ -73,20 +73,20 @@ export function parseCmbStatement(text: string): BillParseResult {
   }
 
   // 3. 信用额度（credit_limit）
-  const limitMatch = text.match(/信用额度\s*(?:Credit Limit)?\s*[¥￥\s]*([0-9,]+(?:\.[0-9]{2})?)/i)
+  const limitMatch = text.match(/信用额度\s*(?:Credit Limit)?\s*[¥￥\s|]*([0-9,]+(?:\.[0-9]{2})?)/i)
   const creditLimit = limitMatch ? parseFloat(limitMatch[1].replace(/,/g, '')) : null
 
   // 4. 本期应还金额（bill_amount）
-  const amountMatch = text.match(/本期应还金额\s*(?:New Balance)?\s*[¥￥\s]*([0-9,-]+(?:\.[0-9]{2})?)/i)
+  const amountMatch = text.match(/本期应还金额\s*(?:New Balance)?\s*[¥￥\s|]*([0-9,-]+(?:\.[0-9]{2})?)/i)
   const billAmount = amountMatch ? parseFloat(amountMatch[1].replace(/,/g, '')) : undefined
 
   // 5. 最低还款额（min_payment）
-  const minMatch = text.match(/(?:本期)?最低还款额\s*(?:Min\.?\s*Payment)?\s*[¥￥\s]*([0-9,]+(?:\.[0-9]{2})?)/i)
+  const minMatch = text.match(/(?:本期)?最低还款额\s*(?:Min\.?\s*Payment)?\s*[¥￥\s|]*([0-9,]+(?:\.[0-9]{2})?)/i)
   const minPayment = minMatch ? parseFloat(minMatch[1].replace(/,/g, '')) : null
 
   // 6. 应还公式分解（上期/还款/新增/调整/利息）能提则提
   let formula: BillParseResult['formula_breakdown'] = null
-  const formulaSectionMatch = text.match(/Balance B\/F[\s\S]*?Interest\s+([¥￥\s0-9,.-]+)/i)
+  const formulaSectionMatch = text.match(/Balance B\/F[\s\S]*?Interest[\s|]+([¥￥\s0-9,.\-|]+)/i)
   if (formulaSectionMatch) {
     const numbers = formulaSectionMatch[1].match(/[¥￥]?\s*([0-9,-]+\.[0-9]{2})/g)
     if (numbers && numbers.length >= 6) {
@@ -113,8 +113,8 @@ export function parseCmbStatement(text: string): BillParseResult {
     const consIdx = txSection.search(/\n\s*消费/)
     const endIdx = txSection.search(/\n\s*上述交易摘要中的商户名称/)
 
-    // 匹配格式：¥ 金额，其后紧跟 4 位卡号
-    const txRegex = /¥\s*([0-9,-]+(?:\.[0-9]{2})?)\s*(?:\n|\s+)(\d{4})/g
+    // 匹配格式：¥ 金额，其后紧跟 4 位卡号（兼容换行、空白或 Markdown 表格竖线分隔）
+    const txRegex = /¥\s*([0-9,-]+(?:\.[0-9]{2})?)(?:\s*\|\s*|\s+)(\d{4})/g
     let match: RegExpExecArray | null
     const items: ParsedTransaction[] = []
 

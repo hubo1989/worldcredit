@@ -138,6 +138,76 @@ describe('PDF preparation', () => {
     })).toMatchObject({ status: 'ready', envelope: { is_bill: false } })
     expect(model).toHaveBeenCalledOnce()
   })
+
+  it('injects [Email Metadata] for text statements and [Email Metadata] + [Email Body Summary] for PDF statements', async () => {
+    const requests: Array<{ content: unknown }> = []
+    const model = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body))
+      requests.push({ content: body.messages[1].content })
+      return Response.json({
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              is_bill: true,
+              email_kind: 'statement',
+              statements: [{ currency: 'USD', bill_amount: 420.5 }],
+            }),
+          },
+        }],
+      })
+    })
+    vi.stubGlobal('fetch', model)
+
+    await parseMultimodalStatement({
+      config,
+      userId: 'u',
+      fromEmail: 'alerts@bank.example',
+      subject: 'Your November Statement',
+      date: '2026-11-05T08:00:00Z',
+      attachmentNames: ['nov.txt'],
+      text: 'Statement Balance: USD 420.50\nDue Date: 2026-11-28',
+    })
+
+    const textPayload = String(requests[0].content)
+    expect(textPayload).toContain('[Email Metadata]')
+    expect(textPayload).toContain('From: alerts@bank.example')
+    expect(textPayload).toContain('Subject: Your November Statement')
+    expect(textPayload).toContain('Date: 2026-11-05T08:00:00Z')
+    expect(textPayload).toContain('Attachments: nov.txt')
+    expect(textPayload).toContain('[Email Body]')
+    expect(textPayload).toContain('Statement Balance: USD 420.50')
+
+    const doc = await PDFDocument.create()
+    for (let i = 0; i < 5; i++) doc.addPage()
+    const pdfBytes = await doc.save()
+    const longEmailBody = [
+      'Cardholder: Hubo, Card ending 7491',
+      ...Array.from({ length: 80 }, () => 'General disclaimer text without numbers.'),
+      'Password hint: last 6 digits of ID.',
+    ].join('\n')
+    expect(longEmailBody.length).toBeGreaterThan(2500)
+
+    await parseMultimodalStatement({
+      config,
+      userId: 'u',
+      fromEmail: 'pdf@bank.example',
+      subject: 'PDF Statement',
+      date: '2026-11-06T09:00:00Z',
+      text: longEmailBody,
+      pdf: { bytes: pdfBytes, contentType: 'application/pdf', filename: 'statement-2026-11.pdf' },
+    })
+
+    const visionContent = requests[1].content as Array<{ type: string; text?: string; file?: { filename: string } }>
+    expect(visionContent[0].type).toBe('text')
+    expect(visionContent[0].text).toContain('[Email Metadata]')
+    expect(visionContent[0].text).toContain('From: pdf@bank.example')
+    expect(visionContent[0].text).toContain('Attachments: statement-2026-11.pdf')
+    expect(visionContent[0].text).toContain('[Email Body Summary]')
+    expect(visionContent[0].text).toContain('Cardholder: Hubo, Card ending 7491')
+    expect(visionContent[0].text).toContain('Password hint: last 6 digits of ID.')
+    expect(visionContent[0].text!.length).toBeLessThan(2600)
+    expect(visionContent[1].file?.filename).toBe('statement-2026-11.pdf')
+  })
 })
 
 it('encrypts with fresh IVs and rejects tampering, the wrong user and the wrong secret', async () => {
