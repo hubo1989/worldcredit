@@ -24,9 +24,23 @@ vi.mock("@/lib/api/bills", () => ({
 }));
 
 import { getBillImportDrafts, updateBillImportDraft } from "@/lib/api/billDrafts";
+import { batchDiscardBillDrafts, batchRetryParseDrafts } from "@/components/mobile/omnibusApi";
+
+vi.mock("@/components/mobile/omnibusApi", async () => {
+  const actual = await vi.importActual<typeof import("@/components/mobile/omnibusApi")>(
+    "@/components/mobile/omnibusApi",
+  );
+  return {
+    ...actual,
+    batchDiscardBillDrafts: vi.fn(),
+    batchRetryParseDrafts: vi.fn(),
+  };
+});
 
 const mockedGetDrafts = vi.mocked(getBillImportDrafts);
 const mockedUpdate = vi.mocked(updateBillImportDraft);
+const mockedBatchDiscard = vi.mocked(batchDiscardBillDrafts);
+const mockedBatchRetry = vi.mocked(batchRetryParseDrafts);
 
 function makeDraft(overrides: Partial<BillImportDraft> = {}): BillImportDraft {
   return {
@@ -172,5 +186,117 @@ describe("BillDraftsPanel 编辑字段流程", () => {
       expect(screen.queryByText("编辑草稿字段")).not.toBeInTheDocument();
     });
     expect(mockedUpdate).not.toHaveBeenCalled();
+  });
+});
+
+describe("BillDraftsPanel 状态筛选、批量清理与重试解析", () => {
+  it("支持状态筛选并展示来源摘要与具体失败原因", async () => {
+    const user = userEvent.setup();
+    mockedGetDrafts.mockResolvedValue([
+      makeDraft({
+        id: "d-ready",
+        parse_status: "ready",
+        parsed_payload: { bank_name: "招商银行", bill_amount: 1200, bill_month: "2026-11", due_date: "2026-12-05" },
+      }),
+      makeDraft({
+        id: "d-failed",
+        parse_status: "parse_failed",
+        raw_text: "From: notifications@github.com Subject: [PR #42] 账单字段讨论",
+        error_message: "AI 接口限流 (HTTP 429)",
+        parsed_payload: {},
+      }),
+      makeDraft({
+        id: "d-lock",
+        parse_status: "needs_password",
+        parsed_payload: { bank_name: "汇丰银行" },
+      }),
+    ]);
+
+    render(<BillDraftsPanel />);
+    await screen.findByText(/待确认导入草稿 3/);
+
+    expect(screen.getByText(/来源摘要：From: notifications@github.com/)).toBeInTheDocument();
+    expect(screen.getByText(/失败原因：AI 接口限流 \(HTTP 429\)/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: "解析失败 (1)" }));
+    expect(screen.getByText(/AI 接口限流/)).toBeInTheDocument();
+    expect(screen.queryByText(/招商银行/)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: "待输入密码 (1)" }));
+    expect(screen.getByText(/汇丰银行/)).toBeInTheDocument();
+    expect(screen.queryByText(/AI 接口限流/)).not.toBeInTheDocument();
+  });
+
+  it("批量清理展示幂等结果并在成功或异常后均强制刷新列表", async () => {
+    const user = userEvent.setup();
+    const failed1 = makeDraft({
+      id: "d-f1",
+      parse_status: "parse_failed",
+      error_message: "AI 请求超时 (45s)",
+      parsed_payload: {},
+    });
+    const failed2 = makeDraft({
+      id: "d-f2",
+      parse_status: "parse_failed",
+      error_message: "AI 服务异常 (HTTP 502)",
+      parsed_payload: {},
+    });
+
+    mockedGetDrafts
+      .mockResolvedValueOnce([failed1, failed2])
+      .mockResolvedValueOnce([failed2]) // 报错后强制刷新，只剩 1 条
+      .mockResolvedValueOnce([]); // 第二次清理后刷新为空
+    mockedBatchDiscard
+      .mockRejectedValueOnce(new Error("网络中断"))
+      .mockResolvedValueOnce({ discarded_count: 1, skipped_count: 1 });
+
+    render(<BillDraftsPanel />);
+    await screen.findByText(/待确认导入草稿 2/);
+
+    await user.click(screen.getByRole("button", { name: "批量清理 (2)" }));
+    await user.click(screen.getByRole("button", { name: "确定清理" }));
+
+    expect(await screen.findByText("网络中断")).toBeInTheDocument();
+    expect(mockedGetDrafts).toHaveBeenCalledTimes(2);
+    expect(screen.getByText(/待确认导入草稿 1/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "批量清理 (1)" }));
+    await user.click(screen.getByRole("button", { name: "确定清理" }));
+
+    expect(await screen.findByText("已清理 1 条，跳过 1 条已处理草稿")).toBeInTheDocument();
+    expect(mockedGetDrafts).toHaveBeenCalledTimes(3);
+  });
+
+  it("多选批量重试解析并刷新列表", async () => {
+    const user = userEvent.setup();
+    const failed = makeDraft({
+      id: "d-retry-1",
+      parse_status: "parse_failed",
+      error_message: "AI 服务异常 (HTTP 502)",
+      parsed_payload: {},
+    });
+    mockedGetDrafts
+      .mockResolvedValueOnce([failed])
+      .mockResolvedValueOnce([
+        makeDraft({
+          id: "d-retry-1",
+          parse_status: "ready",
+          parsed_payload: { bank_name: "招商银行", bill_amount: 888, bill_month: "2026-11", due_date: "2026-12-05" },
+        }),
+      ]);
+    mockedBatchRetry.mockResolvedValueOnce({ succeeded_ids: ["d-retry-1"], failed: [] });
+
+    render(<BillDraftsPanel />);
+    await screen.findByText(/待确认导入草稿 1/);
+
+    await user.click(screen.getByRole("button", { name: "多选" }));
+    await user.click(screen.getByRole("checkbox", { name: "选择草稿 d-retry-1" }));
+    await user.click(screen.getByRole("button", { name: "批量重试解析 (1)" }));
+
+    await waitFor(() => {
+      expect(mockedBatchRetry).toHaveBeenCalledWith(["d-retry-1"]);
+    });
+    expect(await screen.findByText("批量重试完成：成功 1 条")).toBeInTheDocument();
+    expect(mockedGetDrafts).toHaveBeenCalledTimes(2);
   });
 });

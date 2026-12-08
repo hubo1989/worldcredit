@@ -13,7 +13,14 @@ import { join } from "node:path";
 import { setDb, setWorkerEnv } from "../db/client";
 import { createOpportunityDb, type SqliteD1 } from "./helpers/sqlite-d1";
 import { encryptToken } from "../gmail/token-crypto";
-import { syncUserGmail, syncAllGmailConnections, __setGmailSyncDeps } from "../gmail/sync.server";
+import {
+  syncUserGmail,
+  syncAllGmailConnections,
+  __setGmailSyncDeps,
+  DEFAULT_QUERY,
+  MAX_SYNC_MESSAGE_RETRIES,
+  parseRetryState,
+} from "../gmail/sync.server";
 
 let db: SqliteD1;
 
@@ -538,5 +545,144 @@ describe("multi-mailbox scheduling and posting gates", () => {
     expect(db.raw.prepare(
       "SELECT card_id, attribution_source, json_extract(parsed_payload, '$.candidate_card_ids') AS candidates FROM bill_import_drafts",
     ).get()).toEqual({ card_id: null, attribution_source: "conflict", candidates: '["c1","c2"]' });
+  });
+
+  it("DEFAULT_QUERY 排除 GitHub/社交/论坛噪音并保留账单关键词", () => {
+    expect(DEFAULT_QUERY).toContain("账单");
+    expect(DEFAULT_QUERY).toContain("statement");
+    expect(DEFAULT_QUERY).toContain("-from:notifications@github.com");
+    expect(DEFAULT_QUERY).toContain("-from:noreply@github.com");
+    expect(DEFAULT_QUERY).toContain("-category:social");
+    expect(DEFAULT_QUERY).toContain("-category:forums");
+  });
+
+  it("AI 429 / 5xx / 45s 超时保留真实错误并标为 failed，不创建 parse_failed 草稿", async () => {
+    await seedHolderAndProduct();
+    await db.exec(`INSERT INTO system_settings (key, value) VALUES ('ai_api_key', '"test-key"')`);
+    const scenarios = [
+      {
+        id: "m-429",
+        expectText: /HTTP 429/,
+        fetchAi: async () => new Response('{"error":{"message":"rate limit exceeded"}}', { status: 429 }),
+      },
+      {
+        id: "m-502",
+        expectText: /HTTP 502/,
+        fetchAi: async () => new Response("bad gateway", { status: 502 }),
+      },
+      {
+        id: "m-timeout",
+        expectText: /超时/,
+        fetchAi: async () => {
+          const err = new Error("signal timed out");
+          err.name = "TimeoutError";
+          throw err;
+        },
+      },
+    ];
+
+    for (const s of scenarios) {
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/chat/completions")) return s.fetchAi();
+        if (url.includes("/token")) return new Response(JSON.stringify({ access_token: "at", expires_in: 3600 }));
+        if (url.includes("/messages?")) return new Response(JSON.stringify({ messages: [{ id: s.id, threadId: "t1" }] }));
+        return new Response(JSON.stringify({ raw: toRawB64(RAW_EML), id: s.id }));
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      __setGmailSyncDeps({
+        parse: undefined as unknown as (text: string) => Promise<never>,
+        fetchImpl: fetchMock as unknown as typeof fetch,
+        bucket: null,
+      });
+
+      const summary = await syncUserGmail("u1");
+      expect(summary.failed).toBe(1);
+      expect(summary.drafted).toBe(0);
+      expect(summary.errors[0]).toMatch(s.expectText);
+
+      const syncRow = db.raw
+        .prepare("SELECT status, error_msg FROM gmail_sync_messages WHERE gmail_message_id = ?")
+        .get(s.id) as { status: string; error_msg: string };
+      expect(syncRow.status).toBe("failed");
+      expect(syncRow.error_msg).toMatch(s.expectText);
+      expect(parseRetryState(syncRow.error_msg).count).toBe(1);
+    }
+
+    vi.unstubAllGlobals();
+    // 关键红线：上述基础设施异常绝不产生任何 parse_failed 草稿
+    const draftsCount = db.raw.prepare("SELECT COUNT(*) AS cnt FROM bill_import_drafts").get() as { cnt: number };
+    expect(draftsCount.cnt).toBe(0);
+  });
+
+  it("退避期内跳过重复重试；达到最大重试次数后停止重试；AI 恢复后自动重跑成功", async () => {
+    await seedHolderAndProduct();
+    await db.exec(`INSERT INTO system_settings (key, value) VALUES ('ai_api_key', '"test-key"')`);
+
+    let aiStatus = 503;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/chat/completions")) {
+        if (aiStatus === 200) {
+          return new Response(
+            JSON.stringify({ choices: [{ message: { content: JSON.stringify({ ...parseOk, is_bill: true, statements: [parseOk] }) } }] }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response("unavailable", { status: aiStatus });
+      }
+      if (url.includes("/token")) return new Response(JSON.stringify({ access_token: "at", expires_in: 3600 }));
+      if (url.includes("/messages?")) return new Response(JSON.stringify({ messages: [{ id: "m-retry", threadId: "t1" }] }));
+      return new Response(JSON.stringify({ raw: toRawB64(RAW_EML), id: "m-retry" }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    __setGmailSyncDeps({
+      parse: undefined as unknown as (text: string) => Promise<never>,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      bucket: null,
+    });
+
+    // 第 1 次失败，进入退避窗口
+    const first = await syncUserGmail("u1");
+    expect(first.failed).toBe(1);
+
+    // 退避窗口内再次同步：跳过，不再请求 AI
+    aiStatus = 200;
+    const duringBackoff = await syncUserGmail("u1");
+    expect(duringBackoff.failed).toBe(0);
+    expect(duringBackoff.written).toBe(0);
+
+    // 模拟退避到期：将 nextRetryAt 调到过去，AI 恢复后自动重跑落账单
+    await db.exec(
+      "UPDATE gmail_sync_messages SET error_msg = 'retry:1:2020-01-01T00:00:00.000Z|AI 服务异常 (HTTP 503)' WHERE gmail_message_id = 'm-retry'",
+    );
+    const recovered = await syncUserGmail("u1");
+    expect(recovered.written).toBe(1);
+    const row = db.raw
+      .prepare("SELECT status FROM gmail_sync_messages WHERE gmail_message_id = 'm-retry'")
+      .get() as { status: string };
+    expect(row.status).toBe("bill_written");
+
+    // 达到重试上限时停止重试
+    await db.exec(
+      `INSERT INTO gmail_sync_messages (connection_id, gmail_message_id, user_id, status, error_msg)
+       VALUES ((SELECT id FROM gmail_connections LIMIT 1), 'm-exhausted', 'u1', 'failed', 'retry:exhausted:${MAX_SYNC_MESSAGE_RETRIES}|AI 服务异常 (HTTP 503)')`,
+    );
+    const callsBefore = fetchMock.mock.calls.filter(c => String(c[0]).includes("/chat/completions")).length;
+    const exhaustedFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/messages?")) return new Response(JSON.stringify({ messages: [{ id: "m-exhausted", threadId: "t1" }] }));
+      return fetchMock(input);
+    });
+    __setGmailSyncDeps({
+      parse: undefined as unknown as (text: string) => Promise<never>,
+      fetchImpl: exhaustedFetch as unknown as typeof fetch,
+      bucket: null,
+    });
+    const afterExhausted = await syncUserGmail("u1");
+    expect(afterExhausted.failed).toBe(0);
+    const callsAfter = fetchMock.mock.calls.filter(c => String(c[0]).includes("/chat/completions")).length;
+    expect(callsAfter).toBe(callsBefore);
+    vi.unstubAllGlobals();
   });
 });

@@ -36,6 +36,12 @@ export interface EmailIngestResult {
   billingDayChanged: boolean
   confidence: number | null
   reason: string | null
+  infraFailure?: {
+    message: string
+    code: string
+    statusCode?: number
+    retryable: boolean
+  } | null
 }
 
 function binaries(attachments: RawAttachment[]): RawAttachment[] {
@@ -297,6 +303,16 @@ export async function ingestStatementEmail(base: EmailIngestOptions): Promise<Em
         }
         entries.push({ statement, attribution, reason: reason ?? '请确认账单字段' })
       }
+    } else if (outcome.status === 'parse_failed' && outcome.errorDetail?.kind === 'infra') {
+      // 上游 AI 基础设施异常（429/5xx/超时/网络/鉴权）：不建草稿，交给上层标记 failed 并退避重试。
+      result.infraFailure ??= {
+        message: outcome.errorDetail.message,
+        code: outcome.errorDetail.code,
+        statusCode: outcome.errorDetail.statusCode,
+        retryable: outcome.errorDetail.retryable,
+      }
+      result.reason ??= outcome.error
+      continue
     } else {
       entries = [{ reason: outcome.status === 'needs_password' ? 'PDF 需要密码' : outcome.error }]
     }

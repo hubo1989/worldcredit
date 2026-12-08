@@ -364,7 +364,52 @@ describe('草稿归属 fail-closed', () => {
       VALUES ('d_own2', 'u1', NULL, 'text', '{"is_bill":true}', 'draft', 0.5, '2026-11-01T00:00:00Z');
     `)
     const result = await batchDiscardBillDrafts(['d_own', 'd_own2'], 'u1')
-    expect(result.discarded_count).toBe(2)
+    expect(result).toEqual({ discarded_count: 2, skipped_count: 0 })
+  })
+
+  it('batchDiscardBillDrafts 支持 ≥100 条分片批量清理、混合状态幂等与重复调用跳过', async () => {
+    const ids: string[] = []
+    for (let i = 0; i < 120; i++) {
+      const id = `d_bulk_${i}`
+      ids.push(id)
+      const status = i < 23 ? 'discarded' : 'draft'
+      await db.exec(`
+        INSERT INTO bill_import_drafts
+          (id, created_by, card_id, source_type, parsed_payload, status, confidence, created_at)
+        VALUES ('${id}', 'u1', NULL, 'text', '{"is_bill":true}', '${status}', 0.5, '2026-11-01T00:00:00Z');
+      `)
+    }
+    const first = await batchDiscardBillDrafts(ids, 'u1')
+    expect(first).toEqual({ discarded_count: 97, skipped_count: 23 })
+
+    // 重复调用同一批 ID 幂等跳过，不再抛 CONFLICT
+    const second = await batchDiscardBillDrafts(ids, 'u1')
+    expect(second).toEqual({ discarded_count: 0, skipped_count: 120 })
+  })
+
+  it('batchDiscardBillDrafts 120 条中混入 1 条他人草稿 → 整体 403 且本人草稿全部保留', async () => {
+    const ids: string[] = []
+    for (let i = 0; i < 119; i++) {
+      const id = `d_mix_${i}`
+      ids.push(id)
+      await db.exec(`
+        INSERT INTO bill_import_drafts
+          (id, created_by, card_id, source_type, parsed_payload, status, confidence, created_at)
+        VALUES ('${id}', 'u1', NULL, 'text', '{"is_bill":true}', 'draft', 0.5, '2026-11-01T00:00:00Z');
+      `)
+    }
+    await db.exec(`
+      INSERT INTO bill_import_drafts
+        (id, created_by, card_id, source_type, parsed_payload, status, confidence, created_at)
+      VALUES ('d_other_1', 'u2', NULL, 'text', '{"is_bill":true}', 'draft', 0.5, '2026-11-01T00:00:00Z');
+    `)
+    ids.push('d_other_1')
+
+    await expect(batchDiscardBillDrafts(ids, 'u1')).rejects.toBeInstanceOf(MemberScopeError)
+    const countRow = await db.raw
+      .prepare("SELECT COUNT(*) AS cnt FROM bill_import_drafts WHERE id LIKE 'd_mix_%' AND status = 'draft'")
+      .get() as { cnt: number }
+    expect(countRow.cnt).toBe(119)
   })
 })
 

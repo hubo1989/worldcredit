@@ -1,6 +1,7 @@
 // Gmail polling uses the same statement ingestion and posting rules as Email Routing.
 import { getDb, getWorkerEnv } from "../db/client";
 import { ingestStatementEmail, parseRawMessage, type BillParseResult } from "../email-core";
+import { AiServiceError } from "../email-core/ai";
 import { decryptToken } from "./token-crypto";
 import { GmailApiError, refreshAccessToken, listMessageRefs, getRawMessage, type GmailClientOptions } from "./api";
 
@@ -20,9 +21,68 @@ export interface SyncUserGmailOptions {
   maxMessages?: number;
 }
 
-const DEFAULT_QUERY =
-  'newer_than:30d (账单 OR 对账单 OR 月结单 OR statement OR "payment due" OR "e-statement")';
+export const DEFAULT_QUERY = [
+  "newer_than:30d",
+  '(账单 OR 对账单 OR 月结单 OR statement OR "payment due" OR "e-statement")',
+  "-from:notifications@github.com",
+  "-from:noreply@github.com",
+  "-from:notifications@vercel.com",
+  "-from:noreply@linear.app",
+  "-from:noreply@gitlab.com",
+  "-category:social",
+  "-category:forums",
+].join(" ");
 const LEASE_MINUTES = 15;
+export const MAX_SYNC_MESSAGE_RETRIES = 5;
+const RETRY_BACKOFF_MINUTES = [5, 15, 30, 60, 120] as const;
+
+export interface SyncRetryState {
+  count: number;
+  nextRetryAtMs: number | null;
+  exhausted: boolean;
+  message: string;
+}
+
+export function parseRetryState(errorMsg: string | null): SyncRetryState {
+  if (!errorMsg) return { count: 0, nextRetryAtMs: null, exhausted: false, message: "" };
+  const exhaustedMatch = /^retry:exhausted:(\d+)\|(.*)$/.exec(errorMsg);
+  if (exhaustedMatch) {
+    return {
+      count: Number(exhaustedMatch[1]),
+      nextRetryAtMs: null,
+      exhausted: true,
+      message: exhaustedMatch[2],
+    };
+  }
+  const retryMatch = /^retry:(\d+):([^|]+)\|(.*)$/.exec(errorMsg);
+  if (retryMatch) {
+    const parsedMs = Date.parse(retryMatch[2]);
+    return {
+      count: Number(retryMatch[1]),
+      nextRetryAtMs: Number.isFinite(parsedMs) ? parsedMs : null,
+      exhausted: false,
+      message: retryMatch[3],
+    };
+  }
+  return { count: 0, nextRetryAtMs: null, exhausted: false, message: errorMsg };
+}
+
+export function formatRetryError(
+  prevErrorMsg: string | null,
+  realMessage: string,
+  retryable: boolean,
+  nowMs = Date.now(),
+): string {
+  const prev = parseRetryState(prevErrorMsg);
+  const nextCount = prev.count + 1;
+  const cleanMsg = realMessage.replace(/\s+/g, " ").trim().slice(0, 220) || "未知错误";
+  if (!retryable || nextCount >= MAX_SYNC_MESSAGE_RETRIES) {
+    return `retry:exhausted:${nextCount}|${cleanMsg}`.slice(0, 300);
+  }
+  const waitMinutes = RETRY_BACKOFF_MINUTES[Math.min(nextCount - 1, RETRY_BACKOFF_MINUTES.length - 1)];
+  const nextAt = new Date(nowMs + waitMinutes * 60_000).toISOString();
+  return `retry:${nextCount}:${nextAt}|${cleanMsg}`.slice(0, 300);
+}
 
 interface SyncDeps {
   parse: (text: string) => Promise<BillParseResult>;
@@ -144,10 +204,23 @@ async function syncConnection(db: D1Database, conn: GmailConnection, maxMessages
     const { refs, nextPageToken } = await listMessageRefs(access.accessToken, DEFAULT_QUERY, { ...client, pageToken });
     const ids = [...new Set(refs.map(ref => ref.id))];
     const seen = ids.length ? await db.prepare(
-      `SELECT gmail_message_id FROM gmail_sync_messages WHERE user_id = ? AND status != 'failed'
+      `SELECT gmail_message_id, status, error_msg FROM gmail_sync_messages WHERE user_id = ?
        AND gmail_message_id IN (${ids.map(() => "?").join(",")})`,
-    ).bind(conn.user_id, ...ids).all<{ gmail_message_id: string }>() : null;
-    const terminal = new Set(seen?.results.map(row => row.gmail_message_id));
+    ).bind(conn.user_id, ...ids).all<{ gmail_message_id: string; status: string; error_msg: string | null }>() : null;
+    const prevErrorByMsg = new Map<string, string | null>();
+    const terminal = new Set<string>();
+    const nowMs = Date.now();
+    for (const row of seen?.results ?? []) {
+      prevErrorByMsg.set(row.gmail_message_id, row.error_msg);
+      if (row.status !== "failed") {
+        terminal.add(row.gmail_message_id);
+        continue;
+      }
+      const retry = parseRetryState(row.error_msg);
+      if (retry.exhausted || (retry.nextRetryAtMs !== null && retry.nextRetryAtMs > nowMs)) {
+        terminal.add(row.gmail_message_id);
+      }
+    }
     for (const ref of refs) {
       summary.scanned++;
       if (terminal.has(ref.id)) continue;
@@ -156,6 +229,7 @@ async function syncConnection(db: D1Database, conn: GmailConnection, maxMessages
         continue;
       }
       let lease: string | null = null;
+      const prevErrorMsg = prevErrorByMsg.get(ref.id) ?? null;
       try {
         const raw = await getRawMessage(access.accessToken, ref.id, client);
         const rfcId = extractRfcMessageId(raw);
@@ -178,6 +252,22 @@ async function syncConnection(db: D1Database, conn: GmailConnection, maxMessages
           },
           parseText: deps?.parse,
         });
+        if (outcome.infraFailure && !outcome.billIds.length && !outcome.draftIds.length) {
+          const retryMsg = formatRetryError(prevErrorMsg, outcome.infraFailure.message, outcome.infraFailure.retryable);
+          await db.prepare(
+            `UPDATE gmail_sync_messages SET thread_id = ?, from_email = ?, subject = ?, internal_date = ?,
+              raw_r2_key = ?, status = 'failed', error_msg = ?
+             WHERE user_id = ? AND gmail_message_id = ? AND error_msg = ?`,
+          ).bind(
+            ref.threadId, top.headers.from, top.headers.subject, top.headers.date,
+            rawKey, retryMsg, conn.user_id, ref.id, lease,
+          ).run();
+          summary.failed++;
+          summary.errors.push(`${ref.id}: ${outcome.infraFailure.message}`);
+          terminal.add(ref.id);
+          processed++;
+          continue;
+        }
         const status = outcome.billIds.length ? "bill_written" : outcome.draftIds.length ? "draft_parked" : "skipped";
         await db.prepare(
           `UPDATE gmail_sync_messages SET thread_id = ?, from_email = ?, subject = ?, internal_date = ?,
@@ -191,18 +281,22 @@ async function syncConnection(db: D1Database, conn: GmailConnection, maxMessages
         if (status === "skipped") summary.skipped++;
         terminal.add(ref.id);
       } catch (error) {
-        const message = deps ? String(error).slice(0, 300) : "邮件获取或入库失败，可重试";
+        const rawMessage = error instanceof Error && error.message
+          ? error.message
+          : deps ? String(error) : "邮件获取或入库失败，可重试";
+        const retryable = error instanceof AiServiceError ? error.retryable : true;
+        const storedMessage = formatRetryError(prevErrorMsg, rawMessage, retryable);
         summary.failed++;
-        summary.errors.push(`${ref.id}: ${message}`);
+        summary.errors.push(`${ref.id}: ${rawMessage.slice(0, 220)}`);
         if (lease) {
           await db.prepare("UPDATE gmail_sync_messages SET error_msg = ? WHERE user_id = ? AND gmail_message_id = ? AND error_msg = ?")
-            .bind(message, conn.user_id, ref.id, lease).run();
+            .bind(storedMessage, conn.user_id, ref.id, lease).run();
         } else {
           await db.prepare(
             `INSERT INTO gmail_sync_messages (connection_id, gmail_message_id, user_id, status, error_msg)
              SELECT ?, ?, ?, 'failed', ? WHERE EXISTS (SELECT 1 FROM gmail_connections WHERE id = ?)
              ON CONFLICT(user_id, gmail_message_id) DO NOTHING`,
-          ).bind(conn.id, ref.id, conn.user_id, message, conn.id).run();
+          ).bind(conn.id, ref.id, conn.user_id, storedMessage, conn.id).run();
         }
       }
       processed++;

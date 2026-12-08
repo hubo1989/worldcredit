@@ -169,8 +169,8 @@ async function parseWithMultimodalCore(
       images: pdf ? undefined : req.attachments.map(toStatementFile),
       imagesBinding: env.IMAGES,
     })
-  } catch {
-    result.error = '账单解析失败，请稍后重试'
+  } catch (err) {
+    result.error = err instanceof Error && err.message ? err.message : '账单解析失败，请稍后重试'
     return result
   }
 
