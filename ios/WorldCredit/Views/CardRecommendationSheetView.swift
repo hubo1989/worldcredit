@@ -64,6 +64,7 @@ struct CardRecommendationSheetView: View {
             .listStyle(.insetGrouped)
             .navigationTitle("消费前选卡助手")
             .navigationBarTitleDisplayMode(.inline)
+            .wcKeyboardDoneToolbar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
@@ -157,6 +158,11 @@ struct CardRecommendationSheetView: View {
     private func bannersSection(_ out: RecommendationEngineOutput) -> some View {
         if isOfflineFallback || out.allCardsUnconfigured || !out.fxAvailable || !out.bannerWarnings.isEmpty {
             Section("提示说明") {
+                if isOfflineFallback {
+                    Text("当前处于离线模式，已基于本地卡片与账单数据为您估算推荐。")
+                        .font(.caption)
+                        .foregroundStyle(WCColors.textSecondary)
+                }
                 if out.allCardsUnconfigured {
                     Text("名下卡片暂未配置结构化返现规则，当前优先按本币、最长免息期与待完成任务推荐。")
                         .font(.caption)
@@ -190,7 +196,7 @@ struct CardRecommendationSheetView: View {
 
     private func recommendationRow(_ item: CardRecommendationItem) -> some View {
         let isExpanded = Binding<Bool>(
-            get: { expandedCardIds.contains(item.id) || item.rank == 1 },
+            get: { expandedCardIds.contains(item.id) },
             set: { next in
                 if next { expandedCardIds.insert(item.id) }
                 else { expandedCardIds.remove(item.id) }

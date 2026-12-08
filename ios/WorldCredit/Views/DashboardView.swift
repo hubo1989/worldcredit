@@ -13,28 +13,83 @@ struct DashboardView: View {
     @State private var showingCreateCardSheet = false
     @State private var showingDraftsInbox = false
     @State private var showingRecommendationSheet = false
+    @State private var payingPayableIds: Set<String> = []
 
     private let futureOptions = [7, 14, 30]
 
     var body: some View {
+        let currentMetrics = metrics
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
-                    summaryCard
-                    overdueBanner
-                    holderFilterRow
-                    metricsGrid
-                    dueTodaySection
-                    promoEntry
-                    remindersSection
+                    if let syncError = appState.lastSyncError, !syncError.isEmpty {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(WCColors.dangerInk)
+                            Text(syncError)
+                                .font(.caption)
+                                .foregroundStyle(WCColors.dangerInk)
+                                .multilineTextAlignment(.leading)
+                            Spacer()
+                            Button {
+                                appState.lastSyncError = nil
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(WCColors.textSecondary)
+                                    .frame(width: 32, height: 32)
+                            }
+                            .accessibilityLabel("关闭错误提示")
+                        }
+                        .padding(12)
+                        .background(WCColors.dangerSoft, in: RoundedRectangle(cornerRadius: 12))
+                    }
+
+                    summaryCard(currentMetrics)
+                    overdueBanner(currentMetrics)
                     accountsSection
+                    metricsGrid(currentMetrics)
+                    dueTodaySection(currentMetrics)
+                    remindersSection
                     quickActionsRow
-                    overdueDetailSection
-                    urgentBillsSection
+                    overdueDetailSection(currentMetrics)
+                    urgentBillsSection(currentMetrics)
                 }
                 .padding()
             }
+            .background(WCColors.canvas.ignoresSafeArea())
             .navigationTitle("概览")
+            .toolbar {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    NavigationLink {
+                        NotificationsCenterView()
+                    } label: {
+                        ZStack(alignment: .topTrailing) {
+                            Image(systemName: appState.unreadNotificationCount > 0 ? "bell.badge" : "bell")
+                            if appState.unreadNotificationCount > 0 {
+                                Text(appState.unreadNotificationCount > 99 ? "99+" : "\(appState.unreadNotificationCount)")
+                                    .font(.caption2.bold())
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 1)
+                                    .background(WCColors.dangerInk, in: Capsule())
+                                    .offset(x: 6, y: -6)
+                            }
+                        }
+                    }
+                    .accessibilityLabel("通知中心，\(appState.unreadNotificationCount) 条未读")
+                    .accessibilityIdentifier("dashboard.notifications")
+
+                    Button {
+                        HapticManager.selection()
+                        Task { await appState.setDashboardPrivacy(!appState.dashboardPrivacy) }
+                    } label: {
+                        Image(systemName: appState.dashboardPrivacy ? "eye.slash" : "eye")
+                    }
+                    .accessibilityLabel(appState.dashboardPrivacy ? "显示金额" : "隐匿金额")
+                    .accessibilityIdentifier("dashboard.privacy")
+                }
+            }
             .navigationDestination(for: BillDetailRoute.self) { route in
                 BillDetailView(item: route.item)
             }
@@ -171,94 +226,63 @@ struct DashboardView: View {
 
     // MARK: - 页头 + 汇总
 
-    private var summaryCard: some View {
+    private func summaryCard(_ m: DashboardMetrics) -> some View {
         VStack(spacing: 14) {
             HStack(spacing: 12) {
                 Text(initial)
                     .font(.subheadline.bold())
                     .foregroundStyle(.white)
-                    .frame(width: 40, height: 40)
-                    .background(Color.accentColor, in: Circle())
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("概览")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Text(displayName)
-                        .font(.headline)
-                }
+                    .frame(width: 36, height: 36)
+                    .background(WCColors.primaryAccent, in: Circle())
+                Text(displayName)
+                    .font(.headline)
+                    .foregroundStyle(WCColors.textPrimary)
                 Spacer()
-                NavigationLink {
-                    NotificationsCenterView()
-                } label: {
-                    ZStack(alignment: .topTrailing) {
-                        Image(systemName: appState.unreadNotificationCount > 0 ? "bell.badge" : "bell")
-                            .font(.title3)
-                            .frame(width: 44, height: 44)
-                            .background(Color(uiColor: .secondarySystemGroupedBackground), in: Circle())
-                        if appState.unreadNotificationCount > 0 {
-                            Text(appState.unreadNotificationCount > 99 ? "99+" : "\(appState.unreadNotificationCount)")
-                                .font(.caption2.bold())
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(Color.red, in: Capsule())
-                                .offset(x: 4, y: -2)
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("通知中心，\(appState.unreadNotificationCount) 条未读")
-                .accessibilityIdentifier("dashboard.notifications")
-
-                Button {
-                    HapticManager.selection()
-                    Task { await appState.setDashboardPrivacy(!appState.dashboardPrivacy) }
-                } label: {
-                    Image(systemName: appState.dashboardPrivacy ? "eye.slash" : "eye")
-                        .font(.title3)
-                        .frame(width: 44, height: 44)
-                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: Circle())
-                }
-                .accessibilityLabel(appState.dashboardPrivacy ? "显示金额" : "隐匿金额")
-                .accessibilityIdentifier("dashboard.privacy")
+                Text(currency)
+                    .font(.caption2.bold())
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(WCColors.subtle, in: Capsule())
+                    .foregroundStyle(WCColors.primaryAccent)
             }
 
             Text("总待还款")
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
-            money(metrics.totalPending)
-                .font(.system(size: 36, weight: .bold, design: .rounded))
+                .foregroundStyle(WCColors.textSecondary)
+            money(m.totalPending)
+                .font(.largeTitle.bold().monospacedDigit())
+                .foregroundStyle(WCColors.textPrimary)
                 .accessibilityIdentifier("dashboard.totalDebt")
 
             HStack(spacing: 16) {
                 VStack(spacing: 2) {
-                    Text("含逾期").font(.caption).foregroundStyle(.secondary)
-                    money(metrics.overdueAmount)
+                    Text("含逾期").font(.caption).foregroundStyle(WCColors.textSecondary)
+                    money(m.overdueAmount)
                         .font(.subheadline.bold())
-                        .foregroundStyle(.red)
+                        .foregroundStyle(WCColors.dangerInk)
                 }
                 .frame(maxWidth: .infinity)
                 VStack(spacing: 2) {
-                    Text("当日待还").font(.caption).foregroundStyle(.secondary)
-                    money(metrics.dueTodayAmount)
+                    Text("当日待还").font(.caption).foregroundStyle(WCColors.textSecondary)
+                    money(m.dueTodayAmount)
                         .font(.subheadline.bold())
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(WCColors.warningInk)
                         .accessibilityIdentifier("dashboard.dueTodayAmount")
                 }
                 .frame(maxWidth: .infinity)
                 VStack(spacing: 2) {
-                    Text("未来 \(futureDays) 天").font(.caption).foregroundStyle(.secondary)
-                    money(metrics.futureAmount)
+                    Text("未来 \(futureDays) 天").font(.caption).foregroundStyle(WCColors.textSecondary)
+                    money(m.futureAmount)
                         .font(.subheadline.bold())
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(WCColors.warningInk)
                 }
                 .frame(maxWidth: .infinity)
             }
 
-            if !metrics.unconvertedCurrencies.isEmpty {
-                Text("未含汇率：\(metrics.unconvertedCurrencies.joined(separator: "、")) 未计入合计")
+            if !m.unconvertedCurrencies.isEmpty {
+                Text("未含汇率：\(m.unconvertedCurrencies.joined(separator: "、")) 未计入合计")
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(WCColors.textSecondary)
                     .accessibilityIdentifier("dashboard.unconverted")
             }
 
@@ -266,22 +290,24 @@ struct DashboardView: View {
 
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("总信用额度").font(.caption).foregroundStyle(.secondary)
-                    money(metrics.totalCreditLimit).font(.subheadline.bold())
+                    Text("总信用额度").font(.caption).foregroundStyle(WCColors.textSecondary)
+                    money(m.totalCreditLimit)
+                        .font(.subheadline.bold())
+                        .foregroundStyle(WCColors.textPrimary)
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 4) {
-                    Text("额度使用率").font(.caption).foregroundStyle(.secondary)
-                    let pct = metrics.totalCreditLimit > 0
-                        ? (metrics.totalPending / metrics.totalCreditLimit) * 100 : 0
+                    Text("额度使用率").font(.caption).foregroundStyle(WCColors.textSecondary)
+                    let pct = m.totalCreditLimit > 0
+                        ? (m.totalPending / m.totalCreditLimit) * 100 : 0
                     Text(String(format: "%.1f%%", pct))
                         .font(.subheadline.bold())
-                        .foregroundStyle(pct > 70 ? .red : (pct > 50 ? .orange : .primary))
+                        .foregroundStyle(pct > 70 ? WCColors.dangerInk : (pct > 50 ? WCColors.warningInk : WCColors.textPrimary))
                 }
             }
         }
         .padding()
-        .background(Color(uiColor: .secondarySystemGroupedBackground))
+        .background(WCColors.surface)
         .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 
@@ -298,79 +324,53 @@ struct DashboardView: View {
 
     // MARK: - 逾期横幅
 
-    private var overdueBanner: some View {
+    private func overdueBanner(_ m: DashboardMetrics) -> some View {
         Group {
-            if !metrics.overdueBills.isEmpty {
+            if !m.overdueBills.isEmpty {
                 HStack(spacing: 12) {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.red).font(.title3)
+                        .foregroundStyle(WCColors.dangerInk).font(.title3)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("\(metrics.overdueBills.count) 笔账单已逾期")
-                            .font(.subheadline.bold()).foregroundStyle(.red)
+                        Text("\(m.overdueBills.count) 笔账单已逾期")
+                            .font(.subheadline.bold()).foregroundStyle(WCColors.dangerInk)
                         Text("建议今日处理，避免逾期费用")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.caption).foregroundStyle(WCColors.textSecondary)
                     }
                     Spacer()
                     Button("一键全部还款") { showPayAllConfirm = true }
                         .font(.caption.bold())
                         .buttonStyle(.borderedProminent)
-                        .tint(.red)
+                        .tint(WCColors.dangerInk)
                         .accessibilityIdentifier("dashboard.payAllOverdue")
                 }
                 .padding()
-                .background(Color.red.opacity(0.1))
+                .background(WCColors.dangerSoft)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
             }
         }
     }
 
-    // MARK: - 持卡人筛选
-
-    private var holderFilterRow: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                filterPill("全部", selected: holderFilter == nil) { holderFilter = nil }
-                ForEach(appState.dashboardHolders) { holder in
-                    filterPill(holderInitial(holder.name), selected: holderFilter == holder.id) {
-                        holderFilter = holder.id
-                    }
-                }
-            }
-        }
-    }
-
-    private func filterPill(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.caption.bold())
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(selected ? Color.accentColor : Color(uiColor: .secondarySystemGroupedBackground))
-                .foregroundStyle(selected ? .white : .primary)
-                .clipShape(Capsule())
-        }
-        .accessibilityIdentifier("dashboard.holder.\(title)")
-    }
-
-    private func holderInitial(_ name: String) -> String {
-        let trimmed = name.trimmingCharacters(in: .whitespaces)
-        return trimmed.isEmpty ? "?" : trimmed.prefix(1).uppercased().description
-    }
-
     // MARK: - 指标 2x2
 
-    private var metricsGrid: some View {
+    private func metricsGrid(_ m: DashboardMetrics) -> some View {
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-            metricCard("已逾期", value: metrics.overdueAmount,
-                       caption: metrics.overdueAmount > 0
-                           ? "\(metrics.overdueBills.count) 笔待处理" : "暂无逾期",
-                       accent: metrics.overdueAmount > 0 ? .red : .green) {
+            metricCard("已逾期", value: m.overdueAmount,
+                       caption: m.overdueAmount > 0
+                           ? "\(m.overdueBills.count) 笔待处理" : "暂无逾期",
+                       accent: m.overdueAmount > 0 ? WCColors.dangerInk : WCColors.successInk) {
                 appState.selectedTab = 1
             }
-            futureCard
-            debtCard
-            metricCard("未出账单", value: nil, placeholder: "暂无数据",
-                       caption: "邮件解析待接入", accent: .secondary, action: nil)
+            futureCard(m)
+            debtCard(m)
+            metricCard(
+                "待确认草稿",
+                value: nil,
+                placeholder: "\(appState.billDrafts.count) 份",
+                caption: appState.billDrafts.isEmpty ? "草稿箱已清空" : "点击核对入账",
+                accent: appState.billDrafts.isEmpty ? WCColors.textSecondary : WCColors.primaryAccent
+            ) {
+                showingDraftsInbox = true
+            }
         }
     }
 
@@ -380,167 +380,157 @@ struct DashboardView: View {
             action?()
         } label: {
             VStack(alignment: .leading, spacing: 6) {
-                Text(title).font(.caption).foregroundStyle(.secondary)
+                Text(title).font(.caption).foregroundStyle(WCColors.textSecondary)
                 if let placeholder {
                     Text(placeholder).font(.title3.bold()).foregroundStyle(accent)
                 } else {
                     money(value ?? 0).font(.title3.bold()).foregroundStyle(accent)
                 }
-                Text(caption).font(.caption2).foregroundStyle(.secondary)
+                Text(caption).font(.caption2).foregroundStyle(WCColors.textSecondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
-            .background(Color(uiColor: .secondarySystemGroupedBackground))
+            .background(WCColors.surface)
             .clipShape(RoundedRectangle(cornerRadius: 16))
         }
         .disabled(action == nil)
         .buttonStyle(.plain)
     }
 
-    private var futureCard: some View {
+    private func futureCard(_ m: DashboardMetrics) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("未来待还").font(.caption).foregroundStyle(.secondary)
+                Text("未来待还").font(.caption).foregroundStyle(WCColors.textSecondary)
                 Spacer()
                 HStack(spacing: 4) {
                     ForEach(futureOptions, id: \.self) { option in
                         Button("\(option)天") { futureDays = option }
                             .font(.caption2.bold())
                             .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(futureDays == option ? Color.orange.opacity(0.2) : .clear)
-                            .foregroundStyle(futureDays == option ? .orange : .secondary)
+                            .padding(.vertical, 5)
+                            .background(futureDays == option ? WCColors.warningSoft : .clear)
+                            .foregroundStyle(futureDays == option ? WCColors.warningInk : WCColors.textSecondary)
                             .clipShape(Capsule())
                             .accessibilityIdentifier("dashboard.future.\(option)")
                     }
                 }
             }
-            money(metrics.futureAmount).font(.title3.bold())
-            Text("\(futureDays) 天内到期合计").font(.caption2).foregroundStyle(.secondary)
+            money(m.futureAmount).font(.title3.bold()).foregroundStyle(WCColors.textPrimary)
+            Text("\(futureDays) 天内到期合计").font(.caption2).foregroundStyle(WCColors.textSecondary)
         }
         .padding()
-        .background(Color(uiColor: .secondarySystemGroupedBackground))
+        .background(WCColors.surface)
         .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 
-    private var debtCard: some View {
+    private func debtCard(_ m: DashboardMetrics) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("总欠款").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button(debtExpanded ? "收起" : "展开") { debtExpanded.toggle() }
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("dashboard.debt.expand")
-            }
-            money(metrics.plainOwed).font(.title3.bold())
-            if debtExpanded {
-                VStack(spacing: 3) {
-                    debtRow("分期剩余本金", "暂未接入")
-                    debtRow("贷款剩余本息", "暂未接入")
-                    HStack {
-                        Text("普通未还").font(.caption2).foregroundStyle(.secondary)
-                        Spacer()
-                        money(metrics.plainOwed).font(.caption2.bold())
-                    }
-                }
-                .padding(.top, 4)
-            }
+            Text("普通未还").font(.caption).foregroundStyle(WCColors.textSecondary)
+            money(m.plainOwed).font(.title3.bold()).foregroundStyle(WCColors.textPrimary)
+            Text("当前有效账单待还").font(.caption2).foregroundStyle(WCColors.textSecondary)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding()
-        .background(Color(uiColor: .secondarySystemGroupedBackground))
+        .background(WCColors.surface)
         .clipShape(RoundedRectangle(cornerRadius: 16))
-    }
-
-    private func debtRow(_ title: String, _ value: String) -> some View {
-        HStack {
-            Text(title).font(.caption2).foregroundStyle(.secondary)
-            Spacer()
-            Text(value).font(.caption2).foregroundStyle(.secondary)
-        }
     }
 
     // MARK: - 今天需还款
 
-    private var dueTodaySection: some View {
+    private func dueTodaySection(_ m: DashboardMetrics) -> some View {
         Group {
-            if metrics.dueTodayCount > 0 {
+            if m.dueTodayCount > 0 {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        Text("今天需还款").font(.headline)
+                        Text("今天需还款").font(.headline).foregroundStyle(WCColors.textPrimary)
                         Spacer()
                         HStack(spacing: 4) {
                             Text("当日待还")
                                 .font(.caption)
-                                .foregroundStyle(.orange)
-                            money(metrics.dueTodayAmount)
+                                .foregroundStyle(WCColors.warningInk)
+                            money(m.dueTodayAmount)
                                 .font(.caption.bold())
-                                .foregroundStyle(.orange)
-                            Text("· \(metrics.dueTodayCount) 笔")
+                                .foregroundStyle(WCColors.warningInk)
+                            Text("· \(m.dueTodayCount) 笔")
                                 .font(.caption.bold())
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(WCColors.warningInk)
                         }
                     }
-                    ForEach(metrics.dueTodayBills) { item in
+                    ForEach(m.dueTodayBills) { item in
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("\(item.bankName) · 尾号 \(item.last4)")
                                     .font(.subheadline.bold())
+                                    .foregroundStyle(WCColors.textPrimary)
                                 HStack(spacing: 4) {
                                     Text("今日到期 ·")
-                                        .font(.caption).foregroundStyle(.orange)
+                                        .font(.caption).foregroundStyle(WCColors.warningInk)
                                     money(item.remainingAmount, billCurrency: item.currency)
-                                        .font(.caption.bold()).foregroundStyle(.orange)
+                                        .font(.caption.bold()).foregroundStyle(WCColors.warningInk)
                                 }
                             }
                             Spacer()
                             Button("立即还款") { payingItem = item }
                                 .font(.caption.bold())
                                 .buttonStyle(.borderedProminent)
-                                .tint(.orange)
+                                .tint(WCColors.warningInk)
                                 .accessibilityIdentifier("dashboard.dueToday.pay.\(item.id)")
                         }
                         .padding()
-                        .background(Color(uiColor: .secondarySystemGroupedBackground))
+                        .background(WCColors.surface)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
-                    ForEach(metrics.dueTodayPayables) { item in
+                    ForEach(m.dueTodayPayables) { item in
+                        let isPaying = payingPayableIds.contains(item.id)
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 6) {
                                     Text(item.name)
                                         .font(.subheadline.bold())
+                                        .foregroundStyle(WCColors.textPrimary)
                                     Text(item.category.label)
                                         .font(.caption2)
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(WCColors.textSecondary)
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)
-                                        .background(Color(uiColor: .tertiarySystemGroupedBackground), in: Capsule())
+                                        .background(WCColors.subtle, in: Capsule())
                                 }
                                 HStack(spacing: 4) {
                                     Text("今日应付 ·")
-                                        .font(.caption).foregroundStyle(.orange)
+                                        .font(.caption).foregroundStyle(WCColors.warningInk)
                                     money(item.remainingAmount, billCurrency: item.currency)
-                                        .font(.caption.bold()).foregroundStyle(.orange)
+                                        .font(.caption.bold()).foregroundStyle(WCColors.warningInk)
                                 }
                             }
                             Spacer()
-                            Button("标记已付") {
+                            Button {
+                                guard !isPaying else { return }
+                                payingPayableIds.insert(item.id)
                                 Task {
+                                    defer { payingPayableIds.remove(item.id) }
                                     do {
                                         try await appState.payPayable(item, amount: item.remainingAmount)
+                                        HapticManager.success()
                                     } catch {
+                                        HapticManager.error()
                                         appState.lastSyncError = error.localizedDescription
                                     }
+                                }
+                            } label: {
+                                if isPaying {
+                                    ProgressView().controlSize(.mini)
+                                } else {
+                                    Text("标记已付")
                                 }
                             }
                             .font(.caption.bold())
                             .buttonStyle(.borderedProminent)
-                            .tint(.orange)
+                            .tint(WCColors.warningInk)
+                            .disabled(isPaying)
                             .accessibilityIdentifier("dashboard.dueToday.payable.\(item.id)")
                         }
                         .padding()
-                        .background(Color(uiColor: .secondarySystemGroupedBackground))
+                        .background(WCColors.surface)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
                 }
@@ -721,28 +711,28 @@ struct DashboardView: View {
 
     // MARK: - 逾期明细
 
-    private var overdueDetailSection: some View {
+    private func overdueDetailSection(_ m: DashboardMetrics) -> some View {
         Group {
-            if !metrics.overdueBills.isEmpty {
+            if !m.overdueBills.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("逾期明细").font(.headline)
-                    ForEach(metrics.overdueBills) { item in
+                    Text("逾期明细").font(.headline).foregroundStyle(WCColors.textPrimary)
+                    ForEach(m.overdueBills) { item in
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
-                                Text(item.bankName).font(.subheadline.bold())
+                                Text(item.bankName).font(.subheadline.bold()).foregroundStyle(WCColors.textPrimary)
                                 Spacer()
                                 Text("逾期")
-                                    .font(.caption2.bold()).foregroundStyle(.red)
+                                    .font(.caption2.bold()).foregroundStyle(WCColors.dangerInk)
                                     .padding(.horizontal, 6).padding(.vertical, 2)
-                                    .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                                    .background(WCColors.dangerSoft, in: RoundedRectangle(cornerRadius: 6))
                             }
                             Text("\(item.cardTitle) · 尾号 \(item.last4)")
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(.caption).foregroundStyle(WCColors.textSecondary)
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("待还金额").font(.caption2).foregroundStyle(.secondary)
+                                    Text("待还金额").font(.caption2).foregroundStyle(WCColors.textSecondary)
                                     money(item.remainingAmount, billCurrency: item.currency)
-                                        .font(.headline).foregroundStyle(.red)
+                                        .font(.headline).foregroundStyle(WCColors.dangerInk)
                                 }
                                 Spacer()
                                 Button("全额结清") { payingItem = item }
@@ -752,7 +742,7 @@ struct DashboardView: View {
                             }
                         }
                         .padding()
-                        .background(Color(uiColor: .secondarySystemGroupedBackground))
+                        .background(WCColors.surface)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
                 }
@@ -762,48 +752,51 @@ struct DashboardView: View {
 
     // MARK: - 近期还款
 
-    private var urgentBillsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private func urgentBillsSection(_ m: DashboardMetrics) -> some View {
+        let nonOverdueVisible = m.visibleBills.filter { !$0.isOverdue }
+        let displayBills = nonOverdueVisible.isEmpty ? m.visibleBills : nonOverdueVisible
+        return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("近期还款").font(.headline)
+                Text("近期还款").font(.headline).foregroundStyle(WCColors.textPrimary)
                 Spacer()
                 Button("查看账单") { appState.selectedTab = 1 }
                     .font(.caption.bold())
                     .accessibilityIdentifier("dashboard.gotoBills")
             }
-            if metrics.visibleBills.isEmpty {
+            if displayBills.isEmpty {
                 HStack {
                     Spacer()
                     Text("暂无待还账单")
-                        .font(.subheadline).foregroundStyle(.secondary)
+                        .font(.subheadline).foregroundStyle(WCColors.textSecondary)
                         .padding(.vertical, 24)
                     Spacer()
                 }
-                .background(Color(uiColor: .secondarySystemGroupedBackground))
+                .background(WCColors.surface)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
             } else {
-                ForEach(metrics.visibleBills.prefix(6)) { item in
+                ForEach(displayBills.prefix(6)) { item in
                     NavigationLink(value: BillDetailRoute(item: item)) {
                         VStack(spacing: 8) {
                             HStack {
                                 Text("\(item.bankName) · \(item.cardTitle)")
                                     .font(.headline)
+                                    .foregroundStyle(WCColors.textPrimary)
                                 Spacer()
                                 money(item.remainingAmount, billCurrency: item.currency)
                                     .font(.headline)
-                                    .foregroundStyle(item.isOverdue ? .red : .primary)
+                                    .foregroundStyle(item.isOverdue ? WCColors.dangerInk : WCColors.textPrimary)
                             }
                             HStack {
                                 Text("\(item.holderName) · 尾号 \(item.last4)")
-                                    .font(.caption).foregroundStyle(.secondary)
+                                    .font(.caption).foregroundStyle(WCColors.textSecondary)
                                 Spacer()
                                 Text(item.distanceLabel)
                                     .font(.caption.bold())
-                                    .foregroundStyle(item.isOverdue ? .red : .orange)
+                                    .foregroundStyle(item.isOverdue ? WCColors.dangerInk : WCColors.warningInk)
                             }
                         }
                         .padding()
-                        .background(Color(uiColor: .secondarySystemGroupedBackground))
+                        .background(WCColors.surface)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
                     .buttonStyle(.plain)
