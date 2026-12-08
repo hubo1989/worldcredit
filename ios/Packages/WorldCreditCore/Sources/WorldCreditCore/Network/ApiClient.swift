@@ -777,6 +777,18 @@ public final class ApiClient: @unchecked Sendable {
         public let isZeroBill: Bool
         public let paymentCreated: Bool
 
+        public init(
+            bill: Bill,
+            action: String,
+            isZeroBill: Bool,
+            paymentCreated: Bool
+        ) {
+            self.bill = bill
+            self.action = action
+            self.isZeroBill = isZeroBill
+            self.paymentCreated = paymentCreated
+        }
+
         enum CodingKeys: String, CodingKey {
             case bill, action
             case isZeroBill = "is_zero_bill"
@@ -1297,13 +1309,37 @@ public final class ApiClient: @unchecked Sendable {
 
     public func confirmBillImportDraft(
         draftId: String,
-        conflictResolution: String? = nil
+        conflictResolution: String? = nil,
+        cardId: String? = nil,
+        clearCardId: Bool = false,
+        holderId: String? = nil,
+        parsedPayload: BillDraftPayloadDTO? = nil
     ) async throws -> Bill {
+        var opts: [String: Any] = [:]
         if let conflictResolution {
+            opts["conflict_resolution"] = conflictResolution
+        }
+        var patch: [String: Any] = [:]
+        if clearCardId {
+            patch["card_id"] = NSNull()
+        } else if let cardId {
+            patch["card_id"] = cardId
+        }
+        if let holderId {
+            patch["holder_id"] = holderId
+        }
+        if let parsedPayload {
+            let encoded = try encodeToAnyCodable(parsedPayload)
+            patch["parsed_payload"] = encoded.value
+        }
+        if !patch.isEmpty {
+            opts["patch"] = patch
+        }
+        if !opts.isEmpty {
             return try await rpc(
                 module: "billDrafts",
                 function: "confirmBillImportDraft",
-                args: [AnyCodable(draftId), AnyCodable(["conflict_resolution": conflictResolution])]
+                args: [AnyCodable(draftId), AnyCodable(opts)]
             )
         }
         return try await rpc(

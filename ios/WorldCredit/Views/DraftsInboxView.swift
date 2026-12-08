@@ -125,103 +125,11 @@ struct DraftsInboxView: View {
                     .padding(.vertical, 20)
                 }
             } else {
-                Section {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(DraftFilterTab.allCases) { tab in
-                                let active = filterTab == tab
-                                Button {
-                                    filterTab = tab
-                                } label: {
-                                    Text("\(tab.rawValue) (\(count(for: tab)))")
-                                        .font(.caption.bold())
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 6)
-                                        .background(
-                                            active ? WCColors.accent.opacity(0.18) : WCColors.subtle,
-                                            in: Capsule()
-                                        )
-                                        .foregroundStyle(active ? WCColors.accent : WCColors.textSecondary)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.vertical, 2)
-                    }
-                }
-
+                filterTabsSection
                 if isSelecting && !filteredDrafts.isEmpty {
-                    Section {
-                        HStack(spacing: 12) {
-                            Button {
-                                toggleSelectAllFiltered()
-                            } label: {
-                                let allSelected = filteredDrafts.allSatisfy { selectedDraftIds.contains($0.id) }
-                                Text(allSelected ? "取消全选" : "全选当前")
-                                    .font(.caption.bold())
-                            }
-                            Text("已选 \(selectedDraftIds.count) 条")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            if !selectedRetryIds.isEmpty {
-                                Button("批量重试(\(selectedRetryIds.count))") {
-                                    Task { await performBatchRetry(selectedRetryIds) }
-                                }
-                                .font(.caption.bold())
-                                .disabled(isBatchWorking)
-                            }
-                            if !selectedDraftIds.isEmpty {
-                                Button("清理所选(\(selectedDraftIds.count))", role: .destructive) {
-                                    pendingBatchDiscardIds = Array(selectedDraftIds)
-                                }
-                                .font(.caption.bold())
-                                .disabled(isBatchWorking)
-                            }
-                        }
-                    }
+                    selectionBarSection
                 }
-
-                if filteredDrafts.isEmpty {
-                    Section {
-                        Text("当前筛选下暂无草稿")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                } else {
-                    Section {
-                        ForEach(filteredDrafts) { draft in
-                            if isSelecting {
-                                Button {
-                                    if selectedDraftIds.contains(draft.id) {
-                                        selectedDraftIds.remove(draft.id)
-                                    } else {
-                                        selectedDraftIds.insert(draft.id)
-                                    }
-                                } label: {
-                                    HStack(spacing: 10) {
-                                        Image(systemName: selectedDraftIds.contains(draft.id) ? "checkmark.circle.fill" : "circle")
-                                            .foregroundStyle(selectedDraftIds.contains(draft.id) ? WCColors.accent : .secondary)
-                                        draftRow(draft)
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("draft.row.\(draft.id)")
-                            } else {
-                                NavigationLink {
-                                    DraftConfirmView(draftId: draft.id, initialDraft: draft)
-                                } label: {
-                                    draftRow(draft)
-                                }
-                                .accessibilityIdentifier("draft.row.\(draft.id)")
-                            }
-                        }
-                    } header: {
-                        Text("共 \(filteredDrafts.count) / \(sortedDrafts.count) 份待处理草稿")
-                    } footer: {
-                        Text("解析与确认入账需联网写入服务端；确认后自动同步刷新本地账单。")
-                    }
-                }
+                draftListSection
             }
         }
         .listStyle(.insetGrouped)
@@ -283,6 +191,111 @@ struct DraftsInboxView: View {
             }
         } message: {
             Text("将清理 \(pendingBatchDiscardIds?.count ?? 0) 份草稿，清理后无法恢复。")
+        }
+    }
+
+    @ViewBuilder
+    private var filterTabsSection: some View {
+        Section {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(DraftFilterTab.allCases) { tab in
+                        let active = filterTab == tab
+                        Button {
+                            filterTab = tab
+                        } label: {
+                            Text("\(tab.rawValue) (\(count(for: tab)))")
+                                .font(.caption.bold())
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(
+                                    active ? WCColors.primaryAccent.opacity(0.18) : WCColors.subtle,
+                                    in: Capsule()
+                                )
+                                .foregroundStyle(active ? WCColors.primaryAccent : WCColors.textSecondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var selectionBarSection: some View {
+        Section {
+            HStack(spacing: 12) {
+                Button {
+                    toggleSelectAllFiltered()
+                } label: {
+                    let allSelected = filteredDrafts.allSatisfy { selectedDraftIds.contains($0.id) }
+                    Text(allSelected ? "取消全选" : "全选当前")
+                        .font(.caption.bold())
+                }
+                Text("已选 \(selectedDraftIds.count) 条")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if !selectedRetryIds.isEmpty {
+                    Button("批量重试(\(selectedRetryIds.count))") {
+                        Task { await performBatchRetry(selectedRetryIds) }
+                    }
+                    .font(.caption.bold())
+                    .disabled(isBatchWorking)
+                }
+                if !selectedDraftIds.isEmpty {
+                    Button("清理所选(\(selectedDraftIds.count))", role: .destructive) {
+                        pendingBatchDiscardIds = Array(selectedDraftIds)
+                    }
+                    .font(.caption.bold())
+                    .disabled(isBatchWorking)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var draftListSection: some View {
+        if filteredDrafts.isEmpty {
+            Section {
+                Text("当前筛选下暂无草稿")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        } else {
+            Section {
+                ForEach(filteredDrafts) { draft in
+                    if isSelecting {
+                        Button {
+                            if selectedDraftIds.contains(draft.id) {
+                                selectedDraftIds.remove(draft.id)
+                            } else {
+                                selectedDraftIds.insert(draft.id)
+                            }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: selectedDraftIds.contains(draft.id) ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(selectedDraftIds.contains(draft.id) ? WCColors.primaryAccent : .secondary)
+                                draftRow(draft)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("draft.row.\(draft.id)")
+                    } else {
+                        NavigationLink {
+                            DraftConfirmView(draftId: draft.id, initialDraft: draft)
+                        } label: {
+                            draftRow(draft)
+                        }
+                        .accessibilityIdentifier("draft.row.\(draft.id)")
+                    }
+                }
+            } header: {
+                Text("共 \(filteredDrafts.count) / \(sortedDrafts.count) 份待处理草稿")
+            } footer: {
+                Text("解析与确认入账需联网写入服务端；确认后自动同步刷新本地账单。")
+            }
         }
     }
 

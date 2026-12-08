@@ -455,23 +455,44 @@ struct DraftConfirmView: View {
         }
     }
 
+    private func isDraftDirty(_ current: BillImportDraftDTO) -> Bool {
+        if selectedCardId != (current.cardId ?? "") { return true }
+        let updated = buildUpdatedPayload(current.parsedPayload)
+        let cardCurrency = appState.cards.first(where: { $0.id == current.cardId })?.product?.currency
+        let originalCurrency = DashboardFx.normalizeCurrencyOrDefault(
+            current.parsedPayload.currency ?? cardCurrency,
+            "CNY"
+        )
+        if (updated.billMonth ?? "") != (current.parsedPayload.billMonth ?? "") { return true }
+        if (updated.currency ?? "CNY") != originalCurrency { return true }
+        if updated.billAmount != current.parsedPayload.billAmount { return true }
+        if updated.minPayment != current.parsedPayload.minPayment { return true }
+        if updated.statementDate != current.parsedPayload.statementDate { return true }
+        if updated.dueDate != current.parsedPayload.dueDate { return true }
+        return false
+    }
+
     private func performConfirm(conflictResolution: String?) async {
         guard let current = draft else { return }
         isSubmitting = true
         errorMessage = nil
         defer { isSubmitting = false }
         do {
-            _ = try await appState.updateBillDraft(
-                draftId: current.id,
-                cardId: selectedCardId.isEmpty ? nil : selectedCardId,
-                clearCardId: selectedCardId.isEmpty,
-                holderId: current.holderId,
-                payload: buildUpdatedPayload(current.parsedPayload)
-            )
-            _ = try await appState.confirmBillDraft(
-                draftId: current.id,
-                conflictResolution: conflictResolution
-            )
+            if isDraftDirty(current) {
+                _ = try await appState.confirmBillDraft(
+                    draftId: current.id,
+                    conflictResolution: conflictResolution,
+                    cardId: selectedCardId.isEmpty ? nil : selectedCardId,
+                    clearCardId: selectedCardId.isEmpty,
+                    holderId: current.holderId,
+                    payload: buildUpdatedPayload(current.parsedPayload)
+                )
+            } else {
+                _ = try await appState.confirmBillDraft(
+                    draftId: current.id,
+                    conflictResolution: conflictResolution
+                )
+            }
             onConfirmed?()
             dismiss()
         } catch {
