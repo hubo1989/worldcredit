@@ -142,16 +142,19 @@ struct CardCreateSheetView: View {
                 if let errorMessage {
                     Section {
                         Text(errorMessage)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(WCColors.dangerInk)
                             .font(.footnote)
                     }
                 }
             }
             .navigationTitle("新增卡片")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isSubmitting)
+            .wcKeyboardDoneToolbar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
+                        .disabled(isSubmitting)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(action: createCard) {
@@ -261,8 +264,10 @@ struct CardCreateSheetView: View {
                     creditLimit: limit,
                     billingDay: day
                 )
+                HapticManager.success()
                 dismiss()
             } catch {
+                HapticManager.error()
                 errorMessage = error.localizedDescription
                 isSubmitting = false
             }

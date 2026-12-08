@@ -82,6 +82,8 @@ struct DraftConfirmView: View {
         }
         .navigationTitle("核对账单草稿")
         .navigationBarTitleDisplayMode(.inline)
+        .interactiveDismissDisabled(isSubmitting)
+        .wcKeyboardDoneToolbar()
         .task {
             if let initialDraft, draft == nil {
                 applyDraft(initialDraft)

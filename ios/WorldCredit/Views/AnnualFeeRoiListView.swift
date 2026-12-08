@@ -76,6 +76,7 @@ struct AnnualFeeRoiListView: View {
                             Text(DashboardMoney.format(netValue, currency: board.displayCurrency))
                                 .font(.title2.bold())
                                 .foregroundStyle(netValue >= 0 ? WCColors.successInk : WCColors.dangerInk)
+                                .wcPrivacyBlur(appState.dashboardPrivacy)
                         }
                         Spacer()
                         VStack(alignment: .trailing, spacing: 4) {
@@ -109,9 +110,19 @@ struct AnnualFeeRoiListView: View {
 
                 Section("单卡 ROI 排行（\(filtered.count) 张）") {
                     if filtered.isEmpty {
-                        Text("当前筛选下暂无信用卡")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                        VStack(spacing: 8) {
+                            Text("当前筛选下暂无信用卡")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            if selectedTagFilter != "all" {
+                                Button("显示全部结论") {
+                                    selectedTagFilter = "all"
+                                }
+                                .font(.footnote.bold())
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
                     } else {
                         ForEach(filtered) { card in
                             NavigationLink(value: CardDetailRoute(cardId: card.cardId, initialSection: "roi")) {
@@ -123,6 +134,7 @@ struct AnnualFeeRoiListView: View {
                                         Text(DashboardMoney.format(card.netValue, currency: card.cardCurrency))
                                             .font(.subheadline.bold())
                                             .foregroundStyle(card.netValue >= 0 ? WCColors.successInk : WCColors.dangerInk)
+                                            .wcPrivacyBlur(appState.dashboardPrivacy)
                                     }
 
                                     HStack(spacing: 6) {
@@ -183,6 +195,7 @@ struct AnnualFeeRoiListView: View {
                 .font(.subheadline.bold())
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
+                .wcPrivacyBlur(appState.dashboardPrivacy)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

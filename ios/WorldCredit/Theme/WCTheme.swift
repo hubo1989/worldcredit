@@ -136,4 +136,45 @@ public enum WCColors {
     public static var onDark: Color {
         Color.white
     }
+
+    public static var goldAccent: Color {
+        Color(UIColor { trait in
+            trait.userInterfaceStyle == .dark
+                ? UIColor(red: 0xE5/255.0, green: 0xB8/255.0, blue: 0x54/255.0, alpha: 1.0)
+                : UIColor(red: 0xB8/255.0, green: 0x86/255.0, blue: 0x1F/255.0, alpha: 1.0)
+        })
+    }
+
+    public static var cardHeroTop: Color {
+        Color(red: 0x0A/255.0, green: 0x1F/255.0, blue: 0x44/255.0)
+    }
+
+    public static var cardHeroBottom: Color {
+        Color(red: 0x18/255.0, green: 0x35/255.0, blue: 0x6A/255.0)
+    }
+}
+
+public extension View {
+    /// 统一隐私金额模糊修饰器：全 App 共享同一开关与模糊半径。
+    func wcPrivacyBlur(_ hidden: Bool, radius: CGFloat = 5) -> some View {
+        blur(radius: hidden ? radius : 0)
+    }
+
+    /// 为数字/小数键盘补充系统「完成」收起栏，避免 iOS `.decimalPad`/`.numberPad` 无收起键。
+    func wcKeyboardDoneToolbar() -> some View {
+        toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("完成") {
+                    UIApplication.shared.sendAction(
+                        #selector(UIResponder.resignFirstResponder),
+                        to: nil,
+                        from: nil,
+                        for: nil
+                    )
+                }
+                .font(.subheadline.weight(.semibold))
+            }
+        }
+    }
 }

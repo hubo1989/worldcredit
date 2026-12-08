@@ -19,9 +19,12 @@ struct CardDetailView: View {
     @State private var editingCreditAccount: CreditAccount?
     @State private var showingSplitConfirm: Bool = false
     @State private var isSplitting: Bool = false
+    @State private var showingMarkWaivedConfirm: Bool = false
+    @State private var isMarkingWaived: Bool = false
     @State private var actionError: String?
     @State private var roiDetail: CardAnnualFeeRoiDetail?
     @State private var isLoadingRoi: Bool = false
+    @State private var roiLoadError: String?
     @State private var roiPeriodMode: String = "current_cycle"
     @State private var showingManualRewardAlert: Bool = false
     @State private var manualRewardInputText: String = ""
@@ -135,6 +138,18 @@ struct CardDetailView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("拆出后，该卡将独立核算账单与额度池；原账户下剩余卡片不受影响。")
+        }
+        .confirmationDialog(
+            "确认标记本周期已免年费？",
+            isPresented: $showingMarkWaivedConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("确认标记已免年费") {
+                Task { await markAnnualFeeWaived() }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("本周期实际年费成本将记为 0，并同步更新年费 ROI 复盘。")
         }
         .alert("补录本周期返现 / 积分变现", isPresented: $showingManualRewardAlert) {
             TextField("金额", text: $manualRewardInputText)
@@ -451,17 +466,14 @@ struct CardDetailView: View {
             RoundedRectangle(cornerRadius: 18)
                 .fill(
                     LinearGradient(
-                        colors: [
-                            Color(red: 0x0A / 255.0, green: 0x1F / 255.0, blue: 0x44 / 255.0),
-                            Color(red: 0x18 / 255.0, green: 0x35 / 255.0, blue: 0x6A / 255.0),
-                        ],
+                        colors: [WCColors.cardHeroTop, WCColors.cardHeroBottom],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
                 )
                 .overlay(
                     Circle()
-                        .fill(Color(red: 0.85, green: 0.65, blue: 0.25).opacity(0.22))
+                        .fill(WCColors.goldAccent.opacity(0.22))
                         .frame(width: 140, height: 140)
                         .offset(x: 45, y: -45),
                     alignment: .topTrailing
@@ -532,8 +544,8 @@ struct CardDetailView: View {
                     .foregroundStyle(.secondary)
                 if let badge {
                     Text(badge)
-                        .font(.system(size: 9, weight: .semibold))
-                        .padding(.horizontal, 4)
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 5)
                         .padding(.vertical, 1)
                         .background(WCColors.subtle, in: Capsule())
                         .foregroundStyle(WCColors.primaryAccent)
@@ -667,16 +679,17 @@ struct CardDetailView: View {
         }
     }
 
+    private static let yyyymmddFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = BillingDateCalculator.businessCalendar.timeZone
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+
     @ViewBuilder
     private func annualFeeSection(_ d: LoadedCardDetail, currency: String) -> some View {
-        let df: DateFormatter = {
-            let f = DateFormatter()
-            f.locale = Locale(identifier: "en_US_POSIX")
-            f.timeZone = BillingDateCalculator.businessCalendar.timeZone
-            f.dateFormat = "yyyy-MM-dd"
-            return f
-        }()
-        let todayStr = df.string(from: Date())
+        let todayStr = Self.yyyymmddFormatter.string(from: Date())
         let state = CardRecommendationEngine.resolveAnnualFeeCycleState(card: d.card, product: d.product, todayStr: todayStr)
         let waiverRule = CardRecommendationEngine.parseWaiverRules(d.product?.annualFeeWaiverRulesJson)
         let progress = CardRecommendationEngine.parseWaiverProgress(d.card.waiverProgressJson)
@@ -747,20 +760,18 @@ struct CardDetailView: View {
             }
 
             if state.nominalFee > 0 && state.status != "waived" {
-                Button("标记本周期已免年费") {
-                    Task {
-                        do {
-                            var input = CardUpdateInput()
-                            input.annualFeeStatus = "waived"
-                            input.actualFeePaid = 0
-                            _ = try await appState.updateCard(cardId: cardId, input: input)
-                            await loadDetails()
-                            await loadRoi()
-                        } catch {
-                            actionError = error.localizedDescription
+                Button {
+                    showingMarkWaivedConfirm = true
+                } label: {
+                    HStack {
+                        Text("标记本周期已免年费")
+                        Spacer()
+                        if isMarkingWaived {
+                            ProgressView()
                         }
                     }
                 }
+                .disabled(isMarkingWaived)
                 .accessibilityIdentifier("card.annualFee.markWaived")
             }
         }
@@ -816,9 +827,15 @@ struct CardDetailView: View {
                 let manualVal = d.card.manualRewardValue ?? 0.0
                 LabeledContent("本地估算年费成本", value: DashboardMoney.format(feeCost, currency: currency))
                 LabeledContent("已补录返现/变现", value: DashboardMoney.format(manualVal, currency: currency))
-                Text("联网后可同步完整权益核销估值与优惠返现汇总。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if let roiLoadError {
+                    Text("在线 ROI 拉取失败：\(roiLoadError)（当前显示本地估算）")
+                        .font(.caption)
+                        .foregroundStyle(WCColors.warningInk)
+                } else {
+                    Text("联网后可同步完整权益核销估值与优惠返现汇总。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             Button("补录本周期返现 / 积分变现") {
@@ -850,11 +867,34 @@ struct CardDetailView: View {
             return
         }
         isLoadingRoi = true
+        roiLoadError = nil
         defer { isLoadingRoi = false }
-        roiDetail = try? await appState.recommendationsService.getCardAnnualFeeRoi(
-            cardId: cardId,
-            periodMode: roiPeriodMode
-        )
+        do {
+            roiDetail = try await appState.recommendationsService.getCardAnnualFeeRoi(
+                cardId: cardId,
+                periodMode: roiPeriodMode
+            )
+        } catch {
+            roiLoadError = error.localizedDescription
+        }
+    }
+
+    private func markAnnualFeeWaived() async {
+        isMarkingWaived = true
+        actionError = nil
+        defer { isMarkingWaived = false }
+        do {
+            var input = CardUpdateInput()
+            input.annualFeeStatus = "waived"
+            input.actualFeePaid = 0
+            _ = try await appState.updateCard(cardId: cardId, input: input)
+            HapticManager.success()
+            await loadDetails()
+            await loadRoi()
+        } catch {
+            HapticManager.error()
+            actionError = error.localizedDescription
+        }
     }
 
     private func saveManualReward() {
@@ -1000,6 +1040,8 @@ private struct CardDefinitionEditSheet: View {
             }
             .navigationTitle("卡片定义设置")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isSubmitting)
+            .wcKeyboardDoneToolbar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
@@ -1272,6 +1314,8 @@ private struct CardRulesEditSheet: View {
             }
             .navigationTitle("账户与账单规则")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isSubmitting)
+            .wcKeyboardDoneToolbar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
@@ -1462,6 +1506,8 @@ struct CreditAccountEditSheet: View {
             }
             .navigationTitle("编辑信用账户")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isSubmitting)
+            .wcKeyboardDoneToolbar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }

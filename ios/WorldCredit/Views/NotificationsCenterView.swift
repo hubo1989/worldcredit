@@ -102,6 +102,7 @@ struct NotificationsCenterView: View {
         }
         .listStyle(.insetGrouped)
         .navigationTitle("通知中心")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
@@ -220,7 +221,10 @@ struct NotificationsCenterView: View {
                     if let totals = meta.totalsByCurrency, !totals.isEmpty {
                         Section("分币种合计") {
                             ForEach(totals.sorted(by: { $0.key < $1.key }), id: \.key) { code, amount in
-                                LabeledContent(code, value: DashboardMoney.format(amount, currency: code))
+                                LabeledContent(code) {
+                                    Text(DashboardMoney.format(amount, currency: code))
+                                        .wcPrivacyBlur(appState.dashboardPrivacy)
+                                }
                             }
                         }
                     }
@@ -236,6 +240,7 @@ struct NotificationsCenterView: View {
                                     Spacer()
                                     Text(DashboardMoney.format(bill.remaining, currency: bill.currency))
                                         .font(.subheadline.bold())
+                                        .wcPrivacyBlur(appState.dashboardPrivacy)
                                 }
                             }
                         }
@@ -252,6 +257,7 @@ struct NotificationsCenterView: View {
                                     Spacer()
                                     Text(DashboardMoney.format(payable.remaining, currency: payable.currency))
                                         .font(.subheadline.bold())
+                                        .wcPrivacyBlur(appState.dashboardPrivacy)
                                 }
                             }
                         }
@@ -392,22 +398,41 @@ struct NotificationsCenterView: View {
 
     private func toneColor(_ tone: NotificationCategoryTone) -> Color {
         switch tone {
-        case .danger: return .red
-        case .gold: return .orange
-        case .accent: return .accentColor
-        case .muted: return .secondary
+        case .danger: return WCColors.dangerInk
+        case .gold: return WCColors.warningInk
+        case .accent: return WCColors.primaryAccent
+        case .muted: return WCColors.textSecondary
         }
     }
 
+    private static let isoFractionalFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    private static let isoStandardFormatter = ISO8601DateFormatter()
+
+    private static let sentFullFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        df.dateFormat = "yyyy-MM-dd HH:mm"
+        return df
+    }()
+
+    private static let sentShortFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        df.dateFormat = "MM-dd HH:mm"
+        return df
+    }()
+
     private func formatSentTime(_ iso: String, full: Bool) -> String {
-        let isoFormatter = ISO8601DateFormatter()
-        isoFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        guard let date = isoFormatter.date(from: iso) ?? ISO8601DateFormatter().date(from: iso) else {
+        guard let date = Self.isoFractionalFormatter.date(from: iso) ?? Self.isoStandardFormatter.date(from: iso) else {
             return String(iso.prefix(16)).replacingOccurrences(of: "T", with: " ")
         }
-        let df = DateFormatter()
-        df.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
-        df.dateFormat = full ? "yyyy-MM-dd HH:mm" : "MM-dd HH:mm"
-        return df.string(from: date)
+        return (full ? Self.sentFullFormatter : Self.sentShortFormatter).string(from: date)
     }
 }

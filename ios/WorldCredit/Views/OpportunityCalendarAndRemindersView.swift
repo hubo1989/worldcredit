@@ -18,6 +18,7 @@ struct OpportunityCalendarAndRemindersView: View {
     @State private var calendarEvents: [OpportunityCalendarEventView] = []
     @State private var reminders: [OpportunityCalendarEventView] = []
     @State private var highlightedEventKey: String?
+    @State private var inFlightEventKeys: Set<String> = []
     @State private var actionError: String?
 
     var body: some View {
@@ -182,6 +183,25 @@ struct OpportunityCalendarAndRemindersView: View {
 
     // MARK: - Month Grid Section
 
+    private static let monthTitleFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "yyyy年M月"
+        return df
+    }()
+
+    private static let monthPrefixFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM"
+        return df
+    }()
+
+    private static let yyyymmddFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd"
+        return df
+    }()
+
     private var calendarMonthSection: some View {
         let cal = {
             var c = Calendar(identifier: .gregorian)
@@ -189,18 +209,14 @@ struct OpportunityCalendarAndRemindersView: View {
             return c
         }()
         let monthTitle: String = {
-            let df = DateFormatter()
-            df.dateFormat = "yyyy年M月"
-            df.timeZone = cal.timeZone
-            return df.string(from: selectedMonthAnchor)
+            Self.monthTitleFormatter.timeZone = cal.timeZone
+            return Self.monthTitleFormatter.string(from: selectedMonthAnchor)
         }()
         let monthDates = monthDays(in: selectedMonthAnchor, calendar: cal)
         let eventsByDay = Dictionary(grouping: calendarEvents, by: \.localDateOn)
         let monthPrefix: String = {
-            let df = DateFormatter()
-            df.dateFormat = "yyyy-MM"
-            df.timeZone = cal.timeZone
-            return df.string(from: selectedMonthAnchor)
+            Self.monthPrefixFormatter.timeZone = cal.timeZone
+            return Self.monthPrefixFormatter.string(from: selectedMonthAnchor)
         }()
         let monthEvents = calendarEvents.filter { $0.localDateOn.hasPrefix(monthPrefix) }
 
@@ -209,16 +225,18 @@ struct OpportunityCalendarAndRemindersView: View {
                 Button {
                     selectedMonthAnchor = cal.date(byAdding: .month, value: -1, to: selectedMonthAnchor) ?? selectedMonthAnchor
                 } label: {
-                    Image(systemName: "chevron.left").frame(width: 44, height: 36)
+                    Image(systemName: "chevron.left").frame(width: 44, height: 44)
                 }
+                .accessibilityLabel("上个月")
                 Spacer()
                 Text(monthTitle).font(.headline)
                 Spacer()
                 Button {
                     selectedMonthAnchor = cal.date(byAdding: .month, value: 1, to: selectedMonthAnchor) ?? selectedMonthAnchor
                 } label: {
-                    Image(systemName: "chevron.right").frame(width: 44, height: 36)
+                    Image(systemName: "chevron.right").frame(width: 44, height: 44)
                 }
+                .accessibilityLabel("下个月")
             }
 
             LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 7), spacing: 6) {
@@ -263,12 +281,10 @@ struct OpportunityCalendarAndRemindersView: View {
         let firstWeekday = calendar.component(.weekday, from: start) // 1=Sun,2=Mon...
         let leadingEmpty = firstWeekday == 1 ? 6 : (firstWeekday - 2)
         var slots: [String?] = Array(repeating: nil, count: leadingEmpty)
-        let df = DateFormatter()
-        df.dateFormat = "yyyy-MM-dd"
-        df.timeZone = calendar.timeZone
+        Self.yyyymmddFormatter.timeZone = calendar.timeZone
         for day in range {
             if let d = calendar.date(byAdding: .day, value: day - 1, to: start) {
-                slots.append(df.string(from: d))
+                slots.append(Self.yyyymmddFormatter.string(from: d))
             }
         }
         return slots
@@ -322,6 +338,7 @@ struct OpportunityCalendarAndRemindersView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
+            let isBusy = inFlightEventKeys.contains(event.eventKey)
             HStack(spacing: 10) {
                 if event.dismissed {
                     Button("恢复提醒") {
@@ -330,6 +347,7 @@ struct OpportunityCalendarAndRemindersView: View {
                     .font(.caption.bold())
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .disabled(isBusy)
                 } else if showReminderActions {
                     Button("延后 1 天") {
                         let until = ISO8601DateFormatter().string(from: Date().addingTimeInterval(86400))
@@ -338,6 +356,7 @@ struct OpportunityCalendarAndRemindersView: View {
                     .font(.caption.bold())
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .disabled(isBusy)
 
                     Button("忽略") {
                         performReminderAction(event, action: "dismiss", untilAt: nil)
@@ -345,6 +364,7 @@ struct OpportunityCalendarAndRemindersView: View {
                     .font(.caption.bold())
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .disabled(isBusy)
                 }
             }
         }
@@ -359,7 +379,10 @@ struct OpportunityCalendarAndRemindersView: View {
     }
 
     private func performReminderAction(_ event: OpportunityCalendarEventView, action: String, untilAt: String?) {
+        guard !inFlightEventKeys.contains(event.eventKey) else { return }
+        inFlightEventKeys.insert(event.eventKey)
         Task {
+            defer { inFlightEventKeys.remove(event.eventKey) }
             do {
                 try await appState.updateOpportunityReminderState(
                     eventKey: event.eventKey,
@@ -371,6 +394,7 @@ struct OpportunityCalendarAndRemindersView: View {
                 HapticManager.selection()
                 await reloadData()
             } catch {
+                HapticManager.error()
                 actionError = error.localizedDescription
             }
         }

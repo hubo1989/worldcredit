@@ -26,6 +26,7 @@ struct BillCreateSheetView: View {
     @State private var suggestedDueDateValue: Date?
 
     @State private var isSubmitting: Bool = false
+    @State private var showingZeroBillConfirm: Bool = false
     @State private var errorMessage: String?
     @State private var saveFeedbackTrigger: Int = 0
     @State private var errorFeedbackTrigger: Int = 0
@@ -134,6 +135,14 @@ struct BillCreateSheetView: View {
     var body: some View {
         NavigationStack {
             Form {
+                if let errorMessage {
+                    Section {
+                        Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(WCColors.dangerInk)
+                            .font(.footnote)
+                    }
+                }
+
                 if selectableCards.isEmpty {
                     Section {
                         ContentUnavailableView(
@@ -181,7 +190,7 @@ struct BillCreateSheetView: View {
 
                     Section {
                         Button {
-                            Task { await submitZeroBill() }
+                            showingZeroBillConfirm = true
                         } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
@@ -285,17 +294,23 @@ struct BillCreateSheetView: View {
                         }
                     }
                 }
-
-                if let errorMessage {
-                    Section {
-                        Text(errorMessage)
-                            .foregroundStyle(WCColors.dangerInk)
-                            .font(.footnote)
-                    }
-                }
             }
             .navigationTitle(isSupplementMode ? "补充账单" : "录入账单")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isSubmitting)
+            .wcKeyboardDoneToolbar()
+            .confirmationDialog(
+                "确认记为 0 元零账单？",
+                isPresented: $showingZeroBillConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("确认 0 元账单") {
+                    Task { await submitZeroBill() }
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("将 \(billMonthString) 期记为 \(currencySymbol)0.00 已结清，并消除缺账提醒。")
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }

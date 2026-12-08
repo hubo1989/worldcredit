@@ -64,15 +64,18 @@ struct OpportunityUsageEditorSheet: View {
             }
             .navigationTitle(editingUsage == nil ? "记录权益使用" : "更正使用记录")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isSubmitting)
+            .wcKeyboardDoneToolbar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
+                        .disabled(isSubmitting)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(isSubmitting ? "保存中…" : "保存") {
                         Task { await submit() }
                     }
-                    .disabled(isSubmitting)
+                    .disabled(isSubmitting || (editingUsage != nil && reason.trimmingCharacters(in: .whitespaces).isEmpty))
                 }
             }
             .onAppear {
@@ -186,6 +189,7 @@ struct OpportunityReasonSheet: View {
             }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isSubmitting)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -243,6 +247,7 @@ struct OpportunityClaimSheet: View {
             }
             .navigationTitle("记录已领取")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isSubmitting)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -331,6 +336,8 @@ struct OpportunityBookingSheet: View {
             }
             .navigationTitle("记录预约")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isSubmitting)
+            .wcKeyboardDoneToolbar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -413,6 +420,7 @@ struct OpportunityBookingSettlementSheet: View {
             }
             .navigationTitle("预约取消与结算")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isSubmitting)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -484,6 +492,7 @@ struct OpportunityEligibilitySheet: View {
             }
             .navigationTitle("确认个人资格")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isSubmitting)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -557,6 +566,8 @@ struct OpportunityOpeningBalanceSheet: View {
             }
             .navigationTitle("核对期初余额")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isSubmitting)
+            .wcKeyboardDoneToolbar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -668,6 +679,10 @@ struct OpportunityAccountSetupSheet: View {
             }
             .navigationTitle("新建权益账户")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isSubmitting)
+            .onChange(of: selectedHolderId) { _, _ in
+                selectedCardIds.removeAll()
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
