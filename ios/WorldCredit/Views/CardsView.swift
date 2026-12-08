@@ -147,6 +147,7 @@ struct CardsView: View {
                 }
             }
             .navigationTitle("账户")
+            .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: CardDetailRoute.self) { route in
                 CardDetailView(cardId: route.cardId, initialSection: route.initialSection)
             }

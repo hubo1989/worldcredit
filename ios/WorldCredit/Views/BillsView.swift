@@ -156,14 +156,13 @@ struct BillsView: View {
                 WCColors.canvas
                     .ignoresSafeArea()
 
-                VStack(spacing: 0) {
-                    sortTabs
-                        .padding(.horizontal, 16)
-                        .padding(.top, 8)
-                        .padding(.bottom, 10)
-
+                ScrollViewReader { scrollProxy in
                     ScrollView {
                         LazyVStack(spacing: 14) {
+                            sortTabs
+                                .padding(.horizontal, 16)
+                                .padding(.top, 4)
+
                             if appState.billsSortMode == .nearestDue {
                                 heroSummary
                                     .padding(.horizontal, 16)
@@ -171,7 +170,7 @@ struct BillsView: View {
 
                             overdueBanner
 
-                            missingStatementBanner
+                            missingStatementBanner(scrollProxy: scrollProxy)
 
                             draftsBanner
 
@@ -687,8 +686,9 @@ struct BillsView: View {
 
     // MARK: - Missing Statement Banner
     @ViewBuilder
-    private var missingStatementBanner: some View {
+    private func missingStatementBanner(scrollProxy: ScrollViewProxy) -> some View {
         let missingItems = presentation.detectedMissingStatements
+        let isMissingOnly = appState.selectedStatusFilters == [.missingStatement]
         if !missingItems.isEmpty && appState.billsSortMode == .nearestDue {
             let maxDays = missingItems.map(\.daysPast).max() ?? 0
             HStack(spacing: 10) {
@@ -722,10 +722,32 @@ struct BillsView: View {
                     .padding(.vertical, 6)
                     .background(WCColors.warningInk, in: RoundedRectangle(cornerRadius: 6))
                     .accessibilityIdentifier("bills.missingBanner.supplement")
+                } else if isMissingOnly {
+                    Button("显示全部") {
+                        hapticImpactTrigger += 1
+                        appState.selectedEntityFilter = .all
+                        appState.selectedStatusFilters = []
+                    }
+                    .font(.caption.bold())
+                    .foregroundStyle(WCColors.warningInk)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(WCColors.surface, in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .stroke(WCColors.warningInk.opacity(0.4), lineWidth: 1)
+                    )
+                    .accessibilityIdentifier("bills.missingBanner.showAll")
                 } else {
                     Button("查看全部") {
+                        hapticImpactTrigger += 1
                         appState.selectedEntityFilter = .cards
                         appState.selectedStatusFilters = [.missingStatement]
+                        DispatchQueue.main.async {
+                            withAnimation(.easeInOut(duration: 0.25)) {
+                                scrollProxy.scrollTo("bills.missingSection", anchor: .top)
+                            }
+                        }
                     }
                     .font(.caption.bold())
                     .foregroundStyle(Color.white)
@@ -871,22 +893,51 @@ struct BillsView: View {
             .padding(.vertical, 36)
             .background(WCColors.surface, in: RoundedRectangle(cornerRadius: 16))
         } else {
+            let isMissingFilterActive = appState.selectedStatusFilters.contains(.missingStatement)
+            let isMissingOnly = appState.selectedStatusFilters == [.missingStatement]
+
             LazyVStack(spacing: 12) {
-                // 账单与固定支出统一混合展示（按还款日排序）
-                ForEach(presentation.entries) { entry in
-                    switch entry {
-                    case .cardBill(let item, let group):
-                        billCard(item: item, group: group)
-                    case .payable(let payable):
-                        payableCard(payable)
-                    case .unbilledCard(let card):
-                        unbilledCardView(card)
+                if isMissingFilterActive && !presentation.detectedMissingStatements.isEmpty {
+                    HStack {
+                        Text("超期未出账（\(presentation.detectedMissingStatements.count)）")
+                            .font(.caption.bold())
+                            .foregroundStyle(WCColors.warningInk)
+                        Spacer()
+                        Button("重置筛选") {
+                            hapticImpactTrigger += 1
+                            appState.selectedEntityFilter = .all
+                            appState.selectedStatusFilters = []
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(WCColors.primaryAccent)
+                    }
+                    .id("bills.missingSection")
+
+                    ForEach(presentation.detectedMissingStatements) { missing in
+                        missingStatementCard(item: missing)
                     }
                 }
 
-                // 缺账单提醒放在列表最末：先看账单数据，再看采集异常
-                ForEach(presentation.detectedMissingStatements) { missing in
-                    missingStatementCard(item: missing)
+                if !isMissingOnly {
+                    // 账单与固定支出统一混合展示（按还款日排序）
+                    ForEach(presentation.entries) { entry in
+                        switch entry {
+                        case .cardBill(let item, let group):
+                            billCard(item: item, group: group)
+                        case .payable(let payable):
+                            payableCard(payable)
+                        case .unbilledCard(let card):
+                            unbilledCardView(card)
+                        }
+                    }
+
+                    // 缺账单提醒放在列表最末：先看账单数据，再看采集异常
+                    if !isMissingFilterActive {
+                        ForEach(presentation.detectedMissingStatements) { missing in
+                            missingStatementCard(item: missing)
+                        }
+                        .id("bills.missingSection")
+                    }
                 }
             }
         }
