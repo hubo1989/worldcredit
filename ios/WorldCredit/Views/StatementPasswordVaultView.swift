@@ -9,12 +9,14 @@ struct StatementPasswordVaultView: View {
 
     @State private var showingEditor = false
     @State private var editingRule: StatementPasswordRuleDTO?
+    @State private var deletingRule: StatementPasswordRuleDTO?
     @State private var label = ""
     @State private var password = ""
     @State private var selectedHolderId = ""
     @State private var bankKeyword = ""
     @State private var hint = ""
     @State private var isSaving = false
+    @State private var sheetError: String?
 
     var body: some View {
         List {
@@ -70,9 +72,9 @@ struct StatementPasswordVaultView: View {
                             }
                             .padding(.vertical, 2)
                         }
-                        .swipeActions(edge: .trailing) {
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             Button(role: .destructive) {
-                                Task { await deleteRule(rule.id) }
+                                deletingRule = rule
                             } label: {
                                 Label("删除", systemImage: "trash")
                             }
@@ -97,9 +99,37 @@ struct StatementPasswordVaultView: View {
             }
         }
         .task { await reload() }
+        .confirmationDialog(
+            "确认删除该密码规则？",
+            isPresented: Binding(
+                get: { deletingRule != nil },
+                set: { if !$0 { deletingRule = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("确认删除", role: .destructive) {
+                if let target = deletingRule {
+                    deletingRule = nil
+                    Task { await deleteRule(target.id) }
+                }
+            }
+            Button("取消", role: .cancel) { deletingRule = nil }
+        } message: {
+            if let target = deletingRule {
+                Text("删除「\(target.label)」后将无法恢复已加密保存的密码。")
+            }
+        }
         .sheet(isPresented: $showingEditor) {
             NavigationStack {
                 Form {
+                    if let sheetError {
+                        Section {
+                            Label(sheetError, systemImage: "exclamationmark.triangle.fill")
+                                .font(.footnote)
+                                .foregroundStyle(WCColors.dangerInk)
+                        }
+                    }
+
                     Section("规则配置") {
                         TextField("规则名称（如：本人身份证后6位）", text: $label)
                         SecureField(
@@ -118,13 +148,21 @@ struct StatementPasswordVaultView: View {
                 }
                 .navigationTitle(editingRule == nil ? "添加密码规则" : "编辑密码规则")
                 .navigationBarTitleDisplayMode(.inline)
+                .interactiveDismissDisabled(isSaving)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("取消") { showingEditor = false }
+                            .disabled(isSaving)
                     }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("保存") {
+                        Button {
                             Task { await saveRule() }
+                        } label: {
+                            if isSaving {
+                                ProgressView()
+                            } else {
+                                Text("保存").bold()
+                            }
                         }
                         .disabled(isSaving || label.trimmingCharacters(in: .whitespaces).isEmpty || (editingRule == nil && password.isEmpty))
                     }
@@ -152,6 +190,7 @@ struct StatementPasswordVaultView: View {
         selectedHolderId = ""
         bankKeyword = ""
         hint = ""
+        sheetError = nil
         showingEditor = true
     }
 
@@ -162,12 +201,13 @@ struct StatementPasswordVaultView: View {
         selectedHolderId = rule.holderId ?? ""
         bankKeyword = rule.bankKeyword ?? ""
         hint = rule.hint ?? ""
+        sheetError = nil
         showingEditor = true
     }
 
     private func saveRule() async {
         isSaving = true
-        errorMessage = nil
+        sheetError = nil
         defer { isSaving = false }
         do {
             if let editingRule {
@@ -189,10 +229,12 @@ struct StatementPasswordVaultView: View {
                     hint: hint.trimmingCharacters(in: .whitespaces).isEmpty ? nil : hint.trimmingCharacters(in: .whitespaces)
                 )
             }
+            HapticManager.success()
             showingEditor = false
             await reload()
         } catch {
-            errorMessage = error.localizedDescription
+            HapticManager.error()
+            sheetError = error.localizedDescription
         }
     }
 

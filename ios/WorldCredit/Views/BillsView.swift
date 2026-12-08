@@ -56,15 +56,11 @@ struct BillsView: View {
     @State private var hapticImpactTrigger: Int = 0
     @State private var hapticSuccessTrigger: Int = 0
 
-    // 筛选光环凝聚与拽出面板动画
-    @State private var isFilterAuraCondensing: Bool = false
-    @State private var filterHaloScale: CGFloat = 1.0
-    @State private var filterHaloOpacity: Double = 0.0
-
     // 单维度筛选（持卡人与银行互斥）
     @State private var holderFilterId: String?
     @State private var bankFilterName: String?
     @State private var isFilterDrawerPresented: Bool = false
+    @State private var payablePayError: String?
 
     private var presentation: BillsPresentation {
         appState.billsPresentation(holderId: holderFilterId, bankName: bankFilterName)
@@ -160,45 +156,24 @@ struct BillsView: View {
                 WCColors.canvas
                     .ignoresSafeArea()
 
-                VStack(spacing: 0) {
-                    pageHeader
-                        .padding(.horizontal, 16)
-                        .padding(.top, 8)
-                        .padding(.bottom, 6)
-                        .sheet(isPresented: $showingSmartImport, onDismiss: {
-                            smartImportInitialCardId = nil
-                        }) {
-                            BillSmartImportSheet(initialCardId: smartImportInitialCardId)
-                        }
-                        .sheet(item: $deepLinkedDraftItem) { item in
-                            NavigationStack {
-                                DraftConfirmView(draftId: item.id)
-                                    .toolbar {
-                                        ToolbarItem(placement: .cancellationAction) {
-                                            Button("关闭") { deepLinkedDraftItem = nil }
-                                        }
-                                    }
-                            }
-                        }
-
-                    if appState.billsSortMode == .nearestDue {
-                        heroSummary
-                            .padding(.horizontal, 16)
-                            .padding(.bottom, 10)
-                    }
-
-                    sortTabs
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 10)
-
-                    overdueBanner
-
-                    missingStatementBanner
-
-                    draftsBanner
-
+                ScrollViewReader { scrollProxy in
                     ScrollView {
                         LazyVStack(spacing: 14) {
+                            sortTabs
+                                .padding(.horizontal, 16)
+                                .padding(.top, 4)
+
+                            if appState.billsSortMode == .nearestDue {
+                                heroSummary
+                                    .padding(.horizontal, 16)
+                            }
+
+                            overdueBanner
+
+                            missingStatementBanner(scrollProxy: scrollProxy)
+
+                            draftsBanner
+
                             if let error = appState.payablesError {
                                 HStack(spacing: 8) {
                                     Image(systemName: "wifi.exclamationmark")
@@ -237,6 +212,7 @@ struct BillsView: View {
                             }
                         }
                         .padding(.bottom, 32)
+                        .wcReadableContainer()
                     }
                     .refreshable {
                         await appState.sync()
@@ -245,28 +221,86 @@ struct BillsView: View {
                         await appState.refreshBillDrafts(silent: true)
                     }
                 }
-
-                // 右侧筛选抽屉
-                if isFilterDrawerPresented {
-                    BillsFilterDrawerView(
-                        isPresented: $isFilterDrawerPresented,
-                        currentEntity: appState.selectedEntityFilter,
-                        currentStatuses: appState.selectedStatusFilters,
-                        currentHolderId: holderFilterId,
-                        currentBankName: bankFilterName,
-                        holderOptions: holderOptions,
-                        bankOptions: bankOptions
-                    ) { newEntity, newStatuses, newHolderId, newBankName in
-                        appState.selectedEntityFilter = newEntity
-                        appState.selectedStatusFilters = newStatuses
-                        holderFilterId = newHolderId
-                        bankFilterName = newBankName
+            }
+            .sheet(isPresented: $isFilterDrawerPresented) {
+                BillsFilterDrawerView(
+                    isPresented: $isFilterDrawerPresented,
+                    currentEntity: appState.selectedEntityFilter,
+                    currentStatuses: appState.selectedStatusFilters,
+                    currentHolderId: holderFilterId,
+                    currentBankName: bankFilterName,
+                    holderOptions: holderOptions,
+                    bankOptions: bankOptions
+                ) { newEntity, newStatuses, newHolderId, newBankName in
+                    appState.selectedEntityFilter = newEntity
+                    appState.selectedStatusFilters = newStatuses
+                    holderFilterId = newHolderId
+                    bankFilterName = newBankName
+                }
+                .presentationDetents([.large, .medium])
+                .presentationDragIndicator(.visible)
+            }
+            .navigationTitle("账单")
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        openFilterDrawerWithAnimation()
+                    } label: {
+                        Image(systemName: hasActiveFilters
+                            ? "line.3.horizontal.decrease.circle.fill"
+                            : "line.3.horizontal.decrease.circle")
                     }
-                    .transition(.asymmetric(
-                        insertion: .move(edge: .trailing).combined(with: .opacity),
-                        removal: .move(edge: .trailing)
-                    ))
-                    .zIndex(100)
+                    .tint(hasActiveFilters ? WCColors.primaryAccent : nil)
+                    .accessibilityLabel(hasActiveFilters ? "筛选：\(filterSummary)" : "筛选账单")
+                    .accessibilityIdentifier("bills.holderBankFilter")
+
+                    if appState.billsSortMode == .nearestDue {
+                        Menu {
+                            Button {
+                                hapticImpactTrigger += 1
+                                creatingBill = true
+                            } label: {
+                                Label("录入账单", systemImage: "square.and.pencil")
+                            }
+                            .accessibilityIdentifier("bills.addBill")
+
+                            Button {
+                                hapticImpactTrigger += 1
+                                showingSmartImport = true
+                            } label: {
+                                Label("智能导入账单", systemImage: "doc.viewfinder")
+                            }
+                            .accessibilityIdentifier("bills.smartImport")
+
+                            Button {
+                                hapticImpactTrigger += 1
+                                creatingPayable = true
+                            } label: {
+                                Label("添加固定支出", systemImage: "plus.circle")
+                            }
+                            .accessibilityIdentifier("bills.addPayable")
+                        } label: {
+                            Image(systemName: "plus")
+                        }
+                        .accessibilityLabel("新增账单或导入")
+                        .accessibilityIdentifier("bills.addMenu")
+                    }
+                }
+            }
+            .sheet(isPresented: $showingSmartImport, onDismiss: {
+                smartImportInitialCardId = nil
+            }) {
+                BillSmartImportSheet(initialCardId: smartImportInitialCardId)
+            }
+            .sheet(item: $deepLinkedDraftItem) { item in
+                NavigationStack {
+                    DraftConfirmView(draftId: item.id)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("关闭") { deepLinkedDraftItem = nil }
+                            }
+                        }
                 }
             }
             .animation(.spring(response: 0.35, dampingFraction: 0.78), value: isFilterDrawerPresented)
@@ -409,7 +443,12 @@ struct BillsView: View {
                     if let payable = payingPayable,
                        let amount = Double(payablePayAmount), amount > 0 {
                         Task {
-                            try? await appState.payPayable(payable, amount: amount)
+                            do {
+                                try await appState.payPayable(payable, amount: amount)
+                                hapticSuccessTrigger += 1
+                            } catch {
+                                payablePayError = error.localizedDescription
+                            }
                         }
                     }
                     payingPayable = nil
@@ -420,111 +459,27 @@ struct BillsView: View {
                     Text("\(payable.name) · 本期应付 \(payable.currency) \(payable.amount, format: .number.precision(.fractionLength(2)))")
                 }
             }
+            .alert("固定支出还款失败", isPresented: Binding(
+                get: { payablePayError != nil },
+                set: { if !$0 { payablePayError = nil } }
+            )) {
+                Button("知道了", role: .cancel) { payablePayError = nil }
+            } message: {
+                if let payablePayError {
+                    Text(payablePayError)
+                }
+            }
             .sensoryFeedback(.selection, trigger: appState.billsSortMode)
             .sensoryFeedback(.impact(weight: .medium), trigger: hapticImpactTrigger)
             .sensoryFeedback(.success, trigger: hapticSuccessTrigger)
         }
     }
 
-    // MARK: - Page Header
-    private var pageHeader: some View {
-        HStack(alignment: .center, spacing: 8) {
-            Text("账单")
-                .font(.system(size: 28, weight: .bold))
-                .foregroundStyle(WCColors.textPrimary)
-
-            Spacer()
-
-            if appState.billsSortMode == .nearestDue {
-                Button(action: {
-                    hapticImpactTrigger += 1
-                    showingSmartImport = true
-                }) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "doc.viewfinder")
-                            .font(.footnote.weight(.semibold))
-                        Text("智能导入")
-                            .font(.footnote.weight(.medium))
-                    }
-                    .foregroundStyle(WCColors.primaryAccent)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(WCColors.surface, in: Capsule())
-                    .overlay(
-                        Capsule()
-                            .stroke(WCColors.border, lineWidth: 1)
-                    )
-                }
-                .accessibilityIdentifier("bills.smartImport")
-
-                Button(action: {
-                    hapticImpactTrigger += 1
-                    creatingBill = true
-                }) {
-                    Image(systemName: "plus")
-                        .font(.footnote.weight(.bold))
-                        .foregroundStyle(Color.white)
-                        .frame(width: 30, height: 30)
-                        .background(WCColors.primaryAccent, in: Circle())
-                }
-                .accessibilityLabel("录入账单")
-                .accessibilityIdentifier("bills.addBill")
-
-                Button(action: {
-                    hapticImpactTrigger += 1
-                    creatingPayable = true
-                }) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "plus.circle")
-                            .font(.footnote.weight(.semibold))
-                        Text("固定支出")
-                            .font(.footnote.weight(.medium))
-                    }
-                    .foregroundStyle(WCColors.primaryAccent)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(WCColors.surface, in: Capsule())
-                    .overlay(
-                        Capsule()
-                            .stroke(WCColors.border, lineWidth: 1)
-                    )
-                }
-                .accessibilityIdentifier("bills.addPayable")
-            }
-
-            Button(action: {
-                openFilterDrawerWithAnimation()
-            }) {
-                HStack(spacing: 6) {
-                    Image(systemName: "line.3.horizontal.decrease.circle")
-                        .font(.subheadline)
-                    Text(filterSummary)
-                        .font(.footnote.weight(.medium))
-                        .lineLimit(1)
-                }
-                .foregroundStyle(
-                    holderFilterId == nil && bankFilterName == nil
-                        && appState.selectedEntityFilter == .all
-                        && appState.selectedStatusFilters.isEmpty
-                        ? WCColors.textSecondary : WCColors.primaryAccent
-                )
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(WCColors.surface, in: Capsule())
-                .overlay(
-                    Capsule()
-                        .stroke(WCColors.border, lineWidth: 1)
-                )
-                .overlay(
-                    // 按钮本身光环凝聚动效：凝聚聚敛至按钮中心，随后拖拽面板滑出
-                    Capsule()
-                        .stroke(WCColors.primaryAccent, lineWidth: 2)
-                        .scaleEffect(filterHaloScale)
-                        .opacity(filterHaloOpacity)
-                )
-            }
-            .accessibilityIdentifier("bills.holderBankFilter")
-        }
+    private var hasActiveFilters: Bool {
+        holderFilterId != nil
+            || bankFilterName != nil
+            || appState.selectedEntityFilter != .all
+            || !appState.selectedStatusFilters.isEmpty
     }
 
     // MARK: - Hero Summary
@@ -545,9 +500,9 @@ struct BillsView: View {
                     .font(.caption2)
                     .foregroundStyle(WCColors.textSecondary)
                 Text(DashboardMoney.format(convertedTotalAmount, currency: "CNY"))
-                    .font(.system(size: 32, weight: .bold, design: .rounded))
+                    .font(.largeTitle.bold().monospacedDigit())
                     .foregroundStyle(WCColors.textPrimary)
-                    .blur(radius: appState.displayConfig.privacyMode ? 5 : 0)
+                    .wcPrivacyBlur(appState.dashboardPrivacy)
                     .accessibilityIdentifier("bills.total")
                 if convertedSummary.hasUnconverted {
                     Text("（另有 \(convertedSummary.unconvertedCurrencies.joined(separator: "、")) 币种暂无汇率未折算）")
@@ -566,11 +521,11 @@ struct BillsView: View {
                         .font(.caption2)
                         .foregroundStyle(WCColors.textSecondary)
                     Text(DashboardMoney.format(cnyUnpaidTotal, currency: "CNY"))
-                        .font(.system(size: 15, weight: .bold, design: .rounded))
+                        .font(.subheadline.bold().monospacedDigit())
                         .foregroundStyle(WCColors.textPrimary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
-                        .blur(radius: appState.displayConfig.privacyMode ? 5 : 0)
+                        .wcPrivacyBlur(appState.dashboardPrivacy)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -579,11 +534,11 @@ struct BillsView: View {
                         .font(.caption2)
                         .foregroundStyle(WCColors.textSecondary)
                     Text(DashboardMoney.format(hkdUnpaidTotal, currency: "HKD"))
-                        .font(.system(size: 15, weight: .bold, design: .rounded))
+                        .font(.subheadline.bold().monospacedDigit())
                         .foregroundStyle(WCColors.textPrimary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
-                        .blur(radius: appState.displayConfig.privacyMode ? 5 : 0)
+                        .wcPrivacyBlur(appState.dashboardPrivacy)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -592,11 +547,11 @@ struct BillsView: View {
                         .font(.caption2)
                         .foregroundStyle(WCColors.textSecondary)
                     Text(DashboardMoney.format(usdUnpaidTotal, currency: "USD"))
-                        .font(.system(size: 15, weight: .bold, design: .rounded))
+                        .font(.subheadline.bold().monospacedDigit())
                         .foregroundStyle(WCColors.textPrimary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
-                        .blur(radius: appState.displayConfig.privacyMode ? 5 : 0)
+                        .wcPrivacyBlur(appState.dashboardPrivacy)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -609,6 +564,7 @@ struct BillsView: View {
                                 .font(.caption2)
                             Text("逾期折算 \(DashboardMoney.format(overdueTotalAmount, currency: "CNY"))\(overdueConvertedSummary.hasUnconverted ? " *" : "")")
                                 .font(.caption.bold())
+                                .wcPrivacyBlur(appState.dashboardPrivacy, radius: 4)
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
@@ -622,6 +578,7 @@ struct BillsView: View {
                                 .font(.caption2)
                             Text("3天内折算 \(DashboardMoney.format(dueSoonTotalAmount, currency: "CNY"))\(dueSoonConvertedSummary.hasUnconverted ? " *" : "")")
                                 .font(.caption.bold())
+                                .wcPrivacyBlur(appState.dashboardPrivacy, radius: 4)
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
@@ -729,8 +686,9 @@ struct BillsView: View {
 
     // MARK: - Missing Statement Banner
     @ViewBuilder
-    private var missingStatementBanner: some View {
+    private func missingStatementBanner(scrollProxy: ScrollViewProxy) -> some View {
         let missingItems = presentation.detectedMissingStatements
+        let isMissingOnly = appState.selectedStatusFilters == [.missingStatement]
         if !missingItems.isEmpty && appState.billsSortMode == .nearestDue {
             let maxDays = missingItems.map(\.daysPast).max() ?? 0
             HStack(spacing: 10) {
@@ -764,10 +722,32 @@ struct BillsView: View {
                     .padding(.vertical, 6)
                     .background(WCColors.warningInk, in: RoundedRectangle(cornerRadius: 6))
                     .accessibilityIdentifier("bills.missingBanner.supplement")
+                } else if isMissingOnly {
+                    Button("显示全部") {
+                        hapticImpactTrigger += 1
+                        appState.selectedEntityFilter = .all
+                        appState.selectedStatusFilters = []
+                    }
+                    .font(.caption.bold())
+                    .foregroundStyle(WCColors.warningInk)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(WCColors.surface, in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .stroke(WCColors.warningInk.opacity(0.4), lineWidth: 1)
+                    )
+                    .accessibilityIdentifier("bills.missingBanner.showAll")
                 } else {
                     Button("查看全部") {
+                        hapticImpactTrigger += 1
                         appState.selectedEntityFilter = .cards
                         appState.selectedStatusFilters = [.missingStatement]
+                        DispatchQueue.main.async {
+                            withAnimation(.easeInOut(duration: 0.25)) {
+                                scrollProxy.scrollTo("bills.missingSection", anchor: .top)
+                            }
+                        }
                     }
                     .font(.caption.bold())
                     .foregroundStyle(Color.white)
@@ -830,6 +810,7 @@ struct BillsView: View {
                         Text("待还合计 \(overdueTotalLabel)")
                             .font(.caption2)
                             .foregroundStyle(WCColors.textSecondary)
+                            .wcPrivacyBlur(appState.dashboardPrivacy, radius: 4)
                     }
                     Spacer(minLength: 8)
                     Button("一键还清") {
@@ -912,22 +893,51 @@ struct BillsView: View {
             .padding(.vertical, 36)
             .background(WCColors.surface, in: RoundedRectangle(cornerRadius: 16))
         } else {
+            let isMissingFilterActive = appState.selectedStatusFilters.contains(.missingStatement)
+            let isMissingOnly = appState.selectedStatusFilters == [.missingStatement]
+
             LazyVStack(spacing: 12) {
-                // 账单与固定支出统一混合展示（按还款日排序）
-                ForEach(presentation.entries) { entry in
-                    switch entry {
-                    case .cardBill(let item, let group):
-                        billCard(item: item, group: group)
-                    case .payable(let payable):
-                        payableCard(payable)
-                    case .unbilledCard(let card):
-                        unbilledCardView(card)
+                if isMissingFilterActive && !presentation.detectedMissingStatements.isEmpty {
+                    HStack {
+                        Text("超期未出账（\(presentation.detectedMissingStatements.count)）")
+                            .font(.caption.bold())
+                            .foregroundStyle(WCColors.warningInk)
+                        Spacer()
+                        Button("重置筛选") {
+                            hapticImpactTrigger += 1
+                            appState.selectedEntityFilter = .all
+                            appState.selectedStatusFilters = []
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(WCColors.primaryAccent)
+                    }
+                    .id("bills.missingSection")
+
+                    ForEach(presentation.detectedMissingStatements) { missing in
+                        missingStatementCard(item: missing)
                     }
                 }
 
-                // 缺账单提醒放在列表最末：先看账单数据，再看采集异常
-                ForEach(presentation.detectedMissingStatements) { missing in
-                    missingStatementCard(item: missing)
+                if !isMissingOnly {
+                    // 账单与固定支出统一混合展示（按还款日排序）
+                    ForEach(presentation.entries) { entry in
+                        switch entry {
+                        case .cardBill(let item, let group):
+                            billCard(item: item, group: group)
+                        case .payable(let payable):
+                            payableCard(payable)
+                        case .unbilledCard(let card):
+                            unbilledCardView(card)
+                        }
+                    }
+
+                    // 缺账单提醒放在列表最末：先看账单数据，再看采集异常
+                    if !isMissingFilterActive {
+                        ForEach(presentation.detectedMissingStatements) { missing in
+                            missingStatementCard(item: missing)
+                        }
+                        .id("bills.missingSection")
+                    }
                 }
             }
         }
@@ -995,12 +1005,12 @@ struct BillsView: View {
                                 .font(.caption2)
                                 .foregroundStyle(WCColors.textSecondary)
                             Text(DashboardMoney.format(item.remainingAmount, currency: item.currency))
-                                .font(.system(size: 24, weight: .bold, design: .rounded))
+                                .font(.title2.bold().monospacedDigit())
                                 .foregroundStyle(
                                     item.remainingAmount <= 0.01 ? WCColors.successInk :
                                         (item.isOverdue ? WCColors.dangerInk : (item.daysUntilDue <= 3 ? WCColors.warningInk : WCColors.textPrimary))
                                 )
-                                .blur(radius: config.privacyMode ? 5 : 0)
+                                .wcPrivacyBlur(appState.dashboardPrivacy)
                         }
 
                         Spacer()
@@ -1341,12 +1351,12 @@ struct BillsView: View {
                         .font(.caption2)
                         .foregroundStyle(WCColors.textSecondary)
                     Text(DashboardMoney.format(payable.remainingAmount, currency: payable.currency))
-                        .font(.system(size: 24, weight: .bold, design: .rounded))
+                        .font(.title2.bold().monospacedDigit())
                         .foregroundStyle(
                             payable.isSettled ? WCColors.successInk :
                                 (payable.status == .overdue || (payable.daysUntilDue < 0 && payable.remainingAmount > 0.01) ? WCColors.dangerInk : (payable.daysUntilDue <= 3 ? WCColors.warningInk : WCColors.textPrimary))
                         )
-                        .blur(radius: appState.displayConfig.privacyMode ? 5 : 0)
+                        .wcPrivacyBlur(appState.dashboardPrivacy)
                 }
 
                 Spacer()
@@ -1391,11 +1401,13 @@ struct BillsView: View {
                 Text("本期应付 \(DashboardMoney.format(payable.amount, currency: payable.currency))")
                     .font(.caption)
                     .foregroundStyle(WCColors.textSecondary)
+                    .wcPrivacyBlur(appState.dashboardPrivacy, radius: 4)
 
                 if payable.paidAmount > 0 {
                     Text("已付 \(DashboardMoney.format(payable.paidAmount, currency: payable.currency))")
                         .font(.caption.bold())
                         .foregroundStyle(WCColors.successInk)
+                        .wcPrivacyBlur(appState.dashboardPrivacy, radius: 4)
                 }
                 Spacer()
             }
@@ -1633,7 +1645,7 @@ struct BillsView: View {
                     Spacer()
                     VStack(alignment: .trailing, spacing: 2) {
                         Text("\(group.interestFreeDaysToday) 天")
-                            .font(.system(size: 26, weight: .bold, design: .rounded))
+                            .font(.title2.bold().monospacedDigit())
                             .foregroundStyle(WCColors.primaryAccent)
                         Text("今日刷卡免息 \(group.interestFreeDaysToday) 日")
                             .font(.caption2)
@@ -1720,9 +1732,7 @@ struct BillsView: View {
 
     // MARK: - Unbilled Card View (未出账单卡片)
     private func unbilledCardView(_ card: CardDisplayItem) -> some View {
-        Button(action: {
-            selectedCardForEdit = card
-        }) {
+        NavigationLink(value: CardDetailRoute(cardId: card.id)) {
             VStack(alignment: .leading, spacing: 10) {
                 // Card Identity Row
                 HStack(alignment: .top) {
@@ -1765,7 +1775,7 @@ struct BillsView: View {
                             .font(.caption2)
                             .foregroundStyle(WCColors.textSecondary)
                         Text(DashboardMoney.format(0.0, currency: card.product?.currency ?? "CNY"))
-                            .font(.system(size: 24, weight: .bold, design: .rounded))
+                            .font(.title2.bold().monospacedDigit())
                             .foregroundStyle(WCColors.textSecondary)
                     }
 
@@ -1813,31 +1823,10 @@ struct BillsView: View {
         .accessibilityIdentifier("card.unbilled.row.\(card.id)")
     }
 
-    // MARK: - Filter Animation
+    // MARK: - Filter Sheet
 
-    /// 筛选按钮光环凝聚动效，凝聚后拽着面板滑出
     private func openFilterDrawerWithAnimation() {
-        guard !isFilterDrawerPresented else { return }
-        isFilterAuraCondensing = true
-        filterHaloScale = 1.6
-        filterHaloOpacity = 0.85
-
-        withAnimation(.easeOut(duration: 0.15)) {
-            filterHaloScale = 0.85
-            filterHaloOpacity = 0.0
-        }
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) {
-            withAnimation(.spring(response: 0.36, dampingFraction: 0.76)) {
-                isFilterDrawerPresented = true
-            }
-        }
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) {
-            isFilterAuraCondensing = false
-            filterHaloScale = 1.0
-            filterHaloOpacity = 0.0
-        }
+        isFilterDrawerPresented = true
     }
 }
 
@@ -1921,6 +1910,7 @@ private struct BillsSortButton: View {
 /// 账单卡轻量水平滑动手势容器：只响应明显水平拖拽，绝不阻塞外层 ScrollView 纵向滚动，
 /// 也不破坏内部 NavigationLink 点击与 `bill.row.<id>` 标识符。
 private struct BillSwipeCardContainer<Content: View>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let canPay: Bool
     let onSwipePay: () -> Void
     let onSwipeAdjust: () -> Void
@@ -1987,9 +1977,14 @@ private struct BillSwipeCardContainer<Content: View>: View {
                             let horizontal = abs(dx) > abs(dy) * 1.6
                             let triggerPay = swipeOffset <= -triggerThreshold || (horizontal && dx <= -84)
                             let triggerAdjust = swipeOffset >= triggerThreshold || (horizontal && dx >= 84)
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                            if reduceMotion {
                                 swipeOffset = 0
                                 didCrossThreshold = false
+                            } else {
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                                    swipeOffset = 0
+                                    didCrossThreshold = false
+                                }
                             }
                             if triggerPay {
                                 onSwipePay()

@@ -125,6 +125,14 @@ struct BillEditSheetView: View {
     var body: some View {
         NavigationStack {
             Form {
+                if let errorMessage {
+                    Section {
+                        Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(WCColors.dangerInk)
+                            .font(.footnote)
+                    }
+                }
+
                 // 身份锁定卡
                 Section {
                     VStack(alignment: .leading, spacing: 6) {
@@ -285,6 +293,8 @@ struct BillEditSheetView: View {
             }
             .navigationTitle("编辑账单")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isSubmitting || isDeleting || clearingField != nil)
+            .wcKeyboardDoneToolbar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }

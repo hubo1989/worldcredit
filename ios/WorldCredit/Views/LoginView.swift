@@ -7,132 +7,158 @@ struct LoginView: View {
     @Environment(AppState.self) private var appState
     @State private var email: String = ""
     @State private var password: String = ""
-    @State private var isLoading: Bool = false
+    @State private var isEmailLoading: Bool = false
+    @State private var isGoogleLoading: Bool = false
     @State private var errorMessage: String?
     @State private var showingRegisterSheet: Bool = false
 
+    private enum Field: Hashable { case email, password }
+    @FocusState private var focusedField: Field?
+
+    private var isAnyLoading: Bool { isEmailLoading || isGoogleLoading }
+
     var body: some View {
         NavigationStack {
-            VStack(spacing: 24) {
-                Spacer()
+            ScrollView {
+                VStack(spacing: 24) {
+                    Spacer(minLength: 40)
 
-                VStack(spacing: 8) {
-                    Image(systemName: "creditcard.circle.fill")
-                        .font(.system(size: 72))
-                        .foregroundStyle(.tint)
+                    VStack(spacing: 8) {
+                        Image(systemName: "creditcard.circle.fill")
+                            .font(.largeTitle)
+                            .imageScale(.large)
+                            .foregroundStyle(WCColors.primaryAccent)
+                            .accessibilityHidden(true)
 
-                    Text("WorldCredit")
-                        .font(.largeTitle.bold())
+                        Text("WorldCredit")
+                            .font(.largeTitle.bold())
+                            .foregroundStyle(WCColors.textPrimary)
 
-                    Text("离线优先 · 信用卡与账单管理")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-
-                VStack(spacing: 16) {
-                    TextField("邮箱地址", text: $email)
-                        .keyboardType(.emailAddress)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .padding()
-                        .background(Color(uiColor: .secondarySystemGroupedBackground))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-
-                    SecureField("密码", text: $password)
-                        .padding()
-                        .background(Color(uiColor: .secondarySystemGroupedBackground))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-
-                    if let errorMessage {
-                        Text(errorMessage)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
+                        Text("离线优先 · 信用卡与账单管理")
+                            .font(.subheadline)
+                            .foregroundStyle(WCColors.textSecondary)
                     }
 
-                    Button(action: handleLogin) {
+                    VStack(spacing: 16) {
+                        TextField("邮箱地址", text: $email)
+                            .keyboardType(.emailAddress)
+                            .textContentType(.emailAddress)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .submitLabel(.next)
+                            .focused($focusedField, equals: .email)
+                            .onSubmit { focusedField = .password }
+                            .padding()
+                            .background(WCColors.surface)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+
+                        SecureField("密码", text: $password)
+                            .textContentType(.password)
+                            .submitLabel(.go)
+                            .focused($focusedField, equals: .password)
+                            .onSubmit {
+                                if !isAnyLoading && !email.isEmpty && !password.isEmpty {
+                                    handleLogin()
+                                }
+                            }
+                            .padding()
+                            .background(WCColors.surface)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+
+                        if let errorMessage {
+                            Text(errorMessage)
+                                .font(.footnote)
+                                .foregroundStyle(WCColors.dangerInk)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+
+                        Button(action: handleLogin) {
+                            HStack {
+                                Spacer()
+                                if isEmailLoading {
+                                    ProgressView()
+                                        .tint(.white)
+                                } else {
+                                    Text("登录")
+                                        .bold()
+                                }
+                                Spacer()
+                            }
+                            .frame(minHeight: 48)
+                            .background(WCColors.primaryAccent)
+                            .foregroundStyle(.white)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                        }
+                        .disabled(isAnyLoading || email.isEmpty || password.isEmpty)
+
                         HStack {
-                            Spacer()
-                            if isLoading {
-                                ProgressView()
-                                    .tint(.white)
-                            } else {
-                                Text("登录")
-                                    .bold()
+                            line
+                            Text("或")
+                                .font(.footnote)
+                                .foregroundStyle(WCColors.textSecondary)
+                            line
+                        }
+
+                        Button(action: handleGoogleLogin) {
+                            HStack(spacing: 8) {
+                                Spacer()
+                                if isGoogleLoading {
+                                    ProgressView()
+                                        .tint(WCColors.textPrimary)
+                                } else {
+                                    Image(systemName: "g.circle.fill")
+                                        .font(.title3)
+                                    Text("使用 Google 登录")
+                                        .bold()
+                                }
+                                Spacer()
                             }
-                            Spacer()
+                            .frame(minHeight: 48)
+                            .background(WCColors.surface)
+                            .foregroundStyle(WCColors.textPrimary)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12)
+                                    .stroke(WCColors.border, lineWidth: 1)
+                            )
                         }
-                        .padding()
-                        .background(Color.accentColor)
-                        .foregroundStyle(.white)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                    }
-                    .disabled(isLoading || email.isEmpty || password.isEmpty)
+                        .disabled(isAnyLoading)
 
-                    HStack {
-                        line
-                        Text("或")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                        line
-                    }
-
-                    Button(action: handleGoogleLogin) {
-                        HStack(spacing: 8) {
-                            Spacer()
-                            if isLoading {
-                                ProgressView()
-                                    .tint(.primary)
-                            } else {
-                                Image(systemName: "g.circle.fill")
-                                    .font(.title3)
-                                Text("使用 Google 登录")
+                        Button {
+                            showingRegisterSheet = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text("还没有账号？")
+                                    .foregroundStyle(WCColors.textSecondary)
+                                Text("立即注册")
                                     .bold()
+                                    .foregroundStyle(WCColors.primaryAccent)
                             }
-                            Spacer()
+                            .font(.subheadline)
+                            .frame(maxWidth: .infinity, minHeight: 44)
                         }
-                        .padding()
-                        .background(Color(uiColor: .secondarySystemGroupedBackground))
-                        .foregroundStyle(.primary)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12)
-                                .stroke(Color(uiColor: .separator), lineWidth: 1)
-                        )
-                    }
-                    .disabled(isLoading)
+                        .disabled(isAnyLoading)
+                        .accessibilityIdentifier("login.register")
 
-                    Button {
-                        showingRegisterSheet = true
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text("还没有账号？")
-                                .foregroundStyle(.secondary)
-                            Text("立即注册")
-                                .bold()
-                                .foregroundStyle(Color.accentColor)
+                        Button("快速体验（演示账单数据）") {
+                            Task {
+                                await appState.loadDemoData()
+                            }
                         }
-                        .font(.footnote)
-                        .padding(.top, 4)
+                        .font(.subheadline)
+                        .foregroundStyle(WCColors.textSecondary)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .disabled(isAnyLoading)
                     }
-                    .disabled(isLoading)
-                    .accessibilityIdentifier("login.register")
+                    .padding(.horizontal)
 
-                    Button("快速体验（演示账单数据）") {
-                        Task {
-                            await appState.loadDemoData()
-                        }
-                    }
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 4)
+                    Spacer(minLength: 24)
                 }
-                .padding(.horizontal)
-
-                Spacer()
-                Spacer()
+                .padding()
+                .wcReadableContainer(maxWidth: 480)
             }
-            .padding()
-            .background(Color(uiColor: .systemGroupedBackground))
+            .scrollDismissesKeyboard(.interactively)
+            .background(WCColors.canvas.ignoresSafeArea())
             .sheet(isPresented: $showingRegisterSheet) {
                 RegisterView()
             }
@@ -141,12 +167,13 @@ struct LoginView: View {
 
     private var line: some View {
         Rectangle()
-            .fill(Color(uiColor: .separator))
+            .fill(WCColors.border)
             .frame(height: 1)
     }
 
     private func handleLogin() {
-        isLoading = true
+        focusedField = nil
+        isEmailLoading = true
         errorMessage = nil
 
         Task {
@@ -157,7 +184,7 @@ struct LoginView: View {
                 errorMessage = error.localizedDescription
                 HapticManager.error()
             }
-            isLoading = false
+            isEmailLoading = false
         }
     }
 
@@ -178,7 +205,8 @@ struct LoginView: View {
             errorMessage = "无法获取当前窗口，请稍后重试"
             return
         }
-        isLoading = true
+        focusedField = nil
+        isGoogleLoading = true
         errorMessage = nil
 
         Task {
@@ -186,7 +214,7 @@ struct LoginView: View {
                 let result = try await GIDSignIn.sharedInstance.signIn(withPresenting: presenter)
                 guard let idToken = result.user.idToken?.tokenString else {
                     errorMessage = "Google 未返回 ID token，请重试"
-                    isLoading = false
+                    isGoogleLoading = false
                     return
                 }
                 try await appState.loginWithGoogle(idToken: idToken)
@@ -195,7 +223,7 @@ struct LoginView: View {
                 errorMessage = Self.friendlyGoogleError(error)
                 HapticManager.error()
             }
-            isLoading = false
+            isGoogleLoading = false
         }
     }
 

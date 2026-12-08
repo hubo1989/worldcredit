@@ -8,6 +8,7 @@ struct BillAmountOverrideSheetView: View {
 
     @State private var amountText: String
     @State private var isSubmitting: Bool = false
+    @State private var showingResetConfirm: Bool = false
     @State private var errorMessage: String?
 
     init(item: BillDisplayItem, onSave: @escaping (Double?) async throws -> Void) {
@@ -44,32 +45,48 @@ struct BillAmountOverrideSheetView: View {
                 if item.bill.billAmountOverride != nil {
                     Section {
                         Button("恢复原始出账金额", role: .destructive) {
-                            submit(nil)
+                            showingResetConfirm = true
                         }
+                        .disabled(isSubmitting)
                     }
                 }
 
                 if let errorMessage {
                     Section {
                         Text(errorMessage)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(WCColors.dangerInk)
                             .font(.footnote)
                     }
                 }
             }
             .navigationTitle("调整账单金额")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isSubmitting)
+            .wcKeyboardDoneToolbar()
+            .confirmationDialog("恢复原始出账金额？", isPresented: $showingResetConfirm, titleVisibility: .visible) {
+                Button("恢复原始金额", role: .destructive) {
+                    submit(nil)
+                }
+                Button("取消", role: .cancel) {}
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
+                        .disabled(isSubmitting)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
+                    Button {
                         guard let amt = Double(amountText), amt.isFinite, amt >= 0 else {
                             errorMessage = "请输入有效的非负金额"
                             return
                         }
                         submit(amt)
+                    } label: {
+                        if isSubmitting {
+                            ProgressView()
+                        } else {
+                            Text("保存").bold()
+                        }
                     }
                     .disabled(isSubmitting)
                     .accessibilityIdentifier("bill.adjust.save")

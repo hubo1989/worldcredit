@@ -98,10 +98,31 @@ struct BillSmartImportSheet: View {
 
                     switch mode {
                     case .text:
-                        Section("账单短信 / 邮件文本") {
-                            TextEditor(text: $rawText)
-                                .frame(minHeight: 150)
-                                .accessibilityIdentifier("import.textEditor")
+                        Section {
+                            ZStack(alignment: .topLeading) {
+                                if rawText.isEmpty {
+                                    Text("粘贴银行账单短信、邮件正文或消费汇总…")
+                                        .font(.subheadline)
+                                        .foregroundStyle(WCColors.textSecondary)
+                                        .padding(.top, 8)
+                                        .padding(.leading, 4)
+                                        .allowsHitTesting(false)
+                                }
+                                TextEditor(text: $rawText)
+                                    .frame(minHeight: 150)
+                                    .accessibilityIdentifier("import.textEditor")
+                            }
+                            Button {
+                                if let pasted = UIPasteboard.general.string, !pasted.isEmpty {
+                                    rawText = pasted
+                                    HapticManager.selection()
+                                }
+                            } label: {
+                                Label("从剪贴板粘贴", systemImage: "doc.on.clipboard")
+                                    .font(.subheadline)
+                            }
+                        } header: {
+                            Text("账单短信 / 邮件文本")
                         }
                     case .image:
                         Section {
@@ -130,6 +151,7 @@ struct BillSmartImportSheet: View {
                                     } label: {
                                         Image(systemName: "trash")
                                     }
+                                    .accessibilityLabel("移除截图 \(idx + 1)")
                                 }
                             }
                         } footer: {
@@ -161,9 +183,12 @@ struct BillSmartImportSheet: View {
                 }
                 .navigationTitle("智能导入账单")
                 .navigationBarTitleDisplayMode(.inline)
+                .interactiveDismissDisabled(isSubmitting)
+                .wcKeyboardDoneToolbar()
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("取消") { dismiss() }
+                            .disabled(isSubmitting)
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button {
@@ -203,7 +228,10 @@ struct BillSmartImportSheet: View {
         var total = 0
         for (idx, item) in items.prefix(3).enumerated() {
             guard let raw = try? await item.loadTransferable(type: Data.self) else { continue }
-            let normalized = normalizeImageData(raw)
+            // 在后台线程解码压缩大图，避免主线程掉帧
+            let normalized = await Task.detached(priority: .userInitiated) {
+                Self.normalizeImageDataOffMain(raw)
+            }.value
             if normalized.data.count > Self.maxSingleFileBytes {
                 errorMessage = "单张截图不能超过 10MB"
                 return
@@ -218,7 +246,7 @@ struct BillSmartImportSheet: View {
         pickedImages = loaded
     }
 
-    private func normalizeImageData(_ data: Data) -> (data: Data, mime: String, ext: String) {
+    nonisolated private static func normalizeImageDataOffMain(_ data: Data) -> (data: Data, mime: String, ext: String) {
         if let image = UIImage(data: data), let jpeg = image.jpegData(compressionQuality: 0.85) {
             return (jpeg, "image/jpeg", "jpg")
         }

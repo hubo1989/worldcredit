@@ -15,9 +15,11 @@ struct OpportunityCalendarAndRemindersView: View {
     @State private var subTab: SubTab = .reminders
     @State private var selectedHolderId: String?
     @State private var selectedMonthAnchor: Date = Date()
+    @State private var selectedCalendarDay: String?
     @State private var calendarEvents: [OpportunityCalendarEventView] = []
     @State private var reminders: [OpportunityCalendarEventView] = []
     @State private var highlightedEventKey: String?
+    @State private var inFlightEventKeys: Set<String> = []
     @State private var actionError: String?
 
     var body: some View {
@@ -47,7 +49,7 @@ struct OpportunityCalendarAndRemindersView: View {
                     }
 
                     if let err = actionError {
-                        Text(err).font(.caption).foregroundStyle(.red)
+                        Text(err).font(.caption).foregroundStyle(WCColors.dangerInk)
                     }
 
                     switch subTab {
@@ -62,6 +64,7 @@ struct OpportunityCalendarAndRemindersView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
                 .padding(.bottom, 28)
+                .wcReadableContainer()
             }
             .refreshable {
                 _ = await appState.sync()
@@ -182,6 +185,25 @@ struct OpportunityCalendarAndRemindersView: View {
 
     // MARK: - Month Grid Section
 
+    private static let monthTitleFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "yyyy年M月"
+        return df
+    }()
+
+    private static let monthPrefixFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM"
+        return df
+    }()
+
+    private static let yyyymmddFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd"
+        return df
+    }()
+
     private var calendarMonthSection: some View {
         let cal = {
             var c = Calendar(identifier: .gregorian)
@@ -189,18 +211,14 @@ struct OpportunityCalendarAndRemindersView: View {
             return c
         }()
         let monthTitle: String = {
-            let df = DateFormatter()
-            df.dateFormat = "yyyy年M月"
-            df.timeZone = cal.timeZone
-            return df.string(from: selectedMonthAnchor)
+            Self.monthTitleFormatter.timeZone = cal.timeZone
+            return Self.monthTitleFormatter.string(from: selectedMonthAnchor)
         }()
         let monthDates = monthDays(in: selectedMonthAnchor, calendar: cal)
         let eventsByDay = Dictionary(grouping: calendarEvents, by: \.localDateOn)
         let monthPrefix: String = {
-            let df = DateFormatter()
-            df.dateFormat = "yyyy-MM"
-            df.timeZone = cal.timeZone
-            return df.string(from: selectedMonthAnchor)
+            Self.monthPrefixFormatter.timeZone = cal.timeZone
+            return Self.monthPrefixFormatter.string(from: selectedMonthAnchor)
         }()
         let monthEvents = calendarEvents.filter { $0.localDateOn.hasPrefix(monthPrefix) }
 
@@ -209,16 +227,18 @@ struct OpportunityCalendarAndRemindersView: View {
                 Button {
                     selectedMonthAnchor = cal.date(byAdding: .month, value: -1, to: selectedMonthAnchor) ?? selectedMonthAnchor
                 } label: {
-                    Image(systemName: "chevron.left").frame(width: 44, height: 36)
+                    Image(systemName: "chevron.left").frame(width: 44, height: 44)
                 }
+                .accessibilityLabel("上个月")
                 Spacer()
                 Text(monthTitle).font(.headline)
                 Spacer()
                 Button {
                     selectedMonthAnchor = cal.date(byAdding: .month, value: 1, to: selectedMonthAnchor) ?? selectedMonthAnchor
                 } label: {
-                    Image(systemName: "chevron.right").frame(width: 44, height: 36)
+                    Image(systemName: "chevron.right").frame(width: 44, height: 44)
                 }
+                .accessibilityLabel("下个月")
             }
 
             LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 7), spacing: 6) {
@@ -228,27 +248,55 @@ struct OpportunityCalendarAndRemindersView: View {
                 ForEach(Array(monthDates.enumerated()), id: \.offset) { _, dateStr in
                     if let dateStr {
                         let count = eventsByDay[dateStr]?.count ?? 0
+                        let isDaySelected = selectedCalendarDay == dateStr
                         let dayNum = String(dateStr.suffix(2)).replacingOccurrences(of: "^0", with: "", options: .regularExpression)
-                        VStack(spacing: 3) {
-                            Text(dayNum)
-                                .font(.caption.bold())
-                            Circle()
-                                .fill(count > 0 ? WCColors.primaryAccent : .clear)
-                                .frame(width: 6, height: 6)
+                        Button {
+                            HapticManager.selection()
+                            selectedCalendarDay = isDaySelected ? nil : dateStr
+                        } label: {
+                            VStack(spacing: 3) {
+                                Text(dayNum)
+                                    .font(.caption.bold())
+                                    .foregroundStyle(isDaySelected ? Color.white : WCColors.textPrimary)
+                                Circle()
+                                    .fill(count > 0 ? (isDaySelected ? Color.white : WCColors.primaryAccent) : .clear)
+                                    .frame(width: 6, height: 6)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 40)
+                            .background(
+                                isDaySelected ? WCColors.primaryAccent : (count > 0 ? WCColors.primaryAccent.opacity(0.08) : .clear),
+                                in: RoundedRectangle(cornerRadius: 8)
+                            )
                         }
-                        .frame(maxWidth: .infinity, minHeight: 36)
-                        .background(count > 0 ? WCColors.primaryAccent.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: 8))
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(dateStr)\(count > 0 ? "，\(count) 条提醒" : "")")
+                        .accessibilityAddTraits(isDaySelected ? .isSelected : [])
                     } else {
-                        Color.clear.frame(height: 36)
+                        Color.clear.frame(height: 40)
                     }
                 }
             }
             .padding(12)
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+            .background(WCColors.surface, in: RoundedRectangle(cornerRadius: 16))
 
-            if !monthEvents.isEmpty {
+            let visibleMonthEvents = selectedCalendarDay.map { day in
+                monthEvents.filter { $0.localDateOn == day }
+            } ?? monthEvents
+
+            if let day = selectedCalendarDay {
+                HStack {
+                    Text("\(day) 的事件（\(visibleMonthEvents.count) 条）")
+                        .font(.caption.bold())
+                        .foregroundStyle(WCColors.textSecondary)
+                    Spacer()
+                    Button("显示全月") { selectedCalendarDay = nil }
+                        .font(.caption.bold())
+                }
+            }
+
+            if !visibleMonthEvents.isEmpty {
                 LazyVStack(spacing: 10) {
-                    ForEach(monthEvents) { ev in
+                    ForEach(visibleMonthEvents) { ev in
                         eventCard(ev, showReminderActions: !ev.dismissed)
                     }
                 }
@@ -263,12 +311,10 @@ struct OpportunityCalendarAndRemindersView: View {
         let firstWeekday = calendar.component(.weekday, from: start) // 1=Sun,2=Mon...
         let leadingEmpty = firstWeekday == 1 ? 6 : (firstWeekday - 2)
         var slots: [String?] = Array(repeating: nil, count: leadingEmpty)
-        let df = DateFormatter()
-        df.dateFormat = "yyyy-MM-dd"
-        df.timeZone = calendar.timeZone
+        Self.yyyymmddFormatter.timeZone = calendar.timeZone
         for day in range {
             if let d = calendar.date(byAdding: .day, value: day - 1, to: start) {
-                slots.append(df.string(from: d))
+                slots.append(Self.yyyymmddFormatter.string(from: d))
             }
         }
         return slots
@@ -289,7 +335,7 @@ struct OpportunityCalendarAndRemindersView: View {
                 if event.needsReview {
                     Text("需核对")
                         .font(.caption2.bold())
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(WCColors.warningInk)
                 }
                 if event.dismissed {
                     Text("已忽略")
@@ -322,6 +368,7 @@ struct OpportunityCalendarAndRemindersView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
+            let isBusy = inFlightEventKeys.contains(event.eventKey)
             HStack(spacing: 10) {
                 if event.dismissed {
                     Button("恢复提醒") {
@@ -330,6 +377,7 @@ struct OpportunityCalendarAndRemindersView: View {
                     .font(.caption.bold())
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .disabled(isBusy)
                 } else if showReminderActions {
                     Button("延后 1 天") {
                         let until = ISO8601DateFormatter().string(from: Date().addingTimeInterval(86400))
@@ -338,6 +386,7 @@ struct OpportunityCalendarAndRemindersView: View {
                     .font(.caption.bold())
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .disabled(isBusy)
 
                     Button("忽略") {
                         performReminderAction(event, action: "dismiss", untilAt: nil)
@@ -345,11 +394,12 @@ struct OpportunityCalendarAndRemindersView: View {
                     .font(.caption.bold())
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .disabled(isBusy)
                 }
             }
         }
         .padding(14)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(WCColors.surface, in: RoundedRectangle(cornerRadius: 16))
         .overlay(
             RoundedRectangle(cornerRadius: 16)
                 .stroke(highlightedEventKey == event.eventKey ? WCColors.primaryAccent : .clear, lineWidth: 2)
@@ -359,7 +409,10 @@ struct OpportunityCalendarAndRemindersView: View {
     }
 
     private func performReminderAction(_ event: OpportunityCalendarEventView, action: String, untilAt: String?) {
+        guard !inFlightEventKeys.contains(event.eventKey) else { return }
+        inFlightEventKeys.insert(event.eventKey)
         Task {
+            defer { inFlightEventKeys.remove(event.eventKey) }
             do {
                 try await appState.updateOpportunityReminderState(
                     eventKey: event.eventKey,
@@ -371,6 +424,7 @@ struct OpportunityCalendarAndRemindersView: View {
                 HapticManager.selection()
                 await reloadData()
             } catch {
+                HapticManager.error()
                 actionError = error.localizedDescription
             }
         }
@@ -384,10 +438,11 @@ struct OpportunityCalendarAndRemindersView: View {
             Text(title)
                 .font(.caption.bold())
                 .padding(.horizontal, 12)
-                .frame(minHeight: 36)
-                .background(selected ? WCColors.primaryAccent : Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
-                .foregroundStyle(selected ? .white : .primary)
+                .frame(minHeight: 44)
+                .background(selected ? WCColors.primaryAccent : WCColors.surface, in: Capsule())
+                .foregroundStyle(selected ? Color.white : WCColors.textPrimary)
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
