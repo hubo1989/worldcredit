@@ -2570,6 +2570,27 @@ public final class AppState {
         }
     }
 
+    public func forceClearBillDrafts(
+        scope: String = "all",
+        parseStatuses: [String]? = nil,
+        sourceTypes: [String]? = nil
+    ) async throws -> ApiClient.ForceClearDraftsResult {
+        do {
+            let res = try await performWithSilentRefresh {
+                try await self.apiClient.forceClearBillDrafts(
+                    scope: scope,
+                    parseStatuses: parseStatuses,
+                    sourceTypes: sourceTypes
+                )
+            }
+            await refreshBillDrafts(silent: true)
+            return res
+        } catch {
+            await refreshBillDrafts(silent: true)
+            throw error
+        }
+    }
+
     public func batchRetryParseDrafts(draftIds: [String]) async throws -> ApiClient.BatchRetryDraftsResult {
         var succeededIds: [String] = []
         var failed: [ApiClient.BatchRetryFailure] = []

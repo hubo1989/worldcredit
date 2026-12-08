@@ -311,6 +311,13 @@ export const RPC_REGISTRY: Record<string, Record<string, RpcEntry>> = {
       bindUser: 1,
       memberGuard: (args, ctx) => assertDraftsAccess(args[0], ctx),
     },
+    forceClearBillDrafts: {
+      impl: billDraftsServer.forceClearBillDrafts,
+      bindUser: 1,
+      memberGuard: async (_args, ctx) => {
+        if (!ctx.userId) throw new MemberScopeError('未登录或缺少用户身份')
+      },
+    },
     batchRetryParseDrafts: {
       impl: billDraftsServer.batchRetryParseDrafts,
       bindUser: 1,

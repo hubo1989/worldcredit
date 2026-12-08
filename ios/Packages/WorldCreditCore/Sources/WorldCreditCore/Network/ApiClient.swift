@@ -1362,6 +1362,36 @@ public final class ApiClient: @unchecked Sendable {
         try await rpc(module: "billDrafts", function: "batchDiscardBillDrafts", args: [AnyCodable(draftIds)])
     }
 
+    public struct ForceClearDraftsResult: Decodable, Sendable, Equatable {
+        public let clearedCount: Int
+        public let remainingDraftCount: Int
+
+        enum CodingKeys: String, CodingKey {
+            case clearedCount = "cleared_count"
+            case remainingDraftCount = "remaining_draft_count"
+        }
+
+        public init(clearedCount: Int, remainingDraftCount: Int) {
+            self.clearedCount = clearedCount
+            self.remainingDraftCount = remainingDraftCount
+        }
+    }
+
+    public func forceClearBillDrafts(
+        scope: String = "all",
+        parseStatuses: [String]? = nil,
+        sourceTypes: [String]? = nil
+    ) async throws -> ForceClearDraftsResult {
+        var body: [String: Any] = ["scope": scope]
+        if let parseStatuses { body["parse_statuses"] = parseStatuses }
+        if let sourceTypes { body["source_types"] = sourceTypes }
+        return try await rpc(
+            module: "billDrafts",
+            function: "forceClearBillDrafts",
+            args: [AnyCodable(body)]
+        )
+    }
+
     public func batchRetryParseDrafts(draftIds: [String]) async throws -> BatchRetryDraftsResult {
         try await rpc(module: "billDrafts", function: "batchRetryParseDrafts", args: [AnyCodable(draftIds)])
     }

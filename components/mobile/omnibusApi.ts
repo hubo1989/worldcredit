@@ -296,6 +296,34 @@ export function batchDiscardBillDrafts(
   )
 }
 
+export type ForceClearDraftsScope =
+  | 'all'
+  | 'parse_failed'
+  | 'needs_password'
+  | 'ready'
+  | 'legacy_ledger'
+
+export interface ForceClearDraftsInput {
+  scope?: ForceClearDraftsScope
+  parse_statuses?: Array<'ready' | 'needs_password' | 'parse_failed'>
+  source_types?: Array<'email' | 'pdf' | 'image' | 'text' | 'share_ios' | 'legacy_ledger'>
+}
+
+export interface ForceClearDraftsResult {
+  cleared_count: number
+  remaining_draft_count: number
+}
+
+export function forceClearBillDrafts(
+  input: ForceClearDraftsInput = {}
+): Promise<ForceClearDraftsResult> {
+  return callRpc<RpcFn<[ForceClearDraftsInput], ForceClearDraftsResult>>(
+    'billDrafts',
+    'forceClearBillDrafts',
+    input
+  )
+}
+
 export function batchRetryParseDrafts(
   draftIds: string[]
 ): Promise<{ succeeded_ids: string[]; failed: Array<{ id: string; error: string }> }> {

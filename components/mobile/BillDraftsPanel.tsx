@@ -21,6 +21,7 @@ import {
   batchRetryParseDrafts,
   confirmBillImportDraftWithOptions,
   extractDuplicateBillDetails,
+  forceClearBillDrafts,
   formatAttributionLabel,
   formatDraftAmount,
   getDraftAttachmentPreviewUrl,
@@ -30,10 +31,19 @@ import {
   type BillDraftPayload,
   type BillImportDraftOmnibus,
   type DuplicateBillDetails,
+  type ForceClearDraftsScope,
 } from './omnibusApi'
 
 type DraftItem = BillImportDraftOmnibus
 type DraftFilterTab = 'all' | 'ready' | 'parse_failed' | 'needs_password'
+
+const FORCE_CLEAR_SCOPE_LABELS: Record<ForceClearDraftsScope, string> = {
+  all: '清空全部待处理草稿',
+  ready: '仅清除「待确认」草稿',
+  parse_failed: '仅清除「解析失败」草稿',
+  needs_password: '仅清除「待输入密码」草稿',
+  legacy_ledger: '仅清除「历史账本迁入」草稿',
+}
 
 interface CardSelectOption {
   id: string
@@ -115,6 +125,7 @@ export function BillDraftsPanel({
     details: DuplicateBillDetails
   } | null>(null)
   const [confirmBatchDiscardIds, setConfirmBatchDiscardIds] = useState<string[] | null>(null)
+  const [forceClearScope, setForceClearScope] = useState<ForceClearDraftsScope | null>(null)
 
   const reload = useCallback(async () => {
     try {
@@ -196,6 +207,46 @@ export function BillDraftsPanel({
     () => selectedList.filter(d => d.parse_status === 'parse_failed').map(d => d.id),
     [selectedList]
   )
+
+  const legacyLedgerCount = useMemo(
+    () => drafts.filter(d => d.source_type === 'legacy_ledger').length,
+    [drafts]
+  )
+
+  const forceClearTargets = useMemo(() => {
+    if (!forceClearScope) return []
+    switch (forceClearScope) {
+      case 'all':
+        return drafts
+      case 'legacy_ledger':
+        return drafts.filter(d => d.source_type === 'legacy_ledger')
+      case 'ready':
+      case 'parse_failed':
+      case 'needs_password':
+        return drafts.filter(d => (d.parse_status ?? 'ready') === forceClearScope)
+    }
+  }, [drafts, forceClearScope])
+
+  const forceClearBreakdown = useMemo(() => {
+    let ready = 0
+    let needsPassword = 0
+    let parseFailed = 0
+    let legacyLedger = 0
+    for (const d of forceClearTargets) {
+      const st = d.parse_status ?? 'ready'
+      if (st === 'needs_password') needsPassword++
+      else if (st === 'parse_failed') parseFailed++
+      else ready++
+      if (d.source_type === 'legacy_ledger') legacyLedger++
+    }
+    return {
+      total: forceClearTargets.length,
+      ready,
+      needs_password: needsPassword,
+      parse_failed: parseFailed,
+      legacy_ledger: legacyLedger,
+    }
+  }, [forceClearTargets])
 
   if (!sortedDrafts.length && !batchNotice) return null
 
@@ -282,6 +333,30 @@ export function BillDraftsPanel({
         skipped > 0
           ? `已清理 ${discarded} 条，跳过 ${skipped} 条已处理草稿`
           : `已清理 ${discarded} 条草稿`
+      )
+      setSelectedIds(new Set())
+      setSelectionMode(false)
+      onChanged?.()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      await reload()
+      setBusy(false)
+    }
+  }
+
+  const handleForceClear = async (scope: ForceClearDraftsScope) => {
+    setForceClearScope(null)
+    setBusy(true)
+    setError(null)
+    setBatchNotice(null)
+    try {
+      const res = await forceClearBillDrafts({ scope })
+      const cleared = res?.cleared_count ?? 0
+      setBatchNotice(
+        cleared > 0
+          ? `已强制清除 ${cleared} 条草稿`
+          : '没有需要强制清除的草稿'
       )
       setSelectedIds(new Set())
       setSelectionMode(false)
@@ -738,6 +813,35 @@ export function BillDraftsPanel({
             </div>
           )
         })}
+
+        {/* 次级危险操作区：强制清除草稿（不限状态与 200 条上限） */}
+        {drafts.length > 0 && (
+          <div className='mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-d-border pt-3'>
+            <span className='text-[11px] text-d-muted'>
+              危险操作：强制清除积压或异常草稿（不影响正式账单）
+            </span>
+            <div className='flex flex-wrap items-center gap-1.5'>
+              {filterTab !== 'all' && filteredDrafts.length > 0 && (
+                <button
+                  type='button'
+                  disabled={busy}
+                  onClick={() => setForceClearScope(filterTab)}
+                  className='rounded-lg border border-d-danger/40 bg-d-danger-soft/60 px-2.5 py-1 text-[11px] font-semibold text-d-danger-ink hover:bg-d-danger-soft disabled:opacity-40'
+                >
+                  强制清除当前分类 ({filteredDrafts.length})
+                </button>
+              )}
+              <button
+                type='button'
+                disabled={busy}
+                onClick={() => setForceClearScope('all')}
+                className='rounded-lg border border-d-danger/50 bg-d-danger-soft px-2.5 py-1 text-[11px] font-semibold text-d-danger-ink hover:opacity-90 disabled:opacity-40'
+              >
+                强制清除草稿 ({drafts.length})
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       <BillDraftEditForm
@@ -915,6 +1019,74 @@ export function BillDraftsPanel({
         <p className='text-[13px] leading-5 text-d-muted'>
           将清理 {confirmBatchDiscardIds?.length ?? 0} 份草稿，清理后无法恢复。确定继续？
         </p>
+      </ConfirmDialog>
+
+      {/* 强制清除草稿强二次确认 */}
+      <ConfirmDialog
+        open={forceClearScope !== null}
+        title='强制清除草稿'
+        onClose={() => !busy && setForceClearScope(null)}
+        actions={
+          <>
+            <Button variant='ghost' size='sm' disabled={busy} onClick={() => setForceClearScope(null)}>
+              取消
+            </Button>
+            <Button
+              variant='danger'
+              size='sm'
+              disabled={busy || forceClearBreakdown.total === 0}
+              onClick={() => forceClearScope && void handleForceClear(forceClearScope)}
+            >
+              确认强制清除 ({forceClearBreakdown.total})
+            </Button>
+          </>
+        }
+      >
+        {forceClearScope && (
+          <div className='flex flex-col gap-2.5 text-[13px] leading-5'>
+            <div className='flex flex-wrap gap-1.5'>
+              {(
+                [
+                  'all',
+                  ...(filterTab !== 'all' ? [filterTab] : []),
+                  ...(legacyLedgerCount > 0 ? (['legacy_ledger'] as const) : []),
+                ] as ForceClearDraftsScope[]
+              )
+                .filter((scope, idx, arr) => arr.indexOf(scope) === idx)
+                .map(scope => {
+                  const active = forceClearScope === scope
+                  return (
+                    <button
+                      key={scope}
+                      type='button'
+                      onClick={() => setForceClearScope(scope)}
+                      className={
+                        'rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors ' +
+                        (active
+                          ? 'border-d-danger bg-d-danger-soft text-d-danger-ink'
+                          : 'border-d-border bg-d-subtle text-d-muted hover:text-d-text')
+                      }
+                    >
+                      {FORCE_CLEAR_SCOPE_LABELS[scope]}
+                    </button>
+                  )
+                })}
+            </div>
+            <p className='font-semibold text-d-text'>
+              即将强制清除 {forceClearBreakdown.total} 条草稿：
+            </p>
+            <p className='rounded-xl border border-d-border bg-d-bg px-3 py-2 text-[12px] text-d-muted'>
+              含 {forceClearBreakdown.ready} 条待确认、{forceClearBreakdown.needs_password} 条待解锁、
+              {forceClearBreakdown.parse_failed} 条解析失败
+              {forceClearBreakdown.legacy_ledger > 0
+                ? `（其中 ${forceClearBreakdown.legacy_ledger} 条来自历史账本迁入）`
+                : ''}
+            </p>
+            <p className='text-[12px] text-d-danger-ink'>
+              不会删除已确认入账的正式账单（bills 表与已确认记录不受影响）。清理后无法恢复，确定继续？
+            </p>
+          </div>
+        )}
       </ConfirmDialog>
     </div>
   )

@@ -24,7 +24,11 @@ vi.mock("@/lib/api/bills", () => ({
 }));
 
 import { getBillImportDrafts, updateBillImportDraft } from "@/lib/api/billDrafts";
-import { batchDiscardBillDrafts, batchRetryParseDrafts } from "@/components/mobile/omnibusApi";
+import {
+  batchDiscardBillDrafts,
+  batchRetryParseDrafts,
+  forceClearBillDrafts,
+} from "@/components/mobile/omnibusApi";
 
 vi.mock("@/components/mobile/omnibusApi", async () => {
   const actual = await vi.importActual<typeof import("@/components/mobile/omnibusApi")>(
@@ -34,6 +38,7 @@ vi.mock("@/components/mobile/omnibusApi", async () => {
     ...actual,
     batchDiscardBillDrafts: vi.fn(),
     batchRetryParseDrafts: vi.fn(),
+    forceClearBillDrafts: vi.fn(),
   };
 });
 
@@ -41,6 +46,7 @@ const mockedGetDrafts = vi.mocked(getBillImportDrafts);
 const mockedUpdate = vi.mocked(updateBillImportDraft);
 const mockedBatchDiscard = vi.mocked(batchDiscardBillDrafts);
 const mockedBatchRetry = vi.mocked(batchRetryParseDrafts);
+const mockedForceClear = vi.mocked(forceClearBillDrafts);
 
 function makeDraft(overrides: Partial<BillImportDraft> = {}): BillImportDraft {
   return {
@@ -298,5 +304,85 @@ describe("BillDraftsPanel 状态筛选、批量清理与重试解析", () => {
     });
     expect(await screen.findByText("批量重试完成：成功 1 条")).toBeInTheDocument();
     expect(mockedGetDrafts).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("BillDraftsPanel 强制清除草稿（强二次确认）", () => {
+  it("打开强二次确认弹窗展示分类构成与正式账单保护声明，取消不发请求", async () => {
+    const user = userEvent.setup();
+    mockedGetDrafts.mockResolvedValue([
+      makeDraft({
+        id: "d-ready-1",
+        source_type: "legacy_ledger",
+        parse_status: "ready",
+        parsed_payload: { bank_name: "招商银行", bill_amount: 100, bill_month: "2026-11", due_date: "2026-12-05" },
+      }),
+      makeDraft({
+        id: "d-lock-1",
+        parse_status: "needs_password",
+        parsed_payload: { bank_name: "汇丰银行" },
+      }),
+      makeDraft({
+        id: "d-fail-1",
+        parse_status: "parse_failed",
+        parsed_payload: {},
+      }),
+    ]);
+
+    render(<BillDraftsPanel />);
+    await screen.findByText(/待确认导入草稿 3/);
+
+    await user.click(screen.getByRole("button", { name: "强制清除草稿 (3)" }));
+
+    expect(await screen.findByText("即将强制清除 3 条草稿：")).toBeInTheDocument();
+    expect(screen.getByText(/含 1 条待确认、1 条待解锁、1 条解析失败/)).toBeInTheDocument();
+    expect(screen.getByText(/其中 1 条来自历史账本迁入/)).toBeInTheDocument();
+    expect(screen.getByText(/不会删除已确认入账的正式账单/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "取消" }));
+    expect(mockedForceClear).not.toHaveBeenCalled();
+  });
+
+  it("确认强制清除后调用接口、刷新列表并展示结果反馈；失败时同样强制刷新", async () => {
+    const user = userEvent.setup();
+    const d1 = makeDraft({
+      id: "d-1",
+      source_type: "legacy_ledger",
+      parse_status: "ready",
+      parsed_payload: { bank_name: "招商银行", bill_amount: 100, bill_month: "2026-11", due_date: "2026-12-05" },
+    });
+    const d2 = makeDraft({
+      id: "d-2",
+      parse_status: "parse_failed",
+      parsed_payload: {},
+    });
+
+    mockedGetDrafts
+      .mockResolvedValueOnce([d1, d2])
+      .mockResolvedValueOnce([d1]) // 首次失败后强制刷新
+      .mockResolvedValueOnce([]);  // 第二次成功后刷新为空
+    mockedForceClear
+      .mockRejectedValueOnce(new Error("服务端超时"))
+      .mockResolvedValueOnce({ cleared_count: 1, remaining_draft_count: 0 });
+
+    render(<BillDraftsPanel />);
+    await screen.findByText(/待确认导入草稿 2/);
+
+    // 1. 切换范围并触发一次失败
+    await user.click(screen.getByRole("button", { name: "强制清除草稿 (2)" }));
+    await user.click(screen.getByRole("button", { name: "仅清除「历史账本迁入」草稿" }));
+    await user.click(screen.getByRole("button", { name: "确认强制清除 (1)" }));
+
+    expect(mockedForceClear).toHaveBeenCalledWith({ scope: "legacy_ledger" });
+    expect(await screen.findByText("服务端超时")).toBeInTheDocument();
+    expect(mockedGetDrafts).toHaveBeenCalledTimes(2);
+
+    // 2. 再次强制清除全部并成功
+    await user.click(screen.getByRole("button", { name: "强制清除草稿 (1)" }));
+    await user.click(screen.getByRole("button", { name: "确认强制清除 (1)" }));
+
+    expect(mockedForceClear).toHaveBeenLastCalledWith({ scope: "all" });
+    expect(await screen.findByText("已强制清除 1 条草稿")).toBeInTheDocument();
+    expect(mockedGetDrafts).toHaveBeenCalledTimes(3);
   });
 });

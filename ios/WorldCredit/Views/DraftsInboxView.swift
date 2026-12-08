@@ -9,11 +9,42 @@ struct DraftsInboxView: View {
         case parseFailed = "解析失败"
         case needsPassword = "待输密码"
         var id: String { rawValue }
+
+        var forceClearScope: ForceClearScope {
+            switch self {
+            case .all: return .all
+            case .ready: return .ready
+            case .parseFailed: return .parseFailed
+            case .needsPassword: return .needsPassword
+            }
+        }
+    }
+
+    private enum ForceClearScope: String, CaseIterable, Identifiable {
+        case all = "all"
+        case ready = "ready"
+        case parseFailed = "parse_failed"
+        case needsPassword = "needs_password"
+        case legacyLedger = "legacy_ledger"
+
+        var id: String { rawValue }
+
+        var label: String {
+            switch self {
+            case .all: return "清空全部待处理草稿"
+            case .ready: return "仅清除「待确认」草稿"
+            case .parseFailed: return "仅清除「解析失败」草稿"
+            case .needsPassword: return "仅清除「待输密码」草稿"
+            case .legacyLedger: return "仅清除「历史账本迁入」草稿"
+            }
+        }
     }
 
     @Environment(AppState.self) private var appState
     @State private var showingSmartImport = false
     @State private var pendingBatchDiscardIds: [String]?
+    @State private var showingForceClearSheet = false
+    @State private var forceClearScope: ForceClearScope = .all
     @State private var actionError: String?
     @State private var batchFeedback: String?
     @State private var isBatchWorking = false
@@ -222,6 +253,32 @@ struct DraftsInboxView: View {
                         Text("解析与确认入账需联网写入服务端；确认后自动同步刷新本地账单。")
                     }
                 }
+
+                Section {
+                    if filterTab != .all && !filteredDrafts.isEmpty {
+                        Button(role: .destructive) {
+                            forceClearScope = filterTab.forceClearScope
+                            showingForceClearSheet = true
+                        } label: {
+                            Label("强制清除当前分类 (\(filteredDrafts.count))…", systemImage: "trash.slash")
+                        }
+                        .disabled(isBatchWorking)
+                        .accessibilityIdentifier("drafts.forceClearFiltered")
+                    }
+
+                    Button(role: .destructive) {
+                        forceClearScope = .all
+                        showingForceClearSheet = true
+                    } label: {
+                        Label("强制清除全部草稿 (\(sortedDrafts.count))…", systemImage: "exclamationmark.triangle")
+                    }
+                    .disabled(isBatchWorking)
+                    .accessibilityIdentifier("drafts.forceClearAll")
+                } header: {
+                    Text("危险操作")
+                } footer: {
+                    Text("可按范围强制清除积压或异常草稿（不受 200 条上限限制），不会删除已确认入账的正式账单。")
+                }
             }
         }
         .listStyle(.insetGrouped)
@@ -264,6 +321,9 @@ struct DraftsInboxView: View {
         }
         .sheet(isPresented: $showingSmartImport) {
             BillSmartImportSheet()
+        }
+        .sheet(isPresented: $showingForceClearSheet) {
+            forceClearConfirmationSheet
         }
         .confirmationDialog(
             "批量清理草稿？",
@@ -467,6 +527,112 @@ struct DraftsInboxView: View {
             isSelecting = false
         } catch {
             actionError = "批量重试失败：\(error.localizedDescription)"
+        }
+        isBatchWorking = false
+    }
+
+    private func forceClearTargets(for scope: ForceClearScope) -> [BillImportDraftDTO] {
+        switch scope {
+        case .all:
+            return sortedDrafts
+        case .ready:
+            return sortedDrafts.filter { $0.parseStatus != "parse_failed" && $0.parseStatus != "needs_password" }
+        case .parseFailed:
+            return sortedDrafts.filter { $0.parseStatus == "parse_failed" }
+        case .needsPassword:
+            return sortedDrafts.filter { $0.parseStatus == "needs_password" }
+        case .legacyLedger:
+            return sortedDrafts.filter { $0.sourceType == "legacy_ledger" }
+        }
+    }
+
+    private var availableForceClearScopes: [ForceClearScope] {
+        var scopes: [ForceClearScope] = [.all]
+        if filterTab != .all {
+            scopes.append(filterTab.forceClearScope)
+        }
+        if sortedDrafts.contains(where: { $0.sourceType == "legacy_ledger" }) {
+            scopes.append(.legacyLedger)
+        }
+        return scopes
+    }
+
+    @ViewBuilder
+    private var forceClearConfirmationSheet: some View {
+        let targets = forceClearTargets(for: forceClearScope)
+        let readyCount = targets.filter { $0.parseStatus != "parse_failed" && $0.parseStatus != "needs_password" }.count
+        let lockedCount = targets.filter { $0.parseStatus == "needs_password" }.count
+        let failedCount = targets.filter { $0.parseStatus == "parse_failed" }.count
+        let legacyCount = targets.filter { $0.sourceType == "legacy_ledger" }.count
+
+        NavigationStack {
+            Form {
+                Section("清除范围") {
+                    Picker("清除范围", selection: $forceClearScope) {
+                        ForEach(availableForceClearScopes) { scope in
+                            Text("\(scope.label) (\(forceClearTargets(for: scope).count))")
+                                .tag(scope)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                }
+
+                Section("待清除明细") {
+                    Text("即将强制清除 \(targets.count) 条草稿")
+                        .font(.subheadline.bold())
+                    Text("含 \(readyCount) 条待确认、\(lockedCount) 条待解锁、\(failedCount) 条解析失败" +
+                         (legacyCount > 0 ? "（其中 \(legacyCount) 条来自历史账本迁入）" : ""))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Text("此操作仅丢弃草稿箱中的待处理记录，不会删除已确认入账的正式账单，清理后无法恢复。")
+                        .font(.footnote)
+                        .foregroundStyle(WCColors.dangerInk)
+                }
+
+                Section {
+                    Button(role: .destructive) {
+                        let scope = forceClearScope
+                        showingForceClearSheet = false
+                        Task { await performForceClear(scope) }
+                    } label: {
+                        HStack {
+                            Spacer()
+                            Text("确认强制清除 (\(targets.count))")
+                                .bold()
+                            Spacer()
+                        }
+                    }
+                    .disabled(isBatchWorking || targets.isEmpty)
+                    .accessibilityIdentifier("drafts.confirmForceClear")
+                }
+            }
+            .navigationTitle("强制清除草稿")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") {
+                        showingForceClearSheet = false
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func performForceClear(_ scope: ForceClearScope) async {
+        isBatchWorking = true
+        actionError = nil
+        batchFeedback = nil
+        do {
+            let res = try await appState.forceClearBillDrafts(scope: scope.rawValue)
+            batchFeedback = res.clearedCount > 0
+                ? "已强制清除 \(res.clearedCount) 条草稿"
+                : "没有需要强制清除的草稿"
+            selectedDraftIds.removeAll()
+            isSelecting = false
+        } catch {
+            actionError = "强制清除失败：\(error.localizedDescription)"
         }
         isBatchWorking = false
     }
