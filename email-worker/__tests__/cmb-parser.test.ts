@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import fs from 'node:fs'
 import { isCmbStatement, parseCmbStatement } from '../../lib/email-core/cmb'
+import { parseRawMessage } from '../../lib/email-core/mime'
 import {
   CMB_SINGLE_CARD_SYNTHETIC,
   CMB_MULTI_CARD_SYNTHETIC,
@@ -199,6 +200,46 @@ describe('招商银行账单识别与专用解析器 (Phase 3)', () => {
       expect(sum).toBeGreaterThan(0)
       expect(sum <= (res.bill_amount ?? 0)).toBe(true)
       expect(subtotals.every((x) => /^\d{4}$/.test(x.card_last4) && x.currency === 'CNY')).toBe(true)
+    })
+  })
+
+  describe('HTML 表格转 Markdown 后兼容招行解析器', () => {
+    it('HTML 表格经过 parseRawMessage 转为 | 分隔后仍可正确提取金额与分卡小计', () => {
+      const html = [
+        '<p>尊敬的王小明先生，您好！以下是您的个人消费卡账户08月账单</p>',
+        '<p>您2026年08月信用卡账单已出，最后还款日(Payment Due Date)09月15日</p>',
+        '<table>',
+        '<tr><td>信用额度 Credit Limit</td><td>&yen; 80,000.00</td></tr>',
+        '<tr><td>本期应还金额 New Balance</td><td>&yen; 18,888.88</td></tr>',
+        '<tr><td>最低还款额 Min. Payment</td><td>&yen; 1,888.88</td></tr>',
+        '</table>',
+        '<table>',
+        '<tr><th>交易日</th><th>记账日</th><th>交易摘要</th><th>人民币金额</th><th>卡号末四位</th></tr>',
+        '<tr><td colspan="5">消费</td></tr>',
+        '<tr><td>0720</td><td>0721</td><td>阳光生活超市</td><td>&yen; 15,000.00</td><td>6688</td></tr>',
+        '<tr><td>0722</td><td>0723</td><td>餐饮消费</td><td>&yen; 3,888.88</td><td>6688</td></tr>',
+        '</table>',
+        '<p>上述交易摘要中的商户名称仅供您参考</p>',
+      ].join('')
+
+      const rawMsg = new TextEncoder().encode([
+        'From: bill@cmbchina.com',
+        'Subject: 个人消费卡账户08月账单',
+        'Content-Type: text/html; charset="utf-8"',
+        '',
+        html,
+      ].join('\r\n'))
+
+      const parsedRaw = parseRawMessage(rawMsg)
+      expect(parsedRaw.text).toContain('信用额度 Credit Limit | ¥ 80,000.00')
+      const res = parseCmbStatement(parsedRaw.text)
+      expect(res.bill_month).toBe('2026-08')
+      expect(res.due_date).toBe('2026-09-15')
+      expect(res.credit_limit).toBe(80000)
+      expect(res.bill_amount).toBe(18888.88)
+      expect(res.min_payment).toBe(1888.88)
+      expect(res.card_last4).toBe('6688')
+      expect(res.card_subtotals).toEqual([{ card_last4: '6688', amount: 18888.88, currency: 'CNY' }])
     })
   })
 })

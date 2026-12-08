@@ -242,8 +242,9 @@ async function parseGroup(
   return parseMultimodalStatement({
     config, userId: base.userId, db: base.db, secret: base.secret, holderId: holder?.holderId,
     bankId: pdf && base.secret ? await guessedBankId(base.db, context) : undefined, context,
-    text: message.text, fromEmail: message.from, subject: message.subject, pdf,
-    images: pdf ? undefined : files, imagesBinding: base.imagesBinding,
+    text: message.text, fromEmail: message.from, subject: message.subject, date: message.date,
+    attachmentNames: files.map(file => file.filename).filter(Boolean),
+    pdf, images: pdf ? undefined : files, imagesBinding: base.imagesBinding,
   })
 }
 

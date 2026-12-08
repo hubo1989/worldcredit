@@ -20,8 +20,8 @@ export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
 export const MAX_TOTAL_ATTACHMENT_BYTES = 20 * 1024 * 1024
 /** multipart 嵌套深度上限：畸形邮件可能自指，防止无限递归。 */
 const MAX_MULTIPART_DEPTH = 12
-/** 交给 LLM 的正文上限，沿用旧实现的 8000 字，避免 token 成本随附件数量爆炸。 */
-const MAX_BODY_CHARS = 8000
+/** 交给 LLM 的正文上限，与下游 parseMultimodalStatement 的 16_000 对齐，避免尾部汇总被截断。 */
+export const MAX_BODY_CHARS = 16_000
 /** 正文长到一定程度才值得做空白压缩；短正文保持原样更可读。 */
 const TEXT_COLLAPSE_LIMIT = 256 * 1024
 
@@ -403,36 +403,91 @@ export function extractHeaderDisplayName(value: string | null | undefined): stri
 /** 匹配「带 display:none / visibility:hidden 的元素及其内容」的单层正则。 */
 const HIDDEN_ELEMENT_RE = /<(\w+)[^>]*style\s*=\s*["'][^"']*(?:display\s*:\s*none|visibility\s*:\s*hidden)[^"']*["'][^>]*>[\s\S]*?<\/\1\s*>/gi
 
+/** 常见命名 HTML 实体解码表（货币与标点）。 */
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+  nbsp: ' ',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  yen: '¥',
+  euro: '€',
+  pound: '£',
+  cent: '¢',
+  curren: '¤',
+  ndash: '–',
+  mdash: '—',
+  minus: '−',
+  lsquo: "'",
+  rsquo: "'",
+  ldquo: '"',
+  rdquo: '"',
+  hellip: '...',
+  times: '×',
+  plusmn: '±',
+  bull: '•',
+  middot: '·',
+  copy: '©',
+  reg: '®',
+  trade: '™',
+}
+
+function decodeHtmlEntities(text: string): string {
+  return text
+    .replace(/&#x([0-9a-fA-F]+);/g, (match, hex: string) => {
+      const code = parseInt(hex, 16)
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match
+    })
+    .replace(/&#(\d+);/g, (match, dec: string) => {
+      const code = Number(dec)
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match
+    })
+    .replace(/&([a-zA-Z]+);/g, (match, name: string) => {
+      if (name.toLowerCase() === 'amp') return '&'
+      return NAMED_HTML_ENTITIES[name.toLowerCase()] ?? match
+    })
+}
+
 /**
- * Very naive HTML tag stripper.
- *
- * 解析用的是「浏览器可见内容」口径，两类不可见内容必须先剔除，否则会污染解析：
- *   1. HTML 注释——邮储 0726 把整段 2025-04 旧模板（含 ¥106.25、2025年04月27日）
- *      包在 <!-- --> 里，浏览器不渲染，但去标签后旧日期会混进正文，AI 从混合
- *      文本里抽日期必然抽错；
- *   2. display:none / visibility:hidden 的元素——同属不可见，尽力按标签配对删块
- *      （单层；嵌套同标签的隐藏块多删一轮，循环到长度稳定为止）。
+ * 结构化 HTML 转纯文本/Markdown：
+ * - 剔除注释、display:none / visibility:hidden 隐藏块、style/script；
+ * - 保留 <tr> 与块级标签（<p>/<br>/<div>/<li>/<h1-6>）的换行；
+ * - <td>/<th> 之间以 ` | ` 分隔，保留多列与双币种表格对齐；
+ * - 解码十六进制 &#x...;、十进制 &#...; 与常见货币/标点命名实体。
  */
-function stripHtml(html: string): string {
-  let cleaned = html
-    .replace(/<!--[\s\S]*?-->/g, ' ')
+export function stripHtml(html: string): string {
+  let cleaned = html.replace(/<!--[\s\S]*?-->/g, ' ')
   for (let i = 0; i < 5; i++) {
     const next = cleaned.replace(HIDDEN_ELEMENT_RE, ' ')
     if (next.length === cleaned.length) break
     cleaned = next
   }
-  return cleaned
+
+  // 使用私有区字符作为单元格分隔符，避免误伤正文里的原生 `|`
+  const CELL_SEP = '\uE000'
+  const structured = cleaned
     .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, ' ')
     .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:td|th)\s*>/gi, CELL_SEP)
+    .replace(/<\/(?:tr|p|div|li|h[1-6]|section|article|header|footer|blockquote)\s*>/gi, '\n')
+    .replace(/<(?:tr|p|div|li|h[1-6]|section|article|header|footer|blockquote)(?:\s[^>]*)?>/gi, '\n')
     .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
-    .replace(/\s{2,}/g, ' ')
-    .trim()
+
+  const decoded = decodeHtmlEntities(structured)
+    .replace(/\r\n?/g, '\n')
+    .replace(/[ \t\u00a0]+/g, ' ')
+
+  const lines = decoded.split('\n').map(line =>
+    line
+      .replace(/\uE000/g, ' | ')
+      .replace(/(?:\s*\|\s*){2,}/g, ' | ')
+      .replace(/^\s*\|\s*|\s*\|\s*$/g, '')
+      .replace(/ {2,}/g, ' ')
+      .trim(),
+  )
+
+  return lines.filter(Boolean).join('\n')
 }
 
 // ─── multipart 切分 ───────────────────────────────────────────────────────────
@@ -608,9 +663,87 @@ function walk(header: HeaderInfo, body: Uint8Array, ctx: WalkContext, depth: num
   }
 }
 
+const HTML_PLACEHOLDER_RE = /(?:view\s+(?:this\s+)?(?:email\s+)?in\s+(?:your\s+)?(?:html|browser|web)|use\s+(?:an?\s+)?html\s+client|网页版查看|浏览器(?:中)?打开|使用\s*html|请使用支持\s*html|查看网页版)/i
+const BILL_WINDOW_SIGNAL_RE = /(?:应还|还款|账单|额度|最低|本期|上期|利息|分期|消费|总计|合计|余额|币种|卡号|尾号|statement|balance|payment|due|minimum|credit\s*limit|amount|total|currency|card|USD|CNY|RMB|HKD|EUR|GBP|JPY|[¥￥$€£]|\d{1,3}(?:,\d{3})*(?:\.\d{2})|\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2})/i
+
+/**
+ * 智能选择 text/plain 与 text/html：
+ * 当 text/plain 过短、含 HTML 查看占位语、或缺少数字特征而 text/html 信息更完整时，改用处理后的 text/html。
+ */
+function selectBestBodyText(plain: string | undefined, html: string | undefined): string {
+  const plainTrim = plain?.trim() ?? ''
+  const htmlStripped = html ? stripHtml(html).trim() : ''
+  if (!plainTrim) return htmlStripped
+  if (!htmlStripped) return plainTrim
+
+  if (HTML_PLACEHOLDER_RE.test(plainTrim) && (htmlStripped.length > plainTrim.length || htmlStripped.length >= 20)) {
+    return htmlStripped
+  }
+  if (plainTrim.length < 200) {
+    const plainHasDigits = /\d/.test(plainTrim)
+    const htmlHasDigits = /\d/.test(htmlStripped)
+    if (!plainHasDigits && htmlHasDigits && htmlStripped.length > plainTrim.length) {
+      return htmlStripped
+    }
+    if (htmlStripped.length >= Math.max(200, plainTrim.length * 2)) {
+      return htmlStripped
+    }
+  }
+  return plainTrim
+}
+
+/**
+ * 智能窗口裁剪：保留「前部摘要 + 命中账单关键词/金额/日期段落 + 尾部汇总」，
+ * 避免机械截断尾部汇总区。
+ */
+export function windowBodyText(text: string, maxChars = MAX_BODY_CHARS): string {
+  if (text.length <= maxChars) return text
+
+  const headBudget = Math.floor(maxChars * 0.25)
+  const tailBudget = Math.floor(maxChars * 0.25)
+  const marker = '\n...\n'
+
+  // 单行超长文本无换行可切时，直接保留首尾
+  if (!text.includes('\n')) {
+    const half = Math.floor((maxChars - marker.length) / 2)
+    return text.slice(0, half) + marker + text.slice(-(maxChars - half - marker.length))
+  }
+
+  let headEnd = text.lastIndexOf('\n', headBudget)
+  if (headEnd <= 0) headEnd = headBudget
+  let tailStart = text.indexOf('\n', text.length - tailBudget)
+  if (tailStart === -1 || tailStart <= headEnd) tailStart = text.length - tailBudget
+
+  const head = text.slice(0, headEnd).trimEnd()
+  const tail = text.slice(tailStart).trimStart()
+  const middleBudget = maxChars - head.length - tail.length - marker.length * 2
+
+  if (middleBudget <= 40) {
+    const avail = maxChars - marker.length
+    const h = Math.floor(avail / 2)
+    return text.slice(0, h) + marker + text.slice(-(avail - h))
+  }
+
+  const middleLines = text.slice(headEnd, tailStart).split('\n')
+  const selected: string[] = []
+  let used = 0
+  for (const line of middleLines) {
+    const trimmed = line.trim()
+    if (!trimmed || !BILL_WINDOW_SIGNAL_RE.test(trimmed)) continue
+    const addLen = trimmed.length + (selected.length > 0 ? 1 : 0)
+    if (used + addLen > middleBudget) continue
+    selected.push(trimmed)
+    used += addLen
+  }
+
+  const middle = selected.join('\n')
+  const assembled = middle ? `${head}${marker}${middle}${marker}${tail}` : `${head}${marker}${tail}`
+  return assembled.length <= maxChars ? assembled : assembled.slice(0, maxChars)
+}
+
 function finalizeText(text: string): string {
   if (text.length > TEXT_COLLAPSE_LIMIT) text = text.slice(0, TEXT_COLLAPSE_LIMIT)
-  return text.slice(0, MAX_BODY_CHARS)
+  return windowBodyText(text, MAX_BODY_CHARS)
 }
 
 /**
@@ -625,7 +758,7 @@ export function parseRawMessage(raw: Uint8Array): ParsedRawMessage {
 
   const plain = ctx.texts.find(t => !t.isHtml)
   const html = ctx.texts.find(t => t.isHtml)
-  const text = plain ? plain.text : html ? stripHtml(html.text) : ''
+  const text = selectBestBodyText(plain?.text, html?.text)
 
   const headers: RawHeaders = {
     from: top.fields.get('from') ?? null,

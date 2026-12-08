@@ -1,5 +1,13 @@
 import { describe, it, expect } from 'vitest'
-import { decodeMimeHeaderValue, extractAttachments, extractHeaderDisplayName, parseRawMessage } from '../../lib/email-core/mime'
+import {
+  decodeMimeHeaderValue,
+  extractAttachments,
+  extractHeaderDisplayName,
+  MAX_BODY_CHARS,
+  parseRawMessage,
+  stripHtml,
+  windowBodyText,
+} from '../../lib/email-core/mime'
 
 const enc = (s: string) => new TextEncoder().encode(s)
 
@@ -265,5 +273,102 @@ describe('parseRawMessage: HTML 不可见内容剔除（邮储 0726 回归）', 
     expect(parsed.text).toContain('本期应还 ¥12.34')
     expect(parsed.text).not.toContain('2025-04-27')
     expect(parsed.text).not.toContain('99.99')
+  })
+})
+
+describe('parseRawMessage: text/plain vs text/html 智能选择、表格保真与智能窗口裁剪', () => {
+  it('text/plain 仅含 HTML 查看占位语时自动切换为 text/html', () => {
+    const parsed = parseRawMessage(
+      raw([
+        'From: statement@bank.example',
+        'Subject: Monthly Statement',
+        'Content-Type: multipart/alternative; boundary="ALT"',
+        '',
+        '--ALT',
+        'Content-Type: text/plain; charset="utf-8"',
+        '',
+        'Please view this email in HTML or 网页版查看您的账单。',
+        '--ALT',
+        'Content-Type: text/html; charset="utf-8"',
+        '',
+        '<div>本期应还金额：&yen;3,456.78</div><table><tr><th>币种</th><th>本期应还</th></tr><tr><td>CNY</td><td>3,456.78</td></tr></table>',
+        '--ALT--',
+        '',
+      ])
+    )
+    expect(parsed.text).toContain('本期应还金额：¥3,456.78')
+    expect(parsed.text).toContain('币种 | 本期应还')
+    expect(parsed.text).toContain('CNY | 3,456.78')
+  })
+
+  it('text/plain 过短且缺少数字特征而 text/html 含完整账单时改用 text/html', () => {
+    const parsed = parseRawMessage(
+      raw([
+        'Content-Type: multipart/alternative; boundary="ALT2"',
+        '',
+        '--ALT2',
+        'Content-Type: text/plain; charset="utf-8"',
+        '',
+        '尊敬的客户，您的电子账单已送达。',
+        '--ALT2',
+        'Content-Type: text/html; charset="utf-8"',
+        '',
+        '<p>账单日：2026-11-05</p><p>本期应还：USD 1,200.50</p>',
+        '--ALT2--',
+        '',
+      ])
+    )
+    expect(parsed.text).toContain('账单日：2026-11-05')
+    expect(parsed.text).toContain('本期应还：USD 1,200.50')
+  })
+
+  it('stripHtml 保留双币种表格对齐、块级换行与十六进制/货币实体解码', () => {
+    const html = [
+      '<p>尊敬的持卡人：</p>',
+      '<ul><li>账单月：2026-11</li><li>还款日：2026-12-05</li></ul>',
+      '<table>',
+      '<tr><th>币种</th><th>本期应还</th><th>最低还款</th></tr>',
+      '<tr><td>人民币 CNY</td><td>&yen;12,345.67</td><td>&#xa5;1,234.56</td></tr>',
+      '<tr><td>欧元 EUR</td><td>&euro;890.12</td><td>&pound;100.00 &mdash; 备注&#x4E2D;&#x6587;</td></tr>',
+      '</table>',
+      '<div>尾部提示<br/>请按时还款&hellip;</div>',
+    ].join('')
+
+    const out = stripHtml(html)
+    const lines = out.split('\n')
+    expect(lines).toContain('尊敬的持卡人：')
+    expect(lines).toContain('账单月：2026-11')
+    expect(lines).toContain('币种 | 本期应还 | 最低还款')
+    expect(lines).toContain('人民币 CNY | ¥12,345.67 | ¥1,234.56')
+    expect(lines).toContain('欧元 EUR | €890.12 | £100.00 — 备注中文')
+    expect(lines).toContain('尾部提示')
+    expect(lines).toContain('请按时还款...')
+  })
+
+  it('MAX_BODY_CHARS 为 16_000，超长正文保留前部摘要、中间关键金额/日期段与尾部汇总', () => {
+    expect(MAX_BODY_CHARS).toBe(16_000)
+
+    const fillerLine = '这是一段很长的普通营销推广与免责声明文字，不包含任何账单数字特征。'.repeat(3)
+    const middleBlocks = Array.from({ length: 260 }, (_, idx) =>
+      idx === 120
+        ? '2026-11-18 重要分期调整 本期新增消费 CNY 2,345.67'
+        : `${fillerLine}`
+    )
+    const longText = [
+      '尊敬的李四先生，以下是您 2026年11月 信用卡电子对账单',
+      ...middleBlocks,
+      '=== 尾部汇总 ===',
+      '本期应还金额 New Balance: CNY 9,876.54',
+      '最后还款日 Due Date: 2026-12-10',
+    ].join('\n')
+
+    expect(longText.length).toBeGreaterThan(20_000)
+    const windowed = windowBodyText(longText)
+    expect(windowed.length).toBeLessThanOrEqual(16_000)
+    expect(windowed).toContain('尊敬的李四先生')
+    expect(windowed).toContain('2026-11-18 重要分期调整 本期新增消费 CNY 2,345.67')
+    expect(windowed).toContain('=== 尾部汇总 ===')
+    expect(windowed).toContain('本期应还金额 New Balance: CNY 9,876.54')
+    expect(windowed).toContain('最后还款日 Due Date: 2026-12-10')
   })
 })
