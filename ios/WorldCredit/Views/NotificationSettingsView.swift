@@ -139,7 +139,7 @@ struct NotificationSettingsView: View {
             }
 
             Section {
-                Toggle("站外推送通知（Web Push / iOS APNs）", isOn: Binding(
+                Toggle("系统推送通知", isOn: Binding(
                     get: { appState.reminderPreferences.webPushChannelEnabled },
                     set: { enabled in
                         var next = appState.reminderPreferences
@@ -215,6 +215,7 @@ struct NotificationSettingsView: View {
         }
         .listStyle(.insetGrouped)
         .navigationTitle("通知与提醒开关")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 if appState.isSavingReminderPreferences {

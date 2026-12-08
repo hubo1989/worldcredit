@@ -63,8 +63,9 @@ struct DashboardWebView: View {
         case .failed:
             VStack(spacing: 12) {
                 Image(systemName: "wifi.exclamationmark")
-                    .font(.system(size: 32))
+                    .font(.largeTitle)
                     .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
                 Text("页面加载失败")
                     .font(.headline)
                 Text(destination.title + "暂时无法打开，请检查网络后重试")

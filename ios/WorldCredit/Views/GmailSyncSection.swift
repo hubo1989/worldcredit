@@ -145,7 +145,7 @@ struct GmailSyncSection: View {
         }
 
         if let holderId = conn.defaultHolderId, !holderId.isEmpty {
-            let holderName = appState.dashboardHolders.first(where: { $0.id == holderId })?.name ?? holderId
+            let holderName = appState.dashboardHolders.first(where: { $0.id == holderId })?.name ?? "未命名持卡人"
             LabeledContent("默认归属人", value: holderName)
                 .font(.caption)
         }
@@ -246,7 +246,7 @@ struct GmailSyncSection: View {
                 Task { await refreshAll() }
             }
         } else {
-            Text("授权后服务端每日自动从 Gmail 拉取银行账单邮件并进入草稿或账单。仅需只读权限（gmail.readonly），支持连接多个家庭/个人邮箱。")
+            Text("授权后服务端每日自动从 Gmail 拉取银行账单邮件并进入草稿或账单。仅申请邮件只读权限，支持连接多个家庭/个人邮箱。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
@@ -304,7 +304,7 @@ struct GmailSyncSection: View {
                         }
                     }
                 } footer: {
-                    Text("将弹出 Google 账号选择页，仅申请 gmail.readonly 权限。")
+                    Text("将弹出 Google 账号选择页，仅申请邮件只读权限。")
                 }
             }
             .navigationTitle("添加 Gmail 邮箱")
@@ -621,20 +621,27 @@ private struct EditGmailConnectionSheet: View {
                     Section {
                         Text(errorMessage)
                             .font(.footnote)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(WCColors.dangerInk)
                     }
                 }
             }
             .navigationTitle("编辑邮箱配置")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isSaving)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
                         .disabled(isSaving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
+                    Button {
                         Task { await save() }
+                    } label: {
+                        if isSaving {
+                            ProgressView()
+                        } else {
+                            Text("保存").bold()
+                        }
                     }
                     .disabled(isSaving)
                 }

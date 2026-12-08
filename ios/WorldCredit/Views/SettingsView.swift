@@ -247,7 +247,7 @@ struct SettingsView: View {
                     .accessibilityIdentifier("settings.defaultCurrency")
 
                     Toggle("高斯模糊隐私模式", isOn: Binding(
-                        get: { appState.displayConfig.privacyMode },
+                        get: { appState.dashboardPrivacy },
                         set: { newValue in
                             displayFeedbackTrigger += 1
                             let enabled = newValue
@@ -334,13 +334,19 @@ struct SettingsView: View {
                         }
                     ))
 
+                    #if DEBUG
                     Button("测试锁定屏幕") {
                         appState.isLocked = true
                     }
+                    #endif
 
-                    LabeledContent("文件数据保护", value: "CompleteUntilFirstAuth")
-                    LabeledContent("本地数据库", value: "SQLite (GRDB)")
-                    LabeledContent("远程通道", value: "APNs (HTTP/2)")
+                    DisclosureGroup("技术与安全架构") {
+                        LabeledContent("数据加密", value: "首次解锁后系统级加密")
+                        LabeledContent("本地存储", value: "离线优先本地数据库")
+                        LabeledContent("推送通道", value: "Apple 系统推送服务")
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(WCColors.textSecondary)
                 }
 
                 if appState.currentUser?.role == "admin" {
@@ -404,17 +410,28 @@ struct SettingsView: View {
         return options
     }
 
-    private func formatTimestamp(_ iso: String) -> String {
-        // e.g. "2026-10-21T15:00:00.000Z" -> "10-21 23:00"
-        let isoFormatter = ISO8601DateFormatter()
-        isoFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        guard let date = isoFormatter.date(from: iso) ?? ISO8601DateFormatter().date(from: iso) else {
-            return iso
-        }
+    private static let isoFractionalFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    private static let isoStandardFormatter = ISO8601DateFormatter()
+
+    private static let timestampFormatter: DateFormatter = {
         let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
         df.dateFormat = "MM-dd HH:mm"
         df.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
-        return df.string(from: date)
+        return df
+    }()
+
+    private func formatTimestamp(_ iso: String) -> String {
+        // e.g. "2026-10-21T15:00:00.000Z" -> "10-21 23:00"
+        guard let date = Self.isoFractionalFormatter.date(from: iso) ?? Self.isoStandardFormatter.date(from: iso) else {
+            return iso
+        }
+        return Self.timestampFormatter.string(from: date)
     }
 }
 
