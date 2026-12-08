@@ -155,6 +155,60 @@ struct OmnibusImportModelsTests {
         }
     }
 
+    @Test("confirmBillImportDraft 携带原子 patch 时将 patch 与 conflict_resolution 合并进单次 RPC")
+    func confirmBillImportDraftEncodesAtomicPatch() async throws {
+        final class Capture: @unchecked Sendable {
+            var body: [String: Any]?
+        }
+        let capture = Capture()
+        let session = MockNetworkSession { request in
+            #expect(request.url?.path == "/api/rpc/billDrafts/confirmBillImportDraft")
+            if let data = request.httpBody {
+                capture.body = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            }
+            let resJSON = """
+            {"data":{"id":"bill-new-1","card_id":"card-1","bill_month":"2026-10","bill_amount":888.5,"due_date":"2026-11-10","status":"unpaid","created_at":"2026-11-01T00:00:00Z"}}
+            """
+            let res = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "application/json"]
+            )!
+            return (Data(resJSON.utf8), res)
+        }
+        let client = ApiClient(
+            baseURL: URL(string: "https://test.local")!,
+            session: session,
+            token: "session-token",
+            useKeychain: false
+        )
+        let payload = BillDraftPayloadDTO(
+            isBill: true,
+            billMonth: "2026-10",
+            billAmount: 888.5,
+            dueDate: "2026-11-10"
+        )
+        let bill = try await client.confirmBillImportDraft(
+            draftId: "draft-1",
+            conflictResolution: "merge_update",
+            cardId: "card-1",
+            holderId: "holder-1",
+            parsedPayload: payload
+        )
+        #expect(bill.id == "bill-new-1")
+        let args = capture.body?["args"] as? [Any]
+        #expect(args?.count == 2)
+        #expect(args?.first as? String == "draft-1")
+        let opts = args?.last as? [String: Any]
+        #expect(opts?["conflict_resolution"] as? String == "merge_update")
+        let patch = opts?["patch"] as? [String: Any]
+        #expect(patch?["card_id"] as? String == "card-1")
+        #expect(patch?["holder_id"] as? String == "holder-1")
+        let parsed = patch?["parsed_payload"] as? [String: Any]
+        #expect(parsed?["bill_amount"] as? Double == 888.5)
+    }
+
     @Test("密码本 CRUD 与导入偏好接口发送正确的 RPC 与路径")
     func callsVaultAndImportPreferenceEndpoints() async throws {
         final class Capture: @unchecked Sendable {

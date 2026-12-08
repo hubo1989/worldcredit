@@ -430,4 +430,142 @@ final class AppStateRefreshTests: XCTestCase {
         XCTAssertEqual(state.pendingBenefitsRoute, .promos)
         XCTAssertNil(state.pendingWebDestination)
     }
+
+    private actor RecordingSession: NetworkSession {
+        private(set) var paths: [String] = []
+        private let handler: @Sendable (URLRequest) async throws -> (Data, URLResponse)
+
+        init(handler: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse)) {
+            self.handler = handler
+        }
+
+        func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+            paths.append(request.url?.path ?? "")
+            return try await handler(request)
+        }
+    }
+
+    func testConfirmBillDraftWritesLocalSQLiteImmediatelyWithSingleRPC() async throws {
+        let db = try DatabaseManager.inMemory()
+        try await db.dbWriter.write { db in
+            try db.execute(sql: """
+                INSERT INTO banks (id, name) VALUES ('bank', '测试银行');
+                INSERT INTO card_products (id, bank_id, bank_name, card_name, currency, payment_due_type, payment_due_value)
+                VALUES ('product', 'bank', '测试银行', '测试卡', 'CNY', 'fixed', 25);
+                INSERT INTO card_holders (id, created_by, managed_by, name, created_at)
+                VALUES ('holder', 'u1', 'u1', '持卡人', '2026-01-01');
+                INSERT INTO credit_cards (id, holder_id, card_product_id, billing_day, credit_limit)
+                VALUES ('card', 'holder', 'product', 10, 10000);
+                """)
+        }
+        let session = RecordingSession { request in
+            let url = request.url!
+            if url.path == "/api/rpc/billDrafts/confirmBillImportDraft" {
+                let json = """
+                {"data":{"id":"bill-confirmed-1","card_id":"card","bill_month":"2026-11","bill_amount":1234.5,"due_date":"2026-12-05","status":"unpaid","created_at":"2026-11-15T00:00:00Z"}}
+                """
+                let res = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+                return (Data(json.utf8), res)
+            }
+            // Background sync failure should remain silent and never throw to confirmBillDraft caller.
+            let res = HTTPURLResponse(url: url, statusCode: 500, httpVersion: nil, headerFields: nil)!
+            return (Data(#"{"error":"offline"}"#.utf8), res)
+        }
+        let client = ApiClient(baseURL: URL(string: "https://unit-tests.invalid")!, session: session, token: "tok", useKeychain: false)
+        let state = AppState(
+            dbManager: db,
+            apiClient: client,
+            syncCoordinator: SyncCoordinator(defaultDebounceNanoseconds: 500_000_000)
+        )
+        state.isLoggedIn = true
+        state.currentUser = SessionUser(id: "u1", email: "u1@test.local")
+        state.billDrafts = [
+            BillImportDraftDTO(
+                id: "draft-1",
+                createdBy: "u1",
+                cardId: "card",
+                sourceType: "text",
+                parsedPayload: BillDraftPayloadDTO(isBill: true, billMonth: "2026-11", billAmount: 1234.5, dueDate: "2026-12-05"),
+                status: "draft",
+                parseStatus: "ready",
+                createdAt: "2026-11-15T00:00:00Z"
+            )
+        ]
+
+        let bill = try await state.confirmBillDraft(draftId: "draft-1")
+        XCTAssertEqual(bill.id, "bill-confirmed-1")
+        XCTAssertTrue(state.billDrafts.isEmpty, "确认后草稿应立即从内存移除")
+        XCTAssertTrue(state.allBills.contains(where: { $0.id == "bill-confirmed-1" }), "确认返回的账单应立即落本地 SQLite 并反映在 UI")
+        let persisted = try await db.dbWriter.read { try Bill.fetchOne($0, id: "bill-confirmed-1") }
+        XCTAssertNotNil(persisted)
+
+        let paths = await session.paths
+        XCTAssertEqual(paths, ["/api/rpc/billDrafts/confirmBillImportDraft"], "返回前只能阻塞 1 次确认 RPC，不得阻塞列表刷新或全量 sync")
+    }
+
+    func testStrategyBLocalFirstWritesZeroBlockingNetworkAndEnqueueOutbox() async throws {
+        let db = try DatabaseManager.inMemory()
+        try await db.dbWriter.write { db in
+            try db.execute(sql: """
+                INSERT INTO banks (id, name) VALUES ('bank', '测试银行');
+                INSERT INTO card_products (id, bank_id, bank_name, card_name, currency, payment_due_type, payment_due_value)
+                VALUES ('product', 'bank', '测试银行', '测试卡', 'CNY', 'fixed', 25);
+                INSERT INTO card_holders (id, created_by, managed_by, name, created_at)
+                VALUES ('holder', 'u1', 'u1', '持卡人', '2026-01-01');
+                """)
+        }
+        let session = RecordingSession { request in
+            let res = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+            return (Data(#"{"data":{}}"#.utf8), res)
+        }
+        let client = ApiClient(baseURL: URL(string: "https://unit-tests.invalid")!, session: session, token: "tok", useKeychain: false)
+        let state = AppState(
+            dbManager: db,
+            apiClient: client,
+            syncCoordinator: SyncCoordinator(defaultDebounceNanoseconds: 500_000_000)
+        )
+        state.isLoggedIn = true
+        state.currentUser = SessionUser(id: "u1", email: "u1@test.local")
+
+        let card = try await state.createCard(
+            holderId: "holder",
+            bankId: "bank",
+            cardProductId: "product",
+            cardName: "新卡",
+            last4: "9999",
+            creditLimit: 20000,
+            billingDay: 15
+        )
+        let bill = try await state.createBill(
+            cardId: card.id,
+            billMonth: "2026-10",
+            billAmount: 500,
+            minPayment: 50,
+            dueDate: "2026-11-05",
+            statementDate: "2026-10-15"
+        )
+        let sup = try await state.supplementMissingBill(
+            input: ApiClient.SupplementMissingBillInput(
+                cardId: card.id,
+                billMonth: "2026-09",
+                billAmount: 300,
+                minPayment: 30,
+                dueDate: "2026-10-05",
+                markAsPaid: true
+            )
+        )
+
+        let pathsBeforeDebounce = await session.paths
+        XCTAssertTrue(pathsBeforeDebounce.isEmpty, "策略 B 写入不得阻塞任何网络请求")
+        XCTAssertTrue(state.cards.contains(where: { $0.id == card.id }))
+        XCTAssertTrue(state.allBills.contains(where: { $0.id == bill.id }))
+        XCTAssertTrue(state.allBills.contains(where: { $0.id == sup.bill.id }))
+        XCTAssertEqual(sup.bill.status, "paid")
+        XCTAssertTrue(sup.paymentCreated)
+
+        let outboxNames = try await db.dbWriter.read { db in
+            try MutationOutbox.order(Column("rowid").asc).fetchAll(db).map(\.name)
+        }
+        XCTAssertEqual(outboxNames, ["cards.createCard", "bills.createBill", "bills.supplementMissingBill"])
+    }
 }
