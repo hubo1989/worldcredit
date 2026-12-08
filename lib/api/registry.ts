@@ -50,6 +50,7 @@ import {
   assertBillListAccess,
   assertCardAccess,
   assertDraftAccess,
+  assertDraftsAccess,
   assertInstallmentAccess,
   assertHolderAccess,
   assertHolderIdsAccess,
@@ -313,12 +314,12 @@ export const RPC_REGISTRY: Record<string, Record<string, RpcEntry>> = {
     batchDiscardBillDrafts: {
       impl: billDraftsServer.batchDiscardBillDrafts,
       bindUser: 1,
-      memberGuard: async (args, ctx) => {
-        const ids = args[0]
-        if (!Array.isArray(ids)) throw new MemberScopeError('参数必须是草稿 ID 数组')
-        // 逐条 fail-closed：数组里混进一条他人草稿即整体 403。
-        for (const id of ids) await assertDraftAccess(id, ctx)
-      },
+      memberGuard: (args, ctx) => assertDraftsAccess(args[0], ctx),
+    },
+    batchRetryParseDrafts: {
+      impl: billDraftsServer.batchRetryParseDrafts,
+      bindUser: 1,
+      memberGuard: (args, ctx) => assertDraftsAccess(args[0], ctx),
     },
     updateBillImportDraft: {
       impl: billDraftsServer.updateBillImportDraft,

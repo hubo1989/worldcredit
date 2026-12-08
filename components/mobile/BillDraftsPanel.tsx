@@ -18,6 +18,7 @@ import { TextField } from '@/components/obsidian/fields'
 import { BillDraftEditForm, mergeDraftPayload, type BillDraftFieldValues } from './BillDraftEditForm'
 import {
   batchDiscardBillDrafts,
+  batchRetryParseDrafts,
   confirmBillImportDraftWithOptions,
   extractDuplicateBillDetails,
   formatAttributionLabel,
@@ -32,6 +33,7 @@ import {
 } from './omnibusApi'
 
 type DraftItem = BillImportDraftOmnibus
+type DraftFilterTab = 'all' | 'ready' | 'parse_failed' | 'needs_password'
 
 interface CardSelectOption {
   id: string
@@ -73,6 +75,12 @@ function parseUrgencyWeight(draft: DraftItem): number {
   return 3
 }
 
+function sourceExcerptOf(draft: DraftItem): string | null {
+  const raw = (draft.raw_text || draft.parsed_payload.raw_text || '').replace(/\s+/g, ' ').trim()
+  if (!raw) return null
+  return raw.length > 84 ? `${raw.slice(0, 84)}…` : raw
+}
+
 export function BillDraftsPanel({
   onChanged,
   onQuickCreateCard,
@@ -92,6 +100,10 @@ export function BillDraftsPanel({
   const [cards, setCards] = useState<CardSelectOption[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [batchNotice, setBatchNotice] = useState<string | null>(null)
+  const [filterTab, setFilterTab] = useState<DraftFilterTab>('all')
+  const [selectionMode, setSelectionMode] = useState(false)
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
   const [editingId, setEditingId] = useState<string | null>(null)
   const [unlockTarget, setUnlockTarget] = useState<DraftItem | null>(null)
   const [unlockPw, setUnlockPw] = useState('')
@@ -102,13 +114,19 @@ export function BillDraftsPanel({
     draft: DraftItem
     details: DuplicateBillDetails
   } | null>(null)
-  const [confirmBatchDiscardOpen, setConfirmBatchDiscardOpen] = useState(false)
+  const [confirmBatchDiscardIds, setConfirmBatchDiscardIds] = useState<string[] | null>(null)
 
   const reload = useCallback(async () => {
     try {
       const nextDrafts = (await getBillImportDrafts()) as unknown as DraftItem[]
       setDrafts(nextDrafts)
-      setEditingId(id => (id !== null && !nextDrafts.some(draft => draft.id === id) ? null : id))
+      const validIds = new Set(nextDrafts.map(d => d.id))
+      setEditingId(id => (id !== null && !validIds.has(id) ? null : id))
+      setSelectedIds(prev => {
+        if (prev.size === 0) return prev
+        const next = new Set(Array.from(prev).filter(id => validIds.has(id)))
+        return next.size === prev.size ? prev : next
+      })
     } catch {
       // 取不到草稿不阻塞账单页
       setDrafts([])
@@ -151,7 +169,35 @@ export function BillDraftsPanel({
     [drafts]
   )
 
-  if (!sortedDrafts.length) return null
+  const tabCounts = useMemo(() => {
+    let ready = 0
+    let failed = 0
+    let locked = 0
+    for (const d of drafts) {
+      const st = d.parse_status ?? 'ready'
+      if (st === 'needs_password') locked++
+      else if (st === 'parse_failed') failed++
+      else ready++
+    }
+    return { all: drafts.length, ready, parse_failed: failed, needs_password: locked }
+  }, [drafts])
+
+  const filteredDrafts = useMemo(() => {
+    if (filterTab === 'all') return sortedDrafts
+    return sortedDrafts.filter(d => (d.parse_status ?? 'ready') === filterTab)
+  }, [sortedDrafts, filterTab])
+
+  const selectedList = useMemo(
+    () => drafts.filter(d => selectedIds.has(d.id)),
+    [drafts, selectedIds]
+  )
+
+  const selectedRetryIds = useMemo(
+    () => selectedList.filter(d => d.parse_status === 'parse_failed').map(d => d.id),
+    [selectedList]
+  )
+
+  if (!sortedDrafts.length && !batchNotice) return null
 
   const patchCard = async (draft: DraftItem, cardId: string) => {
     setBusy(true)
@@ -218,24 +264,86 @@ export function BillDraftsPanel({
     }
   }
 
-  const handleBatchDiscard = async () => {
-    if (cleanableDraftIds.length === 0) {
-      setConfirmBatchDiscardOpen(false)
-      setError('没有可批量清理的「解析失败 / 非账单」草稿，请逐条处理')
+  const handleBatchDiscard = async (targetIds: string[]) => {
+    if (targetIds.length === 0) {
+      setConfirmBatchDiscardIds(null)
+      setError('没有可批量清理的草稿，请先勾选或逐条处理')
       return
     }
-    setConfirmBatchDiscardOpen(false)
+    setConfirmBatchDiscardIds(null)
     setBusy(true)
     setError(null)
+    setBatchNotice(null)
     try {
-      await batchDiscardBillDrafts(cleanableDraftIds)
-      await reload()
+      const res = await batchDiscardBillDrafts(targetIds)
+      const discarded = res?.discarded_count ?? targetIds.length
+      const skipped = res?.skipped_count ?? 0
+      setBatchNotice(
+        skipped > 0
+          ? `已清理 ${discarded} 条，跳过 ${skipped} 条已处理草稿`
+          : `已清理 ${discarded} 条草稿`
+      )
+      setSelectedIds(new Set())
+      setSelectionMode(false)
       onChanged?.()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
+      await reload()
       setBusy(false)
     }
+  }
+
+  const handleBatchRetry = async (targetIds: string[]) => {
+    if (targetIds.length === 0) return
+    setBusy(true)
+    setError(null)
+    setBatchNotice(null)
+    let succeeded = 0
+    let failedCount = 0
+    try {
+      for (let i = 0; i < targetIds.length; i += 20) {
+        const chunk = targetIds.slice(i, i + 20)
+        const res = await batchRetryParseDrafts(chunk)
+        succeeded += res.succeeded_ids.length
+        failedCount += res.failed.length
+      }
+      setBatchNotice(
+        failedCount > 0
+          ? `批量重试完成：成功 ${succeeded} 条，失败 ${failedCount} 条`
+          : `批量重试完成：成功 ${succeeded} 条`
+      )
+      setSelectedIds(new Set())
+      setSelectionMode(false)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      await reload()
+      setBusy(false)
+    }
+  }
+
+  const toggleSelect = (draftId: string) => {
+    setSelectedIds(prev => {
+      const next = new Set(prev)
+      if (next.has(draftId)) next.delete(draftId)
+      else next.add(draftId)
+      return next
+    })
+  }
+
+  const toggleSelectAllFiltered = () => {
+    const filteredIds = filteredDrafts.map(d => d.id)
+    const allSelected = filteredIds.length > 0 && filteredIds.every(id => selectedIds.has(id))
+    setSelectedIds(prev => {
+      const next = new Set(prev)
+      if (allSelected) {
+        for (const id of filteredIds) next.delete(id)
+      } else {
+        for (const id of filteredIds) next.add(id)
+      }
+      return next
+    })
   }
 
   const handleUnlockSubmit = async () => {
@@ -291,21 +399,119 @@ export function BillDraftsPanel({
                 : '全渠道识别结果统一停泊草稿箱，确认后写入主账单'}
             </p>
           </div>
-          {cleanableDraftIds.length > 0 && (
-            <button
-              type='button'
-              disabled={busy}
-              onClick={() => setConfirmBatchDiscardOpen(true)}
-              className='shrink-0 rounded-lg border border-d-border bg-d-subtle px-2.5 py-1 text-[11px] font-semibold text-d-muted hover:text-d-text disabled:opacity-40'
-            >
-              批量清理 ({cleanableDraftIds.length})
-            </button>
-          )}
+          <div className='flex shrink-0 items-center gap-1.5'>
+            {cleanableDraftIds.length > 0 && (
+              <button
+                type='button'
+                disabled={busy}
+                onClick={() => setConfirmBatchDiscardIds(cleanableDraftIds)}
+                className='rounded-lg border border-d-border bg-d-subtle px-2.5 py-1 text-[11px] font-semibold text-d-muted hover:text-d-text disabled:opacity-40'
+              >
+                批量清理 ({cleanableDraftIds.length})
+              </button>
+            )}
+            {drafts.length > 0 && (
+              <button
+                type='button'
+                disabled={busy}
+                onClick={() => {
+                  setSelectionMode(v => !v)
+                  setSelectedIds(new Set())
+                }}
+                className='rounded-lg border border-d-border bg-d-subtle px-2.5 py-1 text-[11px] font-semibold text-d-text disabled:opacity-40'
+              >
+                {selectionMode ? '退出多选' : '多选'}
+              </button>
+            )}
+          </div>
         </div>
 
+        {/* 状态筛选标签 */}
+        {drafts.length > 0 && (
+          <div className='mt-3 flex flex-wrap items-center gap-1.5' role='tablist' aria-label='草稿状态筛选'>
+            {(
+              [
+                ['all', '全部', tabCounts.all],
+                ['ready', '待确认', tabCounts.ready],
+                ['parse_failed', '解析失败', tabCounts.parse_failed],
+                ['needs_password', '待输入密码', tabCounts.needs_password],
+              ] as const
+            ).map(([key, label, count]) => {
+              const active = filterTab === key
+              return (
+                <button
+                  key={key}
+                  type='button'
+                  role='tab'
+                  aria-selected={active}
+                  onClick={() => setFilterTab(key)}
+                  className={
+                    'rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors ' +
+                    (active
+                      ? 'border-d-accent bg-d-accent/20 text-d-accent-light'
+                      : 'border-d-border bg-d-subtle text-d-muted hover:text-d-text')
+                  }
+                >
+                  {label} ({count})
+                </button>
+              )
+            })}
+          </div>
+        )}
+
+        {/* 多选批量操作栏 */}
+        {selectionMode && filteredDrafts.length > 0 && (
+          <div className='mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-d-border bg-d-subtle/60 px-3 py-2 text-[12px]'>
+            <div className='flex items-center gap-2'>
+              <button
+                type='button'
+                disabled={busy}
+                onClick={toggleSelectAllFiltered}
+                className='font-semibold text-d-accent-light hover:underline disabled:opacity-40'
+              >
+                {filteredDrafts.every(d => selectedIds.has(d.id)) ? '取消全选' : '全选当前'}
+              </button>
+              <span className='text-d-muted'>已选 {selectedIds.size} 条</span>
+            </div>
+            <div className='flex items-center gap-2'>
+              {selectedRetryIds.length > 0 && (
+                <button
+                  type='button'
+                  disabled={busy}
+                  onClick={() => void handleBatchRetry(selectedRetryIds)}
+                  className='rounded-lg border border-d-accent px-2.5 py-1 text-[11px] font-semibold text-d-accent-light disabled:opacity-40'
+                >
+                  批量重试解析 ({selectedRetryIds.length})
+                </button>
+              )}
+              {selectedIds.size > 0 && (
+                <button
+                  type='button'
+                  disabled={busy}
+                  onClick={() => setConfirmBatchDiscardIds(Array.from(selectedIds))}
+                  className='rounded-lg border border-d-danger/50 bg-d-danger-soft px-2.5 py-1 text-[11px] font-semibold text-d-danger-ink disabled:opacity-40'
+                >
+                  清理所选 ({selectedIds.size})
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {batchNotice && (
+          <p className='mt-2 rounded-lg border border-d-border bg-d-subtle px-2.5 py-1.5 text-[12px] leading-4 text-d-success-ink'>
+            {batchNotice}
+          </p>
+        )}
         {error && <p className='mt-2 text-[12px] leading-4 text-d-danger-ink'>{error}</p>}
 
-        {sortedDrafts.map(draft => {
+        {drafts.length > 0 && filteredDrafts.length === 0 && (
+          <p className='mt-3 border-t border-d-border pt-3 text-[12px] text-d-muted'>
+            当前筛选下暂无草稿
+          </p>
+        )}
+
+        {filteredDrafts.map(draft => {
           const p = draft.parsed_payload
           const parseStatus = draft.parse_status ?? 'ready'
           const matchedCard = cards.find(c => c.id === draft.card_id)
@@ -329,8 +535,18 @@ export function BillDraftsPanel({
                 (focusDraftId === draft.id ? 'rounded-xl bg-d-subtle/40 px-2.5 pb-2.5' : '')
               }
             >
-              {/* 标签行：来源 / 状态 / 置信度 / 归属依据 */}
+              {/* 标签行：多选框 / 来源 / 状态 / 置信度 / 归属依据 */}
               <div className='mb-1.5 flex flex-wrap items-center gap-1.5'>
+                {selectionMode && (
+                  <input
+                    type='checkbox'
+                    aria-label={`选择草稿 ${draft.id}`}
+                    checked={selectedIds.has(draft.id)}
+                    disabled={busy}
+                    onChange={() => toggleSelect(draft.id)}
+                    className='h-4 w-4 accent-d-accent'
+                  />
+                )}
                 <span className='rounded-md border border-d-border bg-d-subtle px-1.5 py-0.5 text-[10px] font-semibold text-d-text'>
                   {sourceLabelOf(draft)}
                 </span>
@@ -360,6 +576,19 @@ export function BillDraftsPanel({
                 {p.bill_month ?? '未识别月份'}｜{formatDraftAmount(p.bill_amount, currency)}｜到期{' '}
                 {p.due_date ?? '—'}
               </p>
+
+              {/* 来源摘要与失败原因 */}
+              {sourceExcerptOf(draft) && (
+                <p className='mt-1 truncate text-[11px] leading-4 text-d-muted'>
+                  来源摘要：{sourceExcerptOf(draft)}
+                </p>
+              )}
+
+              {draft.error_message && (
+                <p className='mt-1 text-[11px] leading-4 text-d-danger-ink'>
+                  失败原因：{draft.error_message}
+                </p>
+              )}
 
               {/* 告警提示 */}
               {(p.warnings?.length ?? 0) > 0 && (
@@ -665,22 +894,26 @@ export function BillDraftsPanel({
 
       {/* 批量清理确认 */}
       <ConfirmDialog
-        open={confirmBatchDiscardOpen}
+        open={confirmBatchDiscardIds !== null}
         title='批量清理草稿'
-        onClose={() => setConfirmBatchDiscardOpen(false)}
+        onClose={() => setConfirmBatchDiscardIds(null)}
         actions={
           <>
-            <Button variant='ghost' size='sm' onClick={() => setConfirmBatchDiscardOpen(false)}>
+            <Button variant='ghost' size='sm' onClick={() => setConfirmBatchDiscardIds(null)}>
               取消
             </Button>
-            <Button variant='danger' size='sm' onClick={() => void handleBatchDiscard()}>
+            <Button
+              variant='danger'
+              size='sm'
+              onClick={() => confirmBatchDiscardIds && void handleBatchDiscard(confirmBatchDiscardIds)}
+            >
               确定清理
             </Button>
           </>
         }
       >
         <p className='text-[13px] leading-5 text-d-muted'>
-          将清理 {cleanableDraftIds.length} 份「解析失败 / 非账单」草稿，不会影响待输入密码或待确认账单。确定继续？
+          将清理 {confirmBatchDiscardIds?.length ?? 0} 份草稿，清理后无法恢复。确定继续？
         </p>
       </ConfirmDialog>
     </div>

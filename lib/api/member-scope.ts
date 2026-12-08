@@ -100,6 +100,28 @@ export async function assertDraftAccess(draftId: unknown, ctx: MemberContext): P
   memberAssert(!!data && data.created_by === ctx.userId, '无权操作其他用户的导入草稿')
 }
 
+export async function assertDraftsAccess(draftIds: unknown, ctx: MemberContext): Promise<void> {
+  memberAssert(Array.isArray(draftIds), '参数必须是草稿 ID 数组')
+  const uniqueIds = Array.from(new Set(draftIds as unknown[]))
+  for (const id of uniqueIds) {
+    memberAssert(typeof id === 'string' && id.length > 0, '参数必须是草稿 ID')
+  }
+  if (uniqueIds.length === 0) return
+  for (let i = 0; i < uniqueIds.length; i += 50) {
+    const chunk = uniqueIds.slice(i, i + 50) as string[]
+    const placeholders = chunk.map(() => '?').join(',')
+    const { data } = await query<{ id: string; created_by: string }>(
+      `SELECT id, created_by FROM bill_import_drafts WHERE id IN (${placeholders})`,
+      chunk,
+    )
+    const rows = data ?? []
+    memberAssert(
+      rows.length === chunk.length && rows.every(row => row.created_by === ctx.userId),
+      '无权操作其他用户的导入草稿',
+    )
+  }
+}
+
 /** 交易明细归属：bill_items → bills → credit_cards.holder_id（fail closed）。 */
 export async function assertBillItemAccess(itemId: unknown, ctx: MemberContext): Promise<void> {
   memberAssert(typeof itemId === 'string', '参数必须是账单明细 ID')

@@ -3,11 +3,23 @@ import QuickLook
 import WorldCreditCore
 
 struct DraftsInboxView: View {
+    private enum DraftFilterTab: String, CaseIterable, Identifiable {
+        case all = "全部"
+        case ready = "待确认"
+        case parseFailed = "解析失败"
+        case needsPassword = "待输密码"
+        var id: String { rawValue }
+    }
+
     @Environment(AppState.self) private var appState
     @State private var showingSmartImport = false
-    @State private var showingBatchDiscardConfirm = false
+    @State private var pendingBatchDiscardIds: [String]?
     @State private var actionError: String?
-    @State private var isBatchDiscarding = false
+    @State private var batchFeedback: String?
+    @State private var isBatchWorking = false
+    @State private var filterTab: DraftFilterTab = .all
+    @State private var isSelecting = false
+    @State private var selectedDraftIds: Set<String> = []
 
     private var sortedDrafts: [BillImportDraftDTO] {
         appState.billDrafts.sorted { a, b in
@@ -15,10 +27,42 @@ struct DraftsInboxView: View {
         }
     }
 
+    private var filteredDrafts: [BillImportDraftDTO] {
+        switch filterTab {
+        case .all:
+            return sortedDrafts
+        case .ready:
+            return sortedDrafts.filter { $0.parseStatus != "parse_failed" && $0.parseStatus != "needs_password" }
+        case .parseFailed:
+            return sortedDrafts.filter { $0.parseStatus == "parse_failed" }
+        case .needsPassword:
+            return sortedDrafts.filter { $0.parseStatus == "needs_password" }
+        }
+    }
+
     private var cleanableDraftIds: [String] {
         sortedDrafts
             .filter { $0.parseStatus == "parse_failed" || $0.parsedPayload.isBill == false }
             .map(\.id)
+    }
+
+    private var selectedRetryIds: [String] {
+        sortedDrafts
+            .filter { selectedDraftIds.contains($0.id) && $0.parseStatus == "parse_failed" }
+            .map(\.id)
+    }
+
+    private func count(for tab: DraftFilterTab) -> Int {
+        switch tab {
+        case .all:
+            return sortedDrafts.count
+        case .ready:
+            return sortedDrafts.filter { $0.parseStatus != "parse_failed" && $0.parseStatus != "needs_password" }.count
+        case .parseFailed:
+            return sortedDrafts.filter { $0.parseStatus == "parse_failed" }.count
+        case .needsPassword:
+            return sortedDrafts.filter { $0.parseStatus == "needs_password" }.count
+        }
     }
 
     private func urgencyWeight(_ draft: BillImportDraftDTO) -> Int {
@@ -33,6 +77,14 @@ struct DraftsInboxView: View {
 
     var body: some View {
         List {
+            if let feedback = batchFeedback {
+                Section {
+                    Label(feedback, systemImage: "checkmark.circle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(WCColors.successInk)
+                }
+            }
+
             if let err = actionError ?? appState.billDraftsError {
                 Section {
                     Label(err, systemImage: "exclamationmark.triangle.fill")
@@ -73,20 +125,11 @@ struct DraftsInboxView: View {
                     .padding(.vertical, 20)
                 }
             } else {
-                Section {
-                    ForEach(sortedDrafts) { draft in
-                        NavigationLink {
-                            DraftConfirmView(draftId: draft.id, initialDraft: draft)
-                        } label: {
-                            draftRow(draft)
-                        }
-                        .accessibilityIdentifier("draft.row.\(draft.id)")
-                    }
-                } header: {
-                    Text("共 \(sortedDrafts.count) 份待处理草稿")
-                } footer: {
-                    Text("解析与确认入账需联网写入服务端；确认后自动同步刷新本地账单。")
+                filterTabsSection
+                if isSelecting && !filteredDrafts.isEmpty {
+                    selectionBarSection
                 }
+                draftListSection
             }
         }
         .listStyle(.insetGrouped)
@@ -94,13 +137,21 @@ struct DraftsInboxView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
+                if !sortedDrafts.isEmpty {
+                    Button(isSelecting ? "完成" : "多选") {
+                        isSelecting.toggle()
+                        if !isSelecting { selectedDraftIds.removeAll() }
+                    }
+                    .disabled(isBatchWorking)
+                }
+
                 if !cleanableDraftIds.isEmpty {
                     Button {
-                        showingBatchDiscardConfirm = true
+                        pendingBatchDiscardIds = cleanableDraftIds
                     } label: {
                         Image(systemName: "trash")
                     }
-                    .disabled(isBatchDiscarding)
+                    .disabled(isBatchWorking)
                     .accessibilityLabel("批量清理草稿")
                 }
 
@@ -122,13 +173,129 @@ struct DraftsInboxView: View {
         .sheet(isPresented: $showingSmartImport) {
             BillSmartImportSheet()
         }
-        .confirmationDialog("批量清理非账单/失败草稿？", isPresented: $showingBatchDiscardConfirm, titleVisibility: .visible) {
+        .confirmationDialog(
+            "批量清理草稿？",
+            isPresented: Binding(
+                get: { pendingBatchDiscardIds != nil },
+                set: { if !$0 { pendingBatchDiscardIds = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
             Button("确认清理", role: .destructive) {
-                Task { await performBatchDiscard() }
+                let ids = pendingBatchDiscardIds ?? []
+                pendingBatchDiscardIds = nil
+                Task { await performBatchDiscard(ids) }
             }
-            Button("取消", role: .cancel) {}
+            Button("取消", role: .cancel) {
+                pendingBatchDiscardIds = nil
+            }
         } message: {
-            Text("将清理 \(cleanableDraftIds.count) 份「解析失败 / 非账单」草稿，不会影响待输入密码或待确认账单。")
+            Text("将清理 \(pendingBatchDiscardIds?.count ?? 0) 份草稿，清理后无法恢复。")
+        }
+    }
+
+    @ViewBuilder
+    private var filterTabsSection: some View {
+        Section {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(DraftFilterTab.allCases) { tab in
+                        let active = filterTab == tab
+                        Button {
+                            filterTab = tab
+                        } label: {
+                            Text("\(tab.rawValue) (\(count(for: tab)))")
+                                .font(.caption.bold())
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(
+                                    active ? WCColors.primaryAccent.opacity(0.18) : WCColors.subtle,
+                                    in: Capsule()
+                                )
+                                .foregroundStyle(active ? WCColors.primaryAccent : WCColors.textSecondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var selectionBarSection: some View {
+        Section {
+            HStack(spacing: 12) {
+                Button {
+                    toggleSelectAllFiltered()
+                } label: {
+                    let allSelected = filteredDrafts.allSatisfy { selectedDraftIds.contains($0.id) }
+                    Text(allSelected ? "取消全选" : "全选当前")
+                        .font(.caption.bold())
+                }
+                Text("已选 \(selectedDraftIds.count) 条")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if !selectedRetryIds.isEmpty {
+                    Button("批量重试(\(selectedRetryIds.count))") {
+                        Task { await performBatchRetry(selectedRetryIds) }
+                    }
+                    .font(.caption.bold())
+                    .disabled(isBatchWorking)
+                }
+                if !selectedDraftIds.isEmpty {
+                    Button("清理所选(\(selectedDraftIds.count))", role: .destructive) {
+                        pendingBatchDiscardIds = Array(selectedDraftIds)
+                    }
+                    .font(.caption.bold())
+                    .disabled(isBatchWorking)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var draftListSection: some View {
+        if filteredDrafts.isEmpty {
+            Section {
+                Text("当前筛选下暂无草稿")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        } else {
+            Section {
+                ForEach(filteredDrafts) { draft in
+                    if isSelecting {
+                        Button {
+                            if selectedDraftIds.contains(draft.id) {
+                                selectedDraftIds.remove(draft.id)
+                            } else {
+                                selectedDraftIds.insert(draft.id)
+                            }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: selectedDraftIds.contains(draft.id) ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(selectedDraftIds.contains(draft.id) ? WCColors.primaryAccent : .secondary)
+                                draftRow(draft)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("draft.row.\(draft.id)")
+                    } else {
+                        NavigationLink {
+                            DraftConfirmView(draftId: draft.id, initialDraft: draft)
+                        } label: {
+                            draftRow(draft)
+                        }
+                        .accessibilityIdentifier("draft.row.\(draft.id)")
+                    }
+                }
+            } header: {
+                Text("共 \(filteredDrafts.count) / \(sortedDrafts.count) 份待处理草稿")
+            } footer: {
+                Text("解析与确认入账需联网写入服务端；确认后自动同步刷新本地账单。")
+            }
         }
     }
 
@@ -183,6 +350,20 @@ struct DraftsInboxView: View {
             }
             .font(.caption)
             .foregroundStyle(WCColors.textSecondary)
+
+            if let excerpt = sourceExcerpt(draft) {
+                Text("来源摘要：\(excerpt)")
+                    .font(.caption2)
+                    .foregroundStyle(WCColors.textSecondary)
+                    .lineLimit(1)
+            }
+
+            if let errMsg = draft.errorMessage, !errMsg.isEmpty {
+                Text("失败原因：\(errMsg)")
+                    .font(.caption2)
+                    .foregroundStyle(WCColors.dangerInk)
+                    .lineLimit(2)
+            }
 
             if let warn = p.warnings?.first, !warn.isEmpty {
                 Text(warn)
@@ -249,16 +430,57 @@ struct DraftsInboxView: View {
         }
     }
 
-    private func performBatchDiscard() async {
-        let targetIds = cleanableDraftIds
+    private func sourceExcerpt(_ draft: BillImportDraftDTO) -> String? {
+        let raw = (draft.rawText ?? draft.parsedPayload.rawText ?? "")
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return nil }
+        return raw.count > 84 ? String(raw.prefix(84)) + "…" : raw
+    }
+
+    private func toggleSelectAllFiltered() {
+        let ids = filteredDrafts.map(\.id)
+        let allSelected = !ids.isEmpty && ids.allSatisfy { selectedDraftIds.contains($0) }
+        if allSelected {
+            for id in ids { selectedDraftIds.remove(id) }
+        } else {
+            for id in ids { selectedDraftIds.insert(id) }
+        }
+    }
+
+    private func performBatchDiscard(_ targetIds: [String]) async {
         guard !targetIds.isEmpty else { return }
-        isBatchDiscarding = true
+        isBatchWorking = true
         actionError = nil
+        batchFeedback = nil
         do {
-            _ = try await appState.batchDiscardBillDrafts(draftIds: targetIds)
+            let res = try await appState.batchDiscardBillDrafts(draftIds: targetIds)
+            batchFeedback = res.skippedCount > 0
+                ? "已清理 \(res.discardedCount) 条，跳过 \(res.skippedCount) 条已处理草稿"
+                : "已清理 \(res.discardedCount) 条草稿"
+            selectedDraftIds.removeAll()
+            isSelecting = false
         } catch {
             actionError = "批量清理失败：\(error.localizedDescription)"
         }
-        isBatchDiscarding = false
+        isBatchWorking = false
+    }
+
+    private func performBatchRetry(_ targetIds: [String]) async {
+        guard !targetIds.isEmpty else { return }
+        isBatchWorking = true
+        actionError = nil
+        batchFeedback = nil
+        do {
+            let res = try await appState.batchRetryParseDrafts(draftIds: targetIds)
+            batchFeedback = res.failed.isEmpty
+                ? "批量重试完成：成功 \(res.succeededIds.count) 条"
+                : "批量重试完成：成功 \(res.succeededIds.count) 条，失败 \(res.failed.count) 条"
+            selectedDraftIds.removeAll()
+            isSelecting = false
+        } catch {
+            actionError = "批量重试失败：\(error.localizedDescription)"
+        }
+        isBatchWorking = false
     }
 }

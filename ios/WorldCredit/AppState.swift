@@ -2638,13 +2638,39 @@ public final class AppState {
         billDrafts.removeAll { $0.id == draftId }
     }
 
-    public func batchDiscardBillDrafts(draftIds: [String]) async throws -> Int {
-        let count = try await performWithSilentRefresh {
-            try await self.apiClient.batchDiscardBillDrafts(draftIds: draftIds)
+    public func batchDiscardBillDrafts(draftIds: [String]) async throws -> ApiClient.BatchDiscardDraftsResult {
+        do {
+            let res = try await performWithSilentRefresh {
+                try await self.apiClient.batchDiscardBillDrafts(draftIds: draftIds)
+            }
+            let removed = Set(draftIds)
+            billDrafts.removeAll { removed.contains($0.id) }
+            return res
+        } catch {
+            await refreshBillDrafts(silent: true)
+            throw error
         }
-        let removed = Set(draftIds)
-        billDrafts.removeAll { removed.contains($0.id) }
-        return count
+    }
+
+    public func batchRetryParseDrafts(draftIds: [String]) async throws -> ApiClient.BatchRetryDraftsResult {
+        var succeededIds: [String] = []
+        var failed: [ApiClient.BatchRetryFailure] = []
+        do {
+            for start in stride(from: 0, to: draftIds.count, by: 20) {
+                let end = min(start + 20, draftIds.count)
+                let chunk = Array(draftIds[start..<end])
+                let res = try await performWithSilentRefresh {
+                    try await self.apiClient.batchRetryParseDrafts(draftIds: chunk)
+                }
+                succeededIds.append(contentsOf: res.succeededIds)
+                failed.append(contentsOf: res.failed)
+            }
+            await refreshBillDrafts(silent: true)
+            return ApiClient.BatchRetryDraftsResult(succeededIds: succeededIds, failed: failed)
+        } catch {
+            await refreshBillDrafts(silent: true)
+            throw error
+        }
     }
 
     public func listPasswordRules() async throws -> [StatementPasswordRuleDTO] {

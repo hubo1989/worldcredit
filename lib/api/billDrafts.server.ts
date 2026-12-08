@@ -970,26 +970,162 @@ export async function discardBillImportDraft(draftId: string, userId?: string): 
   await maybeCleanupAttachment(draft.file_ref)
 }
 
+const BATCH_SQL_CHUNK_SIZE = 50
+
+function chunkArray<T>(items: T[], size: number): T[][] {
+  const out: T[][] = []
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size))
+  return out
+}
+
+async function cleanupUnreferencedAttachments(fileRefs: string[]): Promise<void> {
+  if (fileRefs.length === 0) return
+  try {
+    const stillUsed = new Set<string>()
+    for (const chunk of chunkArray(fileRefs, BATCH_SQL_CHUNK_SIZE)) {
+      const placeholders = chunk.map(() => '?').join(',')
+      const { data } = await query<{ file_ref: string }>(
+        `SELECT DISTINCT file_ref FROM bill_import_drafts WHERE file_ref IN (${placeholders}) AND status != 'discarded'`,
+        chunk,
+      )
+      for (const row of data ?? []) {
+        if (row.file_ref) stillUsed.add(row.file_ref)
+      }
+    }
+    const orphanRefs = fileRefs.filter(ref => !stillUsed.has(ref))
+    if (orphanRefs.length === 0) return
+
+    const records: Array<{ id: string; storage_path: string }> = []
+    for (const chunk of chunkArray(orphanRefs, BATCH_SQL_CHUNK_SIZE)) {
+      const placeholders = chunk.map(() => '?').join(',')
+      const { data } = await query<{ id: string; storage_path: string }>(
+        `SELECT id, storage_path FROM record_attachments WHERE id IN (${placeholders})`,
+        chunk,
+      )
+      if (data) records.push(...data)
+    }
+    if (records.length === 0) return
+
+    const bucket = getWorkerEnv().ATTACHMENTS as R2Bucket | undefined
+    if (bucket) {
+      await Promise.allSettled(records.map(record => bucket.delete(record.storage_path)))
+    }
+    for (const chunk of chunkArray(records.map(r => r.id), BATCH_SQL_CHUNK_SIZE)) {
+      const placeholders = chunk.map(() => '?').join(',')
+      await execute(`DELETE FROM record_attachments WHERE id IN (${placeholders})`, chunk)
+    }
+  } catch {
+    // 附件清理失败不阻断批量丢弃主流程：孤儿文件由 cron 兜底清理。
+  }
+}
+
 export async function batchDiscardBillDrafts(
   draftIds: string[],
   userId?: string,
-): Promise<{ discarded_count: number }> {
+): Promise<{ discarded_count: number; skipped_count: number }> {
   if (!Array.isArray(draftIds)) {
     throw new RpcDomainError('VALIDATION_FAILED', '参数必须是草稿 ID 数组')
   }
-  if (draftIds.length > 200) {
+  const uniqueIds = Array.from(new Set(draftIds))
+  if (uniqueIds.length > 200) {
     throw new RpcDomainError('VALIDATION_FAILED', '单次最多丢弃 200 条草稿')
   }
-  let discarded = 0
-  // 逐条走 discardBillImportDraft：每条都独立做归属校验，任一越权即整体 403。
-  for (const draftId of Array.from(new Set(draftIds))) {
+  for (const draftId of uniqueIds) {
     if (typeof draftId !== 'string' || !draftId) {
       throw new RpcDomainError('VALIDATION_FAILED', '草稿 ID 必须是非空字符串')
     }
-    await discardBillImportDraft(draftId, userId)
-    discarded++
   }
-  return { discarded_count: discarded }
+  if (uniqueIds.length === 0) {
+    return { discarded_count: 0, skipped_count: 0 }
+  }
+
+  const rows: Array<{ id: string; created_by: string; status: string; file_ref: string | null }> = []
+  for (const chunk of chunkArray(uniqueIds, BATCH_SQL_CHUNK_SIZE)) {
+    const placeholders = chunk.map(() => '?').join(',')
+    const { data, error } = await query<{
+      id: string
+      created_by: string
+      status: string
+      file_ref: string | null
+    }>(
+      `SELECT id, created_by, status, file_ref FROM bill_import_drafts WHERE id IN (${placeholders})`,
+      chunk,
+    )
+    if (error) throw new Error(error.message)
+    if (data) rows.push(...data)
+  }
+
+  if (rows.length !== uniqueIds.length) {
+    if (userId) throw new MemberScopeError('无权操作其他用户的导入草稿')
+    throw new RpcDomainError('NOT_FOUND', '草稿不存在')
+  }
+  if (userId && rows.some(row => row.created_by !== userId)) {
+    throw new MemberScopeError('无权操作其他用户的导入草稿')
+  }
+
+  const conflicting = rows.find(row => row.status !== 'draft' && row.status !== 'discarded')
+  if (conflicting) {
+    throw new RpcDomainError('CONFLICT', '只能丢弃草稿状态的账单')
+  }
+
+  const toDiscard = rows.filter(row => row.status === 'draft')
+  const skippedCount = rows.length - toDiscard.length
+
+  if (toDiscard.length > 0) {
+    const columns = await tableColumns('bill_import_drafts')
+    const hasUpdatedAt = columns.has('updated_at')
+    const timestamp = now()
+    for (const chunk of chunkArray(toDiscard.map(row => row.id), BATCH_SQL_CHUNK_SIZE)) {
+      const placeholders = chunk.map(() => '?').join(',')
+      const sql = hasUpdatedAt
+        ? `UPDATE bill_import_drafts SET status = 'discarded', updated_at = ? WHERE id IN (${placeholders}) AND status = 'draft'`
+        : `UPDATE bill_import_drafts SET status = 'discarded' WHERE id IN (${placeholders}) AND status = 'draft'`
+      const params = hasUpdatedAt ? [timestamp, ...chunk] : chunk
+      const { error } = await execute(sql, params)
+      if (error) throw new Error(error.message)
+    }
+
+    const fileRefs = Array.from(
+      new Set(toDiscard.map(row => row.file_ref).filter((ref): ref is string => Boolean(ref))),
+    )
+    await cleanupUnreferencedAttachments(fileRefs)
+  }
+
+  return { discarded_count: toDiscard.length, skipped_count: skippedCount }
+}
+
+export async function batchRetryParseDrafts(
+  draftIds: string[],
+  userId?: string,
+): Promise<{ succeeded_ids: string[]; failed: Array<{ id: string; error: string }> }> {
+  if (!Array.isArray(draftIds)) {
+    throw new RpcDomainError('VALIDATION_FAILED', '参数必须是草稿 ID 数组')
+  }
+  const uniqueIds = Array.from(new Set(draftIds))
+  if (uniqueIds.length > 20) {
+    throw new RpcDomainError('VALIDATION_FAILED', '单次最多批量重试 20 条草稿')
+  }
+  for (const draftId of uniqueIds) {
+    if (typeof draftId !== 'string' || !draftId) {
+      throw new RpcDomainError('VALIDATION_FAILED', '草稿 ID 必须是非空字符串')
+    }
+  }
+  const succeeded_ids: string[] = []
+  const failed: Array<{ id: string; error: string }> = []
+  for (const draftId of uniqueIds) {
+    try {
+      const updated = await retryParseDraft(draftId, undefined, userId)
+      if (updated.parse_status === 'parse_failed') {
+        failed.push({ id: draftId, error: updated.error_message || '解析失败' })
+      } else {
+        succeeded_ids.push(draftId)
+      }
+    } catch (err) {
+      if (err instanceof MemberScopeError) throw err
+      failed.push({ id: draftId, error: err instanceof Error ? err.message : String(err) })
+    }
+  }
+  return { succeeded_ids, failed }
 }
 
 // ─── 重试 / 解锁 ─────────────────────────────────────────────

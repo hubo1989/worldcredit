@@ -1353,10 +1353,53 @@ public final class ApiClient: @unchecked Sendable {
         try await rpcVoid(module: "billDrafts", function: "discardBillImportDraft", args: [AnyCodable(draftId)])
     }
 
-    public func batchDiscardBillDrafts(draftIds: [String]) async throws -> Int {
-        struct Res: Decodable { let discardedCount: Int; enum CodingKeys: String, CodingKey { case discardedCount = "discarded_count" } }
-        let res: Res = try await rpc(module: "billDrafts", function: "batchDiscardBillDrafts", args: [AnyCodable(draftIds)])
-        return res.discardedCount
+    public struct BatchDiscardDraftsResult: Decodable, Sendable, Equatable {
+        public let discardedCount: Int
+        public let skippedCount: Int
+
+        enum CodingKeys: String, CodingKey {
+            case discardedCount = "discarded_count"
+            case skippedCount = "skipped_count"
+        }
+
+        public init(discardedCount: Int, skippedCount: Int = 0) {
+            self.discardedCount = discardedCount
+            self.skippedCount = skippedCount
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.discardedCount = try c.decode(Int.self, forKey: .discardedCount)
+            self.skippedCount = try c.decodeIfPresent(Int.self, forKey: .skippedCount) ?? 0
+        }
+    }
+
+    public struct BatchRetryFailure: Decodable, Sendable, Equatable {
+        public let id: String
+        public let error: String
+    }
+
+    public struct BatchRetryDraftsResult: Decodable, Sendable, Equatable {
+        public let succeededIds: [String]
+        public let failed: [BatchRetryFailure]
+
+        enum CodingKeys: String, CodingKey {
+            case succeededIds = "succeeded_ids"
+            case failed
+        }
+
+        public init(succeededIds: [String], failed: [BatchRetryFailure] = []) {
+            self.succeededIds = succeededIds
+            self.failed = failed
+        }
+    }
+
+    public func batchDiscardBillDrafts(draftIds: [String]) async throws -> BatchDiscardDraftsResult {
+        try await rpc(module: "billDrafts", function: "batchDiscardBillDrafts", args: [AnyCodable(draftIds)])
+    }
+
+    public func batchRetryParseDrafts(draftIds: [String]) async throws -> BatchRetryDraftsResult {
+        try await rpc(module: "billDrafts", function: "batchRetryParseDrafts", args: [AnyCodable(draftIds)])
     }
 
     public func listPasswordRules() async throws -> [StatementPasswordRuleDTO] {

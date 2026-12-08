@@ -70,17 +70,18 @@ export default {
         db, userId, bucket: env.ATTACHMENTS, secret: env.SESSION_SECRET, imagesBinding: env.IMAGES,
       })
       log.bill_id = outcome.billIds[0] ?? null
-      log.status = outcome.billIds.length ? 'success' : 'skipped'
-      log.error_msg = outcome.reason
+      log.status = outcome.billIds.length ? 'success' : outcome.infraFailure ? 'failed' : 'skipped'
+      log.error_msg = outcome.infraFailure?.message ?? outcome.reason
       log.raw_ai_response = JSON.stringify({
         nested_count: outcome.nestedCount, bill_ids: outcome.billIds, draft_ids: outcome.draftIds,
       })
       await writeLog(db, log)
       if (outcome.billIds.length) scheduleBillSync(env, ctx, userId)
-    } catch {
-      log.error_msg = '邮件读取或入库失败'
+    } catch (err) {
+      const msg = err instanceof Error && err.message ? err.message.slice(0, 300) : '邮件读取或入库失败'
+      log.error_msg = msg
       await writeLog(db, log)
-      console.error('[email-worker] 邮件读取或入库失败')
+      console.error('[email-worker] 邮件读取或入库失败:', msg)
     }
   },
 }
