@@ -29,6 +29,7 @@ import {
   confirmBillImportDraft,
   createBillImportDraft,
   discardBillImportDraft,
+  forceClearBillDrafts,
   getBillImportDraftById,
   importAndParseBill,
   unlockEncryptedDraft,
@@ -410,6 +411,92 @@ describe('草稿归属 fail-closed', () => {
       .prepare("SELECT COUNT(*) AS cnt FROM bill_import_drafts WHERE id LIKE 'd_mix_%' AND status = 'draft'")
       .get() as { cnt: number }
     expect(countRow.cnt).toBe(119)
+  })
+})
+
+describe('billDrafts.forceClearBillDrafts', () => {
+  beforeEach(async () => {
+    await db.exec(`
+      INSERT INTO bills (id, card_id, bill_month, bill_amount, due_date, status)
+      VALUES ('bill_1', 'cc_8888', '2026-10', 888, '2026-10-25', 'unpaid');
+    `)
+  })
+
+  it('按不同 scope（parse_failed / needs_password / ready / legacy_ledger / all）精准清除，且不影响他人草稿、confirmed 记录与正式 bills 表', async () => {
+    await db.exec(`
+      INSERT INTO bill_import_drafts (id, created_by, card_id, source_type, parse_status, parsed_payload, status, confidence, created_at)
+      VALUES
+        ('d_u1_failed', 'u1', NULL, 'email', 'parse_failed', '{"is_bill":false}', 'draft', 0.1, '2026-11-01T00:00:00Z'),
+        ('d_u1_locked', 'u1', NULL, 'pdf', 'needs_password', '{"is_bill":true}', 'draft', 0.2, '2026-11-01T00:01:00Z'),
+        ('d_u1_legacy', 'u1', NULL, 'legacy_ledger', 'ready', '{"is_bill":true}', 'draft', 0.8, '2026-11-01T00:02:00Z'),
+        ('d_u1_ready', 'u1', NULL, 'email', 'ready', '{"is_bill":true}', 'draft', 0.9, '2026-11-01T00:03:00Z'),
+        ('d_u1_confirmed', 'u1', 'cc_8888', 'email', 'ready', '{"is_bill":true}', 'confirmed', 0.95, '2026-11-01T00:04:00Z'),
+        ('d_u2_draft', 'u2', NULL, 'email', 'parse_failed', '{"is_bill":false}', 'draft', 0.1, '2026-11-01T00:05:00Z');
+    `)
+
+    // 1. parse_failed
+    expect(await forceClearBillDrafts({ scope: 'parse_failed' }, 'u1')).toEqual({
+      cleared_count: 1,
+      remaining_draft_count: 3,
+    })
+
+    // 2. needs_password
+    expect(await forceClearBillDrafts({ scope: 'needs_password' }, 'u1')).toEqual({
+      cleared_count: 1,
+      remaining_draft_count: 2,
+    })
+
+    // 3. legacy_ledger
+    expect(await forceClearBillDrafts({ scope: 'legacy_ledger' }, 'u1')).toEqual({
+      cleared_count: 1,
+      remaining_draft_count: 1,
+    })
+
+    // 4. ready（含 parse_status IS NULL 的旧草稿）
+    expect(await forceClearBillDrafts({ scope: 'ready' }, 'u1')).toEqual({
+      cleared_count: 1,
+      remaining_draft_count: 0,
+    })
+
+    // 5. 重复调用幂等返回 0，不抛 CONFLICT
+    expect(await forceClearBillDrafts({ scope: 'all' }, 'u1')).toEqual({
+      cleared_count: 0,
+      remaining_draft_count: 0,
+    })
+
+    // 6. 校验 u2 草稿、u1 confirmed 记录与 bills 正式表完好无损
+    const u2Row = await db.raw
+      .prepare("SELECT status FROM bill_import_drafts WHERE id = 'd_u2_draft'")
+      .get() as { status: string }
+    expect(u2Row.status).toBe('draft')
+
+    const confirmedRow = await db.raw
+      .prepare("SELECT status FROM bill_import_drafts WHERE id = 'd_u1_confirmed'")
+      .get() as { status: string }
+    expect(confirmedRow.status).toBe('confirmed')
+
+    const billRow = await db.raw
+      .prepare("SELECT id, status FROM bills WHERE id = 'bill_1'")
+      .get() as { id: string; status: string }
+    expect(billRow).toEqual({ id: 'bill_1', status: 'unpaid' })
+  })
+
+  it('支持超过 200 条（250 条）大批量强制清除且重复调用幂等', async () => {
+    for (let i = 0; i < 250; i++) {
+      await db.exec(`
+        INSERT INTO bill_import_drafts (id, created_by, card_id, source_type, parse_status, parsed_payload, status, confidence, created_at)
+        VALUES ('d_fc_${i}', 'u1', NULL, 'legacy_ledger', 'ready', '{"is_bill":true}', 'draft', 0.7, '2026-11-01T00:00:00Z');
+      `)
+    }
+    const first = await forceClearBillDrafts({ scope: 'all' }, 'u1')
+    expect(first).toEqual({ cleared_count: 250, remaining_draft_count: 0 })
+
+    const second = await forceClearBillDrafts({ scope: 'all' }, 'u1')
+    expect(second).toEqual({ cleared_count: 0, remaining_draft_count: 0 })
+  })
+
+  it('缺少 userId 时 fail-closed 抛 MemberScopeError', async () => {
+    await expect(forceClearBillDrafts({ scope: 'all' })).rejects.toBeInstanceOf(MemberScopeError)
   })
 })
 

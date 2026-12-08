@@ -14,6 +14,9 @@ export type {
   DraftParseStatus,
   DraftSourceType,
   DuplicateBillPreview,
+  ForceClearDraftsScope,
+  ForceClearDraftsInput,
+  ForceClearDraftsResult,
 } from './billDrafts.server'
 
 export function createBillImportDraft(...args: Parameters<typeof Server.createBillImportDraft>) {
@@ -45,4 +48,7 @@ export function discardBillImportDraft(...args: Parameters<typeof Server.discard
 }
 export function batchDiscardBillDrafts(...args: Parameters<typeof Server.batchDiscardBillDrafts>) {
   return callRpc<typeof Server.batchDiscardBillDrafts>('billDrafts', 'batchDiscardBillDrafts', ...args)
+}
+export function forceClearBillDrafts(...args: Parameters<typeof Server.forceClearBillDrafts>) {
+  return callRpc<typeof Server.forceClearBillDrafts>('billDrafts', 'forceClearBillDrafts', ...args)
 }

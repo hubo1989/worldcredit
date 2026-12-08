@@ -330,4 +330,23 @@ struct OmnibusImportModelsTests {
         #expect(retryRes.failed[0].id == "d2")
         #expect(retryRes.failed[0].error.contains("429"))
     }
+
+    @Test("forceClearBillDrafts 发送 scope 参数并解码 cleared_count 与 remaining_draft_count")
+    func decodesForceClearDrafts() async throws {
+        let client = makeClient { request in
+            let res = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "application/json"]
+            )!
+            #expect(request.url?.path == "/api/rpc/billDrafts/forceClearBillDrafts")
+            let body = #"{"data":{"cleared_count":235,"remaining_draft_count":0}}"#
+            return (Data(body.utf8), res)
+        }
+
+        let result = try await client.forceClearBillDrafts(scope: "all")
+        #expect(result.clearedCount == 235)
+        #expect(result.remainingDraftCount == 0)
+    }
 }

@@ -104,6 +104,7 @@ describe("RPC registry contract", () => {
     ["billDrafts", "updateBillImportDraft"],
     ["billDrafts", "discardBillImportDraft"],
     ["billDrafts", "batchDiscardBillDrafts"],
+    ["billDrafts", "forceClearBillDrafts"],
     ["billDrafts", "batchRetryParseDrafts"],
     ["passwordVault", "createPasswordRule"],
     ["passwordVault", "updatePasswordRule"],
@@ -262,6 +263,7 @@ describe("RPC registry contract", () => {
       expect(RPC_REGISTRY.billDrafts.retryParseDraft.bindUser).toBe(2);
       expect(RPC_REGISTRY.billDrafts.discardBillImportDraft.bindUser).toBe(1);
       expect(RPC_REGISTRY.billDrafts.batchDiscardBillDrafts.bindUser).toBe(1);
+      expect(RPC_REGISTRY.billDrafts.forceClearBillDrafts.bindUser).toBe(1);
       expect(RPC_REGISTRY.billDrafts.batchRetryParseDrafts.bindUser).toBe(1);
     });
 
@@ -275,6 +277,7 @@ describe("RPC registry contract", () => {
         "confirmBillImportDraft",
         "discardBillImportDraft",
         "batchDiscardBillDrafts",
+        "forceClearBillDrafts",
         "batchRetryParseDrafts",
       ]) {
         expect(

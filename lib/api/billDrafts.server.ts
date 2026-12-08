@@ -1094,6 +1094,149 @@ export async function batchDiscardBillDrafts(
   return { discarded_count: toDiscard.length, skipped_count: skippedCount }
 }
 
+export type ForceClearDraftsScope =
+  | 'all'
+  | 'parse_failed'
+  | 'needs_password'
+  | 'ready'
+  | 'legacy_ledger'
+
+export interface ForceClearDraftsInput {
+  scope?: ForceClearDraftsScope
+  parse_statuses?: DraftParseStatus[]
+  source_types?: DraftSourceType[]
+}
+
+export interface ForceClearDraftsResult {
+  cleared_count: number
+  remaining_draft_count: number
+}
+
+const FORCE_CLEAR_SCOPES: readonly ForceClearDraftsScope[] = [
+  'all',
+  'parse_failed',
+  'needs_password',
+  'ready',
+  'legacy_ledger',
+]
+
+const VALID_PARSE_STATUSES: readonly DraftParseStatus[] = [
+  'ready',
+  'needs_password',
+  'parse_failed',
+]
+
+export async function forceClearBillDrafts(
+  input: ForceClearDraftsInput = {},
+  userId?: string,
+): Promise<ForceClearDraftsResult> {
+  if (!userId || typeof userId !== 'string') {
+    throw new MemberScopeError('无权操作其他用户的导入草稿')
+  }
+  if (input !== null && input !== undefined && (typeof input !== 'object' || Array.isArray(input))) {
+    throw new RpcDomainError('VALIDATION_FAILED', '参数必须是对象')
+  }
+
+  const scope: ForceClearDraftsScope = input?.scope ?? 'all'
+  if (!FORCE_CLEAR_SCOPES.includes(scope)) {
+    throw new RpcDomainError('VALIDATION_FAILED', '无效的强制清除范围')
+  }
+
+  const parseStatuses = input?.parse_statuses
+  if (parseStatuses !== undefined) {
+    if (!Array.isArray(parseStatuses) || parseStatuses.some(st => !VALID_PARSE_STATUSES.includes(st))) {
+      throw new RpcDomainError('VALIDATION_FAILED', '无效的解析状态筛选条件')
+    }
+  }
+
+  const sourceTypes = input?.source_types
+  if (sourceTypes !== undefined) {
+    if (!Array.isArray(sourceTypes) || sourceTypes.some(st => !DRAFT_SOURCE_TYPES.includes(st))) {
+      throw new RpcDomainError('VALIDATION_FAILED', '无效的来源类型筛选条件')
+    }
+  }
+
+  const columns = await tableColumns('bill_import_drafts')
+  const hasParseStatus = columns.has('parse_status')
+  const hasUpdatedAt = columns.has('updated_at')
+
+  const conditions: string[] = ['created_by = ?', "status = 'draft'"]
+  const params: unknown[] = [userId]
+
+  if (scope === 'parse_failed' || scope === 'needs_password') {
+    if (hasParseStatus) {
+      conditions.push("COALESCE(parse_status, 'ready') = ?")
+      params.push(scope)
+    } else {
+      conditions.push('1 = 0')
+    }
+  } else if (scope === 'ready') {
+    if (hasParseStatus) {
+      conditions.push("COALESCE(parse_status, 'ready') = 'ready'")
+    }
+  } else if (scope === 'legacy_ledger') {
+    conditions.push("source_type = 'legacy_ledger'")
+  }
+
+  if (parseStatuses !== undefined) {
+    if (parseStatuses.length === 0) {
+      conditions.push('1 = 0')
+    } else if (hasParseStatus) {
+      const placeholders = parseStatuses.map(() => '?').join(',')
+      conditions.push(`COALESCE(parse_status, 'ready') IN (${placeholders})`)
+      params.push(...parseStatuses)
+    } else if (!parseStatuses.includes('ready')) {
+      conditions.push('1 = 0')
+    }
+  }
+
+  if (sourceTypes !== undefined) {
+    if (sourceTypes.length === 0) {
+      conditions.push('1 = 0')
+    } else {
+      const placeholders = sourceTypes.map(() => '?').join(',')
+      conditions.push(`source_type IN (${placeholders})`)
+      params.push(...sourceTypes)
+    }
+  }
+
+  const whereSql = conditions.join(' AND ')
+  const { data: targetRows, error: selectErr } = await query<{ id: string; file_ref: string | null }>(
+    `SELECT id, file_ref FROM bill_import_drafts WHERE ${whereSql}`,
+    params,
+  )
+  if (selectErr) throw new Error(selectErr.message)
+
+  const rowsToClear = targetRows ?? []
+  if (rowsToClear.length > 0) {
+    const timestamp = now()
+    for (const chunk of chunkArray(rowsToClear.map(r => r.id), BATCH_SQL_CHUNK_SIZE)) {
+      const placeholders = chunk.map(() => '?').join(',')
+      const sql = hasUpdatedAt
+        ? `UPDATE bill_import_drafts SET status = 'discarded', updated_at = ? WHERE id IN (${placeholders}) AND created_by = ? AND status = 'draft'`
+        : `UPDATE bill_import_drafts SET status = 'discarded' WHERE id IN (${placeholders}) AND created_by = ? AND status = 'draft'`
+      const updateParams = hasUpdatedAt ? [timestamp, ...chunk, userId] : [...chunk, userId]
+      const { error: updateErr } = await execute(sql, updateParams)
+      if (updateErr) throw new Error(updateErr.message)
+    }
+
+    const fileRefs = Array.from(
+      new Set(rowsToClear.map(row => row.file_ref).filter((ref): ref is string => Boolean(ref))),
+    )
+    await cleanupUnreferencedAttachments(fileRefs)
+  }
+
+  const { data: remainingRow, error: countErr } = await queryOne<{ cnt: number }>(
+    "SELECT COUNT(*) AS cnt FROM bill_import_drafts WHERE created_by = ? AND status = 'draft'",
+    [userId],
+  )
+  if (countErr) throw new Error(countErr.message)
+  return {
+    cleared_count: rowsToClear.length,
+    remaining_draft_count: Number(remainingRow?.cnt ?? 0),
+  }
+}
+
 export async function batchRetryParseDrafts(
   draftIds: string[],
   userId?: string,
