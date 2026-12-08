@@ -79,36 +79,163 @@ export type BillAiContent = string | Array<
   | { type: "file"; file: { filename: string; file_data: string } }
 >;
 
+export type AiErrorKind =
+  | "rate_limit"
+  | "server_error"
+  | "timeout"
+  | "network"
+  | "auth"
+  | "http_error"
+  | "invalid_response";
+
+export class AiServiceError extends Error {
+  readonly kind: AiErrorKind;
+  readonly statusCode?: number;
+  readonly retryable: boolean;
+  readonly isInfra: boolean;
+
+  constructor(opts: {
+    kind: AiErrorKind;
+    message: string;
+    statusCode?: number;
+    retryable: boolean;
+    isInfra: boolean;
+  }) {
+    super(opts.message);
+    this.name = "AiServiceError";
+    this.kind = opts.kind;
+    this.statusCode = opts.statusCode;
+    this.retryable = opts.retryable;
+    this.isInfra = opts.isInfra;
+  }
+}
+
+function extractErrorSnippet(raw: string): string {
+  const cleaned = raw.replace(/\s+/g, " ").trim();
+  if (!cleaned || cleaned.startsWith("<")) return "";
+  try {
+    const parsed = JSON.parse(cleaned) as { error?: { message?: string } | string };
+    const msg =
+      typeof parsed?.error === "string"
+        ? parsed.error
+        : typeof parsed?.error?.message === "string"
+          ? parsed.error.message
+          : "";
+    if (msg) return msg.slice(0, 120);
+  } catch {
+    // 非 JSON 响应体，直接截断摘要
+  }
+  return cleaned.slice(0, 120);
+}
+
 export async function requestBillJson(
   config: AiConfig,
   prompt: string,
   content: BillAiContent,
 ): Promise<unknown> {
-  if (!config.apiKey) throw new Error("AI API Key 未配置");
+  if (!config.apiKey) {
+    throw new AiServiceError({
+      kind: "auth",
+      message: "AI API Key 未配置",
+      retryable: false,
+      isInfra: true,
+    });
+  }
   const endpoint = config.baseURL.replace(/\/$/, "") + "/chat/completions";
-  const res = await fetch(endpoint, {
-    method: "POST",
-    signal: AbortSignal.timeout(45_000),
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${config.apiKey}`,
-    },
-    body: JSON.stringify({
-      model: config.model,
-      temperature: 0,
-      messages: [
-        { role: "system", content: prompt },
-        { role: "user", content },
-      ],
-      response_format: { type: "json_object" },
-    }),
-  });
+  let res: Response;
+  try {
+    res = await fetch(endpoint, {
+      method: "POST",
+      signal: AbortSignal.timeout(45_000),
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${config.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: config.model,
+        temperature: 0,
+        messages: [
+          { role: "system", content: prompt },
+          { role: "user", content },
+        ],
+        response_format: { type: "json_object" },
+      }),
+    });
+  } catch (err) {
+    const name = err instanceof Error ? err.name : "";
+    if (name === "TimeoutError" || name === "AbortError") {
+      throw new AiServiceError({
+        kind: "timeout",
+        message: "AI 请求超时 (45s)",
+        retryable: true,
+        isInfra: true,
+      });
+    }
+    const detail = err instanceof Error && err.message ? err.message.slice(0, 120) : "网络异常";
+    throw new AiServiceError({
+      kind: "network",
+      message: `AI 网络请求失败: ${detail}`,
+      retryable: true,
+      isInfra: true,
+    });
+  }
   if (!res.ok) {
-    await res.body?.cancel();
-    throw new Error(`OpenAI API error (${res.status})`);
+    const rawBody = await res.text().catch(() => "");
+    const snippet = extractErrorSnippet(rawBody);
+    const suffix = snippet ? `: ${snippet}` : "";
+    if (res.status === 429) {
+      throw new AiServiceError({
+        kind: "rate_limit",
+        statusCode: 429,
+        message: `AI 接口限流 (HTTP 429)${suffix}`.slice(0, 200),
+        retryable: true,
+        isInfra: true,
+      });
+    }
+    if (res.status >= 500) {
+      throw new AiServiceError({
+        kind: "server_error",
+        statusCode: res.status,
+        message: `AI 服务异常 (HTTP ${res.status})${suffix}`.slice(0, 200),
+        retryable: true,
+        isInfra: true,
+      });
+    }
+    if (res.status === 401 || res.status === 403) {
+      throw new AiServiceError({
+        kind: "auth",
+        statusCode: res.status,
+        message: `AI 接口鉴权失败 (HTTP ${res.status})${suffix}`.slice(0, 200),
+        retryable: false,
+        isInfra: true,
+      });
+    }
+    throw new AiServiceError({
+      kind: "http_error",
+      statusCode: res.status,
+      message: `AI 请求失败 (HTTP ${res.status})${suffix}`.slice(0, 200),
+      retryable: false,
+      isInfra: true,
+    });
   }
   const json = (await res.json()) as { choices: Array<{ message: { content: string } }> };
   const response = json.choices?.[0]?.message?.content;
-  if (!response) throw new Error("AI 返回空结果");
-  return JSON.parse(response);
+  if (!response) {
+    throw new AiServiceError({
+      kind: "invalid_response",
+      message: "AI 返回空结果",
+      retryable: false,
+      isInfra: false,
+    });
+  }
+  try {
+    return JSON.parse(response);
+  } catch {
+    throw new AiServiceError({
+      kind: "invalid_response",
+      message: "AI 返回内容不是合法 JSON",
+      retryable: false,
+      isInfra: false,
+    });
+  }
 }

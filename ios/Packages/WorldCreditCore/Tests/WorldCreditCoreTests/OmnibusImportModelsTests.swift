@@ -245,4 +245,35 @@ struct OmnibusImportModelsTests {
         #expect(mime == "application/pdf")
         #expect(box.rawPath == "https://test.local/api/attachments/folder%2Fatt%201")
     }
+
+    @Test("batchDiscardBillDrafts 与 batchRetryParseDrafts 解码幂等与批量结果")
+    func decodesBatchDraftActions() async throws {
+        let client = makeClient { request in
+            let res = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "application/json"]
+            )!
+            if request.url?.path == "/api/rpc/billDrafts/batchDiscardBillDrafts" {
+                let body = #"{"data":{"discarded_count":10,"skipped_count":5}}"#
+                return (Data(body.utf8), res)
+            }
+            if request.url?.path == "/api/rpc/billDrafts/batchRetryParseDrafts" {
+                let body = #"{"data":{"succeeded_ids":["d1"],"failed":[{"id":"d2","error":"AI 接口限流 (HTTP 429)"}]}}"#
+                return (Data(body.utf8), res)
+            }
+            return (Data(#"{"data":{}}"#.utf8), res)
+        }
+
+        let discardRes = try await client.batchDiscardBillDrafts(draftIds: ["d1", "d2"])
+        #expect(discardRes.discardedCount == 10)
+        #expect(discardRes.skippedCount == 5)
+
+        let retryRes = try await client.batchRetryParseDrafts(draftIds: ["d1", "d2"])
+        #expect(retryRes.succeededIds == ["d1"])
+        #expect(retryRes.failed.count == 1)
+        #expect(retryRes.failed[0].id == "d2")
+        #expect(retryRes.failed[0].error.contains("429"))
+    }
 }

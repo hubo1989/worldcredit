@@ -1,4 +1,4 @@
-import { BILL_SYSTEM_PROMPT, requestBillJson, type BillAiContent } from './ai'
+import { AiServiceError, BILL_SYSTEM_PROMPT, requestBillJson, type BillAiContent } from './ai'
 import { isCmbStatement, parseCmbStatement } from './cmb'
 import { isExactDueDate } from './due-date'
 import { MAX_ATTACHMENT_BYTES, MAX_TOTAL_ATTACHMENT_BYTES } from './mime'
@@ -34,10 +34,20 @@ export interface StatementParseOptions {
   imagesBinding?: Pick<ImagesBinding, 'input'>
 }
 
+export type ParseFailureKind = 'infra' | 'content'
+
+export interface ParseErrorDetail {
+  kind: ParseFailureKind
+  code: string
+  statusCode?: number
+  retryable: boolean
+  message: string
+}
+
 export type StatementParseOutcome =
   | { status: 'ready'; envelope: MultimodalParseEnvelope; preparedPdf?: Uint8Array }
   | { status: 'needs_password'; suggestedHint: string | null }
-  | { status: 'parse_failed'; error: string; preparedPdf?: Uint8Array }
+  | { status: 'parse_failed'; error: string; errorDetail?: ParseErrorDetail; preparedPdf?: Uint8Array }
 
 const asObject = (value: unknown): Record<string, unknown> | null =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -225,7 +235,32 @@ export async function parseMultimodalStatement(options: StatementParseOptions): 
       return { status: 'parse_failed', error: '解析未返回账单字段', preparedPdf }
     }
     return { status: 'ready', envelope, preparedPdf }
-  } catch {
-    return { status: 'parse_failed', error: '账单解析失败，请稍后重试', preparedPdf }
+  } catch (err) {
+    if (err instanceof AiServiceError) {
+      return {
+        status: 'parse_failed',
+        error: err.message,
+        errorDetail: {
+          kind: err.isInfra ? 'infra' : 'content',
+          code: err.kind,
+          statusCode: err.statusCode,
+          retryable: err.retryable,
+          message: err.message,
+        },
+        preparedPdf,
+      }
+    }
+    const message = err instanceof Error && err.message ? err.message.slice(0, 240) : '账单内容无法解析'
+    return {
+      status: 'parse_failed',
+      error: message,
+      errorDetail: {
+        kind: 'content',
+        code: 'invalid_response',
+        retryable: false,
+        message,
+      },
+      preparedPdf,
+    }
   }
 }

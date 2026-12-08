@@ -104,6 +104,7 @@ describe("RPC registry contract", () => {
     ["billDrafts", "updateBillImportDraft"],
     ["billDrafts", "discardBillImportDraft"],
     ["billDrafts", "batchDiscardBillDrafts"],
+    ["billDrafts", "batchRetryParseDrafts"],
     ["passwordVault", "createPasswordRule"],
     ["passwordVault", "updatePasswordRule"],
     ["holders", "updateMyHolderAliases"],
@@ -261,6 +262,7 @@ describe("RPC registry contract", () => {
       expect(RPC_REGISTRY.billDrafts.retryParseDraft.bindUser).toBe(2);
       expect(RPC_REGISTRY.billDrafts.discardBillImportDraft.bindUser).toBe(1);
       expect(RPC_REGISTRY.billDrafts.batchDiscardBillDrafts.bindUser).toBe(1);
+      expect(RPC_REGISTRY.billDrafts.batchRetryParseDrafts.bindUser).toBe(1);
     });
 
     it("每个草稿入口都带归属守卫（越权 403，AC-12）", () => {
@@ -273,6 +275,7 @@ describe("RPC registry contract", () => {
         "confirmBillImportDraft",
         "discardBillImportDraft",
         "batchDiscardBillDrafts",
+        "batchRetryParseDrafts",
       ]) {
         expect(
           RPC_REGISTRY.billDrafts[fn]?.memberGuard,

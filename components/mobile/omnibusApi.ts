@@ -286,12 +286,22 @@ export function confirmBillImportDraftWithOptions(
   )
 }
 
-export function batchDiscardBillDrafts(draftIds: string[]): Promise<{ discarded_count: number }> {
-  return callRpc<RpcFn<[string[]], { discarded_count: number }>>(
+export function batchDiscardBillDrafts(
+  draftIds: string[]
+): Promise<{ discarded_count: number; skipped_count: number }> {
+  return callRpc<RpcFn<[string[]], { discarded_count: number; skipped_count: number }>>(
     'billDrafts',
     'batchDiscardBillDrafts',
     draftIds
   )
+}
+
+export function batchRetryParseDrafts(
+  draftIds: string[]
+): Promise<{ succeeded_ids: string[]; failed: Array<{ id: string; error: string }> }> {
+  return callRpc<
+    RpcFn<[string[]], { succeeded_ids: string[]; failed: Array<{ id: string; error: string }> }>
+  >('billDrafts', 'batchRetryParseDrafts', draftIds)
 }
 
 export function listPasswordRules(): Promise<StatementPasswordRuleDto[]> {
