@@ -37,14 +37,14 @@ struct OpportunityDetailView: View {
                 if let err = actionError {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.red)
+                            .foregroundStyle(WCColors.dangerInk)
                         Text(err)
                             .font(.caption)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(WCColors.dangerInk)
                         Spacer()
                     }
                     .padding(12)
-                    .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+                    .background(WCColors.dangerSoft, in: RoundedRectangle(cornerRadius: 12))
                 }
 
                 if let item = detail {
@@ -65,6 +65,7 @@ struct OpportunityDetailView: View {
                 }
             }
             .padding(16)
+            .wcReadableContainer()
         }
         .background(WCColors.canvas.ignoresSafeArea())
         .navigationTitle(detail?.rules.title ?? "权益详情")
@@ -257,7 +258,7 @@ struct OpportunityDetailView: View {
             }
         }
         .padding(16)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(WCColors.surface, in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func actionsSection(_ item: OpportunityLedgerItem) -> some View {
@@ -307,7 +308,8 @@ struct OpportunityDetailView: View {
                         voidingClaim = claim
                     }
                     .font(.caption.bold())
-                    .foregroundStyle(isUnsynced ? Color.secondary : Color.orange)
+                    .frame(minHeight: 44)
+                    .foregroundStyle(isUnsynced ? WCColors.textSecondary : WCColors.warningInk)
                     .disabled(isUnsynced)
                     if isUnsynced {
                         Text("待同步完成后可操作")
@@ -318,7 +320,7 @@ struct OpportunityDetailView: View {
             }
         }
         .padding(16)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(WCColors.surface, in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func bookingsSection(_ item: OpportunityLedgerItem) -> some View {
@@ -331,7 +333,7 @@ struct OpportunityDetailView: View {
                     HStack {
                         Text(booking.status == "pending_settlement" ? "待结算确认" : "已预约")
                             .font(.caption2.bold())
-                            .foregroundStyle(booking.status == "pending_settlement" ? .orange : WCColors.primaryAccent)
+                            .foregroundStyle(booking.status == "pending_settlement" ? WCColors.warningInk : WCColors.primaryAccent)
                         Spacer()
                         Text(String((booking.serviceAt ?? booking.recordedOn).prefix(16)).replacingOccurrences(of: "T", with: " "))
                             .font(.caption.bold())
@@ -394,7 +396,7 @@ struct OpportunityDetailView: View {
             }
         }
         .padding(16)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(WCColors.surface, in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func eligibilityAndBalanceSection(_ item: OpportunityLedgerItem) -> some View {
@@ -426,7 +428,7 @@ struct OpportunityDetailView: View {
                             .foregroundStyle(.secondary)
                         Text(cycle.balanceVerified ? "已核对" : "尚未核对")
                             .font(.subheadline.bold())
-                            .foregroundStyle(cycle.balanceVerified ? .green : .orange)
+                            .foregroundStyle(cycle.balanceVerified ? WCColors.successInk : WCColors.warningInk)
                     }
                     Spacer()
                     Button("核对期初余额") {
@@ -438,7 +440,7 @@ struct OpportunityDetailView: View {
             }
         }
         .padding(16)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(WCColors.surface, in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func usageHistorySection(_ item: OpportunityLedgerItem) -> some View {
@@ -482,16 +484,18 @@ struct OpportunityDetailView: View {
 
                         if usage.status == "active" {
                             let isUnsyncedUsage = usage.id.hasPrefix("opt_")
-                            HStack(spacing: 12) {
+                            HStack(spacing: 16) {
                                 Button("更正") {
                                     editingUsage = usage
                                 }
                                 .font(.caption.bold())
+                                .frame(minHeight: 44)
                                 .disabled(isUnsyncedUsage)
                                 Button("作废", role: .destructive) {
                                     voidingUsage = usage
                                 }
                                 .font(.caption.bold())
+                                .frame(minHeight: 44)
                                 .disabled(isUnsyncedUsage)
                                 if isUnsyncedUsage {
                                     Text("待同步完成后可操作")
@@ -525,7 +529,7 @@ struct OpportunityDetailView: View {
             }
         }
         .padding(16)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(WCColors.surface, in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func eligibilityLabel(_ raw: String) -> String {

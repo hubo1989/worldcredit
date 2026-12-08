@@ -253,6 +253,7 @@ struct AccountMergeWizardSheet: View {
                             }
                             .buttonStyle(.plain)
                             .disabled(isDisabled)
+                            .accessibilityAddTraits(isSelected ? .isSelected : [])
                             .accessibilityIdentifier("merge.card.\(card.id)")
                         }
                     }

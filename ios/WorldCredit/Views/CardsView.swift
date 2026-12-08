@@ -349,11 +349,12 @@ struct CardsView: View {
             Text(title)
                 .font(.caption.bold())
                 .padding(.horizontal, 12)
-                .padding(.vertical, 6)
+                .frame(minHeight: 40)
                 .background(selected ? WCColors.primaryAccent : WCColors.subtle, in: Capsule())
                 .foregroundStyle(selected ? Color.white : WCColors.textPrimary)
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private var creditSummaryBanner: some View {

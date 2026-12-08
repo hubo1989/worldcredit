@@ -16,10 +16,10 @@ struct NotificationsCenterView: View {
                 Section {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.red)
+                            .foregroundStyle(WCColors.dangerInk)
                         Text(err)
                             .font(.caption)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(WCColors.dangerInk)
                     }
                 }
             }
@@ -272,7 +272,7 @@ struct NotificationsCenterView: View {
                                         Spacer()
                                         Text("最长 \(card.graceDays) 天")
                                             .font(.caption.bold())
-                                            .foregroundStyle(.orange)
+                                            .foregroundStyle(WCColors.warningInk)
                                     }
                                     Text("下期账单日 \(card.nextBillingDate) · 还款日 \(card.nextDueDate)")
                                         .font(.caption)
@@ -291,7 +291,7 @@ struct NotificationsCenterView: View {
                                         Spacer()
                                         Text("已过 \(ms.daysPast) 天")
                                             .font(.caption.bold())
-                                            .foregroundStyle(.orange)
+                                            .foregroundStyle(WCColors.warningInk)
                                     }
                                     Text("缺失账期 \(ms.billMonth) · 应出账日 \(ms.expectedStatementDate)")
                                         .font(.caption)

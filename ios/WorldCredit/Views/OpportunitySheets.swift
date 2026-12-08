@@ -26,7 +26,7 @@ struct OpportunityUsageEditorSheet: View {
             Form {
                 if let err = errorMessage {
                     Section {
-                        Text(err).font(.caption).foregroundStyle(.red)
+                        Text(err).font(.caption).foregroundStyle(WCColors.dangerInk)
                     }
                 }
 
@@ -183,7 +183,7 @@ struct OpportunityReasonSheet: View {
                 }
                 if let err = errorMessage {
                     Section {
-                        Text(err).font(.caption).foregroundStyle(.red)
+                        Text(err).font(.caption).foregroundStyle(WCColors.dangerInk)
                     }
                 }
             }
@@ -233,7 +233,7 @@ struct OpportunityClaimSheet: View {
         NavigationStack {
             Form {
                 if let err = errorMessage {
-                    Section { Text(err).font(.caption).foregroundStyle(.red) }
+                    Section { Text(err).font(.caption).foregroundStyle(WCColors.dangerInk) }
                 }
                 Section("领取信息") {
                     Picker("领取卡片", selection: $selectedCardId) {
@@ -312,7 +312,7 @@ struct OpportunityBookingSheet: View {
         NavigationStack {
             Form {
                 if let err = errorMessage {
-                    Section { Text(err).font(.caption).foregroundStyle(.red) }
+                    Section { Text(err).font(.caption).foregroundStyle(WCColors.dangerInk) }
                 }
                 Section("预约信息") {
                     Picker("预约卡片", selection: $selectedCardId) {
@@ -404,7 +404,7 @@ struct OpportunityBookingSettlementSheet: View {
         NavigationStack {
             Form {
                 if let err = errorMessage {
-                    Section { Text(err).font(.caption).foregroundStyle(.red) }
+                    Section { Text(err).font(.caption).foregroundStyle(WCColors.dangerInk) }
                 }
                 Section("取消后额度结算方式") {
                     Picker("结算结果", selection: $settlement) {
@@ -487,7 +487,7 @@ struct OpportunityEligibilitySheet: View {
                     TextField("说明（选填）", text: $note)
                 }
                 if let err = errorMessage {
-                    Section { Text(err).font(.caption).foregroundStyle(.red) }
+                    Section { Text(err).font(.caption).foregroundStyle(WCColors.dangerInk) }
                 }
             }
             .navigationTitle("确认个人资格")
@@ -561,7 +561,7 @@ struct OpportunityOpeningBalanceSheet: View {
                     DatePicker("统计截至", selection: $asOfDate, displayedComponents: .date)
                 }
                 if let err = errorMessage {
-                    Section { Text(err).font(.caption).foregroundStyle(.red) }
+                    Section { Text(err).font(.caption).foregroundStyle(WCColors.dangerInk) }
                 }
             }
             .navigationTitle("核对期初余额")
@@ -670,11 +670,12 @@ struct OpportunityAccountSetupSheet: View {
                                 }
                             }
                             .buttonStyle(.plain)
+                            .accessibilityAddTraits(selectedCardIds.contains(card.id) ? .isSelected : [])
                         }
                     }
                 }
                 if let err = errorMessage {
-                    Section { Text(err).font(.caption).foregroundStyle(.red) }
+                    Section { Text(err).font(.caption).foregroundStyle(WCColors.dangerInk) }
                 }
             }
             .navigationTitle("新建权益账户")

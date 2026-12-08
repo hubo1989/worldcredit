@@ -213,6 +213,7 @@ struct BillsView: View {
                             }
                         }
                         .padding(.bottom, 32)
+                        .wcReadableContainer()
                     }
                     .refreshable {
                         await appState.sync()
@@ -1858,6 +1859,7 @@ private struct BillsSortButton: View {
 /// 账单卡轻量水平滑动手势容器：只响应明显水平拖拽，绝不阻塞外层 ScrollView 纵向滚动，
 /// 也不破坏内部 NavigationLink 点击与 `bill.row.<id>` 标识符。
 private struct BillSwipeCardContainer<Content: View>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let canPay: Bool
     let onSwipePay: () -> Void
     let onSwipeAdjust: () -> Void
@@ -1924,9 +1926,14 @@ private struct BillSwipeCardContainer<Content: View>: View {
                             let horizontal = abs(dx) > abs(dy) * 1.6
                             let triggerPay = swipeOffset <= -triggerThreshold || (horizontal && dx <= -84)
                             let triggerAdjust = swipeOffset >= triggerThreshold || (horizontal && dx >= 84)
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                            if reduceMotion {
                                 swipeOffset = 0
                                 didCrossThreshold = false
+                            } else {
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                                    swipeOffset = 0
+                                    didCrossThreshold = false
+                                }
                             }
                             if triggerPay {
                                 onSwipePay()

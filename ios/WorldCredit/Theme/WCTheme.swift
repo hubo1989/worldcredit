@@ -177,4 +177,24 @@ public extension View {
             }
         }
     }
+
+    /// iPad / 横屏宽视口适配：regular 尺寸类下居中限制最大阅读宽度，避免卡片被拉成通栏长条。
+    func wcReadableContainer(maxWidth: CGFloat = 720) -> some View {
+        modifier(WCReadableContainerModifier(maxWidth: maxWidth))
+    }
+}
+
+private struct WCReadableContainerModifier: ViewModifier {
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    let maxWidth: CGFloat
+
+    func body(content: Content) -> some View {
+        if horizontalSizeClass == .regular {
+            content
+                .frame(maxWidth: maxWidth)
+                .frame(maxWidth: .infinity)
+        } else {
+            content
+        }
+    }
 }

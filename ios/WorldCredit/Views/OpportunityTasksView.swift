@@ -33,7 +33,7 @@ struct OpportunityTasksView: View {
                     }
 
                     if let err = actionError {
-                        Text(err).font(.caption).foregroundStyle(.red)
+                        Text(err).font(.caption).foregroundStyle(WCColors.dangerInk)
                     }
 
                     claimableSection
@@ -42,6 +42,7 @@ struct OpportunityTasksView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
                 .padding(.bottom, 28)
+                .wcReadableContainer()
             }
             .refreshable {
                 _ = await appState.sync()
@@ -126,7 +127,7 @@ struct OpportunityTasksView: View {
                             .controlSize(.small)
                         }
                         .padding(14)
-                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                        .background(WCColors.surface, in: RoundedRectangle(cornerRadius: 14))
                     }
                 }
             }
@@ -148,8 +149,10 @@ struct OpportunityTasksView: View {
                 )
                 .padding(.vertical, 32)
             } else {
-                ForEach(tasks) { view in
-                    taskCard(view)
+                LazyVStack(spacing: 12) {
+                    ForEach(tasks) { view in
+                        taskCard(view)
+                    }
                 }
             }
         }
@@ -169,15 +172,15 @@ struct OpportunityTasksView: View {
 
                         Text(view.evaluation.satisfied ? "已达标" : "进行中")
                             .font(.caption2.bold())
-                            .foregroundStyle(view.evaluation.satisfied ? .green : .orange)
+                            .foregroundStyle(view.evaluation.satisfied ? WCColors.successInk : WCColors.warningInk)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 2)
-                            .background((view.evaluation.satisfied ? Color.green : Color.orange).opacity(0.14), in: Capsule())
+                            .background(view.evaluation.satisfied ? WCColors.successSoft : WCColors.warningSoft, in: Capsule())
 
                         if view.rewardRecorded {
                             Text("奖励已到账")
                                 .font(.caption2.bold())
-                                .foregroundStyle(.green)
+                                .foregroundStyle(WCColors.successInk)
                         }
                     }
 
@@ -201,7 +204,7 @@ struct OpportunityTasksView: View {
                     ForEach(group.metrics) { metric in
                         HStack {
                             Image(systemName: metric.satisfied ? "checkmark.circle.fill" : "circle")
-                                .foregroundStyle(metric.satisfied ? .green : .secondary)
+                                .foregroundStyle(metric.satisfied ? WCColors.successInk : WCColors.textSecondary)
                                 .font(.caption)
                             Text(metricLabel(metric, currency: view.rules.currency))
                                 .font(.caption)
@@ -209,7 +212,7 @@ struct OpportunityTasksView: View {
                             if let gap = metric.gap, gap > 0 {
                                 Text(gapLabel(metric: metric, gap: gap, currency: view.rules.currency))
                                     .font(.caption2.bold())
-                                    .foregroundStyle(.orange)
+                                    .foregroundStyle(WCColors.warningInk)
                             }
                         }
                     }
@@ -236,7 +239,7 @@ struct OpportunityTasksView: View {
             }
         }
         .padding(14)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(WCColors.surface, in: RoundedRectangle(cornerRadius: 16))
         .overlay(
             RoundedRectangle(cornerRadius: 16)
                 .stroke(highlightedTaskCycleId == view.cycle.id ? WCColors.primaryAccent : .clear, lineWidth: 2)
@@ -286,11 +289,12 @@ struct OpportunityTasksView: View {
             Text(title)
                 .font(.caption.bold())
                 .padding(.horizontal, 12)
-                .frame(minHeight: 36)
-                .background(selected ? WCColors.primaryAccent : Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
-                .foregroundStyle(selected ? .white : .primary)
+                .frame(minHeight: 44)
+                .background(selected ? WCColors.primaryAccent : WCColors.surface, in: Capsule())
+                .foregroundStyle(selected ? Color.white : WCColors.textPrimary)
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -313,7 +317,7 @@ struct ManualProgressEditorSheet: View {
         NavigationStack {
             Form {
                 if let err = errorMessage {
-                    Section { Text(err).font(.caption).foregroundStyle(.red) }
+                    Section { Text(err).font(.caption).foregroundStyle(WCColors.dangerInk) }
                 }
 
                 Section("统计截至日期") {
@@ -441,7 +445,7 @@ struct RewardReceivedSheet: View {
         NavigationStack {
             Form {
                 if let err = errorMessage {
-                    Section { Text(err).font(.caption).foregroundStyle(.red) }
+                    Section { Text(err).font(.caption).foregroundStyle(WCColors.dangerInk) }
                 }
                 Section("奖励到账信息") {
                     LabeledContent("奖励名称", value: taskView.rewardPlan?.title ?? taskView.task.title)

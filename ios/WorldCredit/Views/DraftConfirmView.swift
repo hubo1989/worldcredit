@@ -38,6 +38,39 @@ struct DraftConfirmView: View {
 
     private static let supportedCurrencies = ["CNY", "USD", "HKD", "JPY", "EUR", "GBP"]
 
+    private static let shanghaiZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+
+    private static let yyyymmddFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = shanghaiZone
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+
+    private var dueDateBinding: Binding<Date> {
+        Binding(
+            get: { Self.yyyymmddFormatter.date(from: String(dueDateText.prefix(10))) ?? Date() },
+            set: { dueDateText = Self.yyyymmddFormatter.string(from: $0) }
+        )
+    }
+
+    private var hasStatementDateBinding: Binding<Bool> {
+        Binding(
+            get: { !statementDateText.trimmingCharacters(in: .whitespaces).isEmpty },
+            set: { enabled in
+                statementDateText = enabled ? Self.yyyymmddFormatter.string(from: Date()) : ""
+            }
+        )
+    }
+
+    private var statementDateBinding: Binding<Date> {
+        Binding(
+            get: { Self.yyyymmddFormatter.date(from: String(statementDateText.prefix(10))) ?? Date() },
+            set: { statementDateText = Self.yyyymmddFormatter.string(from: $0) }
+        )
+    }
+
     init(draftId: String, initialDraft: BillImportDraftDTO? = nil, onConfirmed: (() -> Void)? = nil) {
         self.draftId = draftId
         self.initialDraft = initialDraft
@@ -97,6 +130,11 @@ struct DraftConfirmView: View {
                 }
         }
         .quickLookPreview($previewFileURL)
+        .onDisappear {
+            if let tmp = previewFileURL {
+                try? FileManager.default.removeItem(at: tmp)
+            }
+        }
         .confirmationDialog("确定丢弃此草稿？", isPresented: $showingDiscardConfirm, titleVisibility: .visible) {
             Button("丢弃草稿", role: .destructive) {
                 Task { await performDiscard() }
@@ -266,22 +304,15 @@ struct DraftConfirmView: View {
                     .keyboardType(.decimalPad)
             }
 
-            HStack {
-                Text("出账日")
-                Spacer()
-                TextField("YYYY-MM-DD（选填）", text: $statementDateText)
-                    .multilineTextAlignment(.trailing)
-                    .keyboardType(.numbersAndPunctuation)
+            Toggle("记录出账日（选填）", isOn: hasStatementDateBinding)
+            if hasStatementDateBinding.wrappedValue {
+                DatePicker("出账日", selection: statementDateBinding, displayedComponents: .date)
+                    .environment(\.timeZone, Self.shanghaiZone)
             }
 
-            HStack {
-                Text("还款截止日")
-                Spacer()
-                TextField("YYYY-MM-DD", text: $dueDateText)
-                    .multilineTextAlignment(.trailing)
-                    .keyboardType(.numbersAndPunctuation)
-                    .accessibilityIdentifier("draft.confirm.dueDate")
-            }
+            DatePicker("还款截止日", selection: dueDateBinding, displayedComponents: .date)
+                .environment(\.timeZone, Self.shanghaiZone)
+                .accessibilityIdentifier("draft.confirm.dueDate")
         }
     }
 
@@ -330,12 +361,23 @@ struct DraftConfirmView: View {
 
     @ViewBuilder
     private func actionsSection(_ draft: BillImportDraftDTO) -> some View {
-        let canConfirm = !selectedCardId.isEmpty
-            && !billMonth.trimmingCharacters(in: .whitespaces).isEmpty
-            && Double(billAmountText.trimmingCharacters(in: .whitespaces)) != nil
-            && !dueDateText.trimmingCharacters(in: .whitespaces).isEmpty
+        let missingFields: [String] = {
+            var list: [String] = []
+            if selectedCardId.isEmpty { list.append("归属信用卡") }
+            if billMonth.trimmingCharacters(in: .whitespaces).isEmpty { list.append("账单月份") }
+            if Double(billAmountText.trimmingCharacters(in: .whitespaces)) == nil { list.append("应还金额") }
+            if dueDateText.trimmingCharacters(in: .whitespaces).isEmpty { list.append("还款截止日") }
+            return list
+        }()
+        let canConfirm = missingFields.isEmpty
 
         Section {
+            if !missingFields.isEmpty {
+                Label("请先补全：\(missingFields.joined(separator: "、"))", systemImage: "info.circle")
+                    .font(.caption)
+                    .foregroundStyle(WCColors.warningInk)
+            }
+
             Button {
                 Task { await performConfirm(conflictResolution: nil) }
             } label: {
@@ -452,7 +494,9 @@ struct DraftConfirmView: View {
                 payload: buildUpdatedPayload(current.parsedPayload)
             )
             applyDraft(updated)
+            HapticManager.success()
         } catch {
+            HapticManager.error()
             errorMessage = "保存修改失败：\(error.localizedDescription)"
         }
     }
@@ -474,9 +518,11 @@ struct DraftConfirmView: View {
                 draftId: current.id,
                 conflictResolution: conflictResolution
             )
+            HapticManager.success()
             onConfirmed?()
             dismiss()
         } catch {
+            HapticManager.error()
             if let dup = DuplicateBillConflictDetails.parse(from: error) {
                 duplicateConflict = dup
             } else {

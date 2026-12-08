@@ -56,6 +56,7 @@ struct DashboardView: View {
                     urgentBillsSection(currentMetrics)
                 }
                 .padding()
+                .wcReadableContainer()
             }
             .background(WCColors.canvas.ignoresSafeArea())
             .navigationTitle("概览")
@@ -407,10 +408,11 @@ struct DashboardView: View {
                         Button("\(option)天") { futureDays = option }
                             .font(.caption2.bold())
                             .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
+                            .frame(minHeight: 32)
                             .background(futureDays == option ? WCColors.warningSoft : .clear)
                             .foregroundStyle(futureDays == option ? WCColors.warningInk : WCColors.textSecondary)
                             .clipShape(Capsule())
+                            .accessibilityAddTraits(futureDays == option ? .isSelected : [])
                             .accessibilityIdentifier("dashboard.future.\(option)")
                     }
                 }
@@ -540,31 +542,7 @@ struct DashboardView: View {
 
     // MARK: - 优惠 / 权益
 
-    private var promoEntry: some View {
-        Button {
-            HapticManager.selection()
-            appState.selectedTab = 3
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "percent")
-                    .font(.title3).foregroundStyle(.orange)
-                    .frame(width: 40, height: 40)
-                    .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("优惠活动").font(.subheadline.bold())
-                    Text(promoSubtitle)
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-            }
-            .padding()
-            .background(Color(uiColor: .secondarySystemGroupedBackground))
-            .clipShape(RoundedRectangle(cornerRadius: 16))
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("dashboard.promos")
-    }
+    private var promoEntry: some View { EmptyView() }
 
     private var promoSubtitle: String {
         if let count = appState.dashboardAvailableCount {
@@ -590,14 +568,15 @@ struct DashboardView: View {
                         Button { appState.openBenefits(.calendar(eventKey: reminder.eventKey)) } label: {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(reminder.title).font(.subheadline.bold())
+                                    .foregroundStyle(WCColors.textPrimary)
                                     .lineLimit(1)
                                 Text("\(reminder.localDateOn) · \(reminder.actionHint)")
-                                    .font(.caption).foregroundStyle(.secondary)
+                                    .font(.caption).foregroundStyle(WCColors.textSecondary)
                                     .lineLimit(1)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding()
-                            .background(Color(uiColor: .secondarySystemGroupedBackground))
+                            .background(WCColors.surface)
                             .clipShape(RoundedRectangle(cornerRadius: 12))
                         }
                         .buttonStyle(.plain)
@@ -632,12 +611,13 @@ struct DashboardView: View {
         Button(action: action) {
             Text(title)
                 .font(.caption.bold())
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .background(selected ? Color.accentColor : Color(uiColor: .secondarySystemGroupedBackground))
-                .foregroundStyle(selected ? .white : .primary)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 44)
+                .background(selected ? WCColors.primaryAccent : WCColors.surface)
+                .foregroundStyle(selected ? Color.white : WCColors.textPrimary)
                 .clipShape(Capsule())
         }
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("dashboard.account.\(title)")
     }
 
@@ -686,7 +666,7 @@ struct DashboardView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
-                .background(Color(uiColor: .secondarySystemGroupedBackground))
+                .background(WCColors.surface)
                 .clipShape(RoundedRectangle(cornerRadius: 14))
             }
             .buttonStyle(.plain)
@@ -698,11 +678,11 @@ struct DashboardView: View {
                              action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 6) {
-                Image(systemName: systemImage).font(.title3)
-                Text(title).font(.caption.bold())
+                Image(systemName: systemImage).font(.title3).foregroundStyle(WCColors.primaryAccent)
+                Text(title).font(.caption.bold()).foregroundStyle(WCColors.textPrimary)
             }
             .frame(maxWidth: .infinity, minHeight: 76)
-            .background(Color(uiColor: .secondarySystemGroupedBackground))
+            .background(WCColors.surface)
             .clipShape(RoundedRectangle(cornerRadius: 16))
         }
         .buttonStyle(.plain)

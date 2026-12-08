@@ -155,6 +155,7 @@ struct LoginView: View {
                     Spacer(minLength: 24)
                 }
                 .padding()
+                .wcReadableContainer(maxWidth: 480)
             }
             .scrollDismissesKeyboard(.interactively)
             .background(WCColors.canvas.ignoresSafeArea())

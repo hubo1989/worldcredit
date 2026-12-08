@@ -4,6 +4,7 @@ import WorldCreditCore
 /// 银行优惠活动原生视图（纯离线读取本地 GRDB 同步的 `appState.promos`，零 WebView）。
 struct PromosView: View {
     @Environment(AppState.self) private var appState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var selectedBank: String? = nil
     @State private var selectedDiscountType: String? = nil
@@ -110,6 +111,7 @@ struct PromosView: View {
             .padding(.horizontal, 16)
             .padding(.top, 8)
             .padding(.bottom, 28)
+            .wcReadableContainer()
         }
         .background(WCColors.canvas)
         .refreshable {
@@ -136,8 +138,10 @@ struct PromosView: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(WCColors.textSecondary)
+                        .frame(width: 36, height: 36)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("清除搜索")
             }
         }
         .padding(.horizontal, 12)
@@ -195,7 +199,7 @@ struct PromosView: View {
             Text(title)
                 .font(.caption.weight(.semibold))
                 .padding(.horizontal, 12)
-                .padding(.vertical, 7)
+                .frame(minHeight: 40)
                 .background(
                     selected ? WCColors.primaryAccent : WCColors.surface,
                     in: Capsule()
@@ -207,6 +211,7 @@ struct PromosView: View {
                 )
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     // MARK: - Promo Card
@@ -218,12 +223,17 @@ struct PromosView: View {
 
         return Button {
             hapticSelectionTrigger += 1
-            withAnimation(.easeInOut(duration: 0.2)) {
+            let toggle = {
                 if isExpanded {
                     expandedPromoIds.remove(promo.id)
                 } else {
                     expandedPromoIds.insert(promo.id)
                 }
+            }
+            if reduceMotion {
+                toggle()
+            } else {
+                withAnimation(.easeInOut(duration: 0.2), toggle)
             }
         } label: {
             VStack(alignment: .leading, spacing: 10) {

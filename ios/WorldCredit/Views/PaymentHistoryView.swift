@@ -55,6 +55,7 @@ struct PaymentHistoryView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
                 .padding(.bottom, 24)
+                .wcReadableContainer()
             }
             .background(WCColors.canvas.ignoresSafeArea())
             .navigationTitle("还款记录")

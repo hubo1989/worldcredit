@@ -21,6 +21,7 @@ struct GmailSyncSection: View {
     @State private var showingDisconnectAlert = false
     @State private var alertMessage: String?
     @State private var progressMessage: String?
+    @State private var syncTask: Task<Void, Never>?
 
     @State private var showingAddMailboxSheet = false
     @State private var addDisplayLabel = ""
@@ -77,6 +78,7 @@ struct GmailSyncSection: View {
             Text("Gmail 账单同步")
         }
         .task { await refreshAll() }
+        .onDisappear { syncTask?.cancel() }
         .alert("Gmail 同步", isPresented: Binding(
             get: { alertMessage != nil },
             set: { if !$0 { alertMessage = nil } }
@@ -154,15 +156,15 @@ struct GmailSyncSection: View {
             LabeledContent("上次同步") {
                 VStack(alignment: .trailing, spacing: 2) {
                     if let at = conn.lastSyncAt {
-                        Text(at).font(.footnote)
+                        Text(Self.formatSyncTime(at)).font(.footnote)
                     }
                     Text(summary)
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(WCColors.textSecondary)
                 }
             }
         } else if let at = conn.lastSyncAt {
-            LabeledContent("上次同步", value: at)
+            LabeledContent("上次同步", value: Self.formatSyncTime(at))
         } else {
             LabeledContent("上次同步") {
                 Text("尚未同步；服务端每日自动拉取（北京时间约 17:00）")
@@ -174,22 +176,25 @@ struct GmailSyncSection: View {
         if conn.status == "revoked" {
             Label("Google 侧授权已撤销，请断开后重新连接", systemImage: "exclamationmark.triangle.fill")
                 .font(.footnote)
-                .foregroundStyle(.orange)
+                .foregroundStyle(WCColors.warningInk)
         }
 
         if let err = conn.lastError, !err.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
                 Text("最近同步错误")
                     .font(.caption.bold())
-                    .foregroundStyle(.red)
+                    .foregroundStyle(WCColors.dangerInk)
                 Text(err)
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(WCColors.textSecondary)
             }
         }
 
         let isThisSyncing = syncingConnectionId == conn.id
-        Button(action: { Task { await syncNow(connectionId: conn.id) } }) {
+        Button(action: {
+            syncTask?.cancel()
+            syncTask = Task { await syncNow(connectionId: conn.id) }
+        }) {
             HStack {
                 Text("立即同步")
                 Spacer()
@@ -201,10 +206,19 @@ struct GmailSyncSection: View {
         .disabled(syncingConnectionId != nil || isConnecting || isDisconnecting)
         .accessibilityIdentifier(isPrimary ? "gmail.sync" : "gmail.sync.\(conn.id)")
 
-        if isThisSyncing, let progressMessage {
-            Text(progressMessage)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+        if isThisSyncing {
+            HStack {
+                if let progressMessage {
+                    Text(progressMessage)
+                        .font(.caption2)
+                        .foregroundStyle(WCColors.textSecondary)
+                }
+                Spacer()
+                Button("取消同步", role: .destructive) {
+                    syncTask?.cancel()
+                }
+                .font(.caption.bold())
+            }
         }
 
         if !conn.id.isEmpty {
@@ -237,10 +251,10 @@ struct GmailSyncSection: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("无法获取连接状态")
                     .font(.caption.bold())
-                    .foregroundStyle(.red)
+                    .foregroundStyle(WCColors.dangerInk)
                 Text(statusError)
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(WCColors.textSecondary)
             }
             Button("重试") {
                 Task { await refreshAll() }
@@ -317,9 +331,32 @@ struct GmailSyncSection: View {
         }
     }
 
+    private static let isoFractionalFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    private static let isoStandardFormatter = ISO8601DateFormatter()
+
+    private static let syncDisplayFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        df.dateFormat = "MM-dd HH:mm"
+        return df
+    }()
+
+    private static func formatSyncTime(_ iso: String) -> String {
+        guard let date = isoFractionalFormatter.date(from: iso) ?? isoStandardFormatter.date(from: iso) else {
+            return String(iso.prefix(16)).replacingOccurrences(of: "T", with: " ")
+        }
+        return syncDisplayFormatter.string(from: date)
+    }
+
     private func statusBadgeColor(_ conn: GmailConnectionDTO) -> Color {
-        if conn.status == "revoked" { return .orange }
-        return conn.syncEnabled ? .green : .secondary
+        if conn.status == "revoked" { return WCColors.warningInk }
+        return conn.syncEnabled ? WCColors.successInk : WCColors.textSecondary
     }
 
     // MARK: - Actions
@@ -475,6 +512,7 @@ struct GmailSyncSection: View {
             let scopedId = connectionId.isEmpty ? nil : connectionId
             var total = GmailSyncResult(scanned: 0, written: 0, drafted: 0, skipped: 0, failed: 0)
             for round in 1...30 {
+                try Task.checkCancellation()
                 let result = try await appState.apiClient.gmailSyncConnection(connectionId: scopedId, maxMessages: 6)
                 total = total.merged(with: result)
                 progressMessage = "同步中（第 \(round) 轮）… 落账单 \(total.written)｜草稿 \(total.drafted)｜剩余 \(result.remaining ?? 0) 封"
@@ -483,6 +521,8 @@ struct GmailSyncSection: View {
             await reloadStatusAfterMutation()
             await appState.refreshBillDrafts(silent: true)
             alertMessage = "同步完成：\(total.summaryText)"
+        } catch is CancellationError {
+            alertMessage = "已取消同步。"
         } catch {
             alertMessage = "同步失败：\(error.localizedDescription)"
         }

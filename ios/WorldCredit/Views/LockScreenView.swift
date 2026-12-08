@@ -81,6 +81,7 @@ public struct LockScreenView: View {
                 .padding(.horizontal, 32)
                 .padding(.bottom, 48)
             }
+            .wcReadableContainer(maxWidth: 480)
         }
         .confirmationDialog("退出当前账号？", isPresented: $showingLogoutConfirm, titleVisibility: .visible) {
             Button("退出登录", role: .destructive) {

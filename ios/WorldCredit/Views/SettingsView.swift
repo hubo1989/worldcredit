@@ -41,7 +41,7 @@ struct SettingsView: View {
                         if appState.pendingSyncCount > 0 {
                             Text("\(appState.pendingSyncCount) 条待提交")
                                 .font(.footnote.bold())
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(WCColors.warningInk)
                         } else {
                             Text("已与服务端保持一致")
                                 .font(.footnote)
@@ -54,10 +54,10 @@ struct SettingsView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("最近同步异常")
                                 .font(.caption.bold())
-                                .foregroundStyle(.red)
+                                .foregroundStyle(WCColors.dangerInk)
                             Text(err)
                                 .font(.caption2)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(WCColors.textSecondary)
                         }
                     }
 
@@ -66,7 +66,7 @@ struct SettingsView: View {
                             HStack {
                                 Text("离线提交被拒绝通知 (\(appState.syncRejectedNotices.count))")
                                     .font(.caption.bold())
-                                    .foregroundStyle(.orange)
+                                    .foregroundStyle(WCColors.warningInk)
                                 Spacer()
                                 Button("知道了") {
                                     Task { await appState.clearAllSyncRejectedNotices() }
@@ -76,7 +76,7 @@ struct SettingsView: View {
                             ForEach(appState.syncRejectedNotices) { notice in
                                 Text("• \(notice.message)")
                                     .font(.caption2)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(WCColors.textSecondary)
                             }
                         }
                     }
@@ -93,7 +93,7 @@ struct SettingsView: View {
                                 Spacer()
                                 Text("\(appState.isolatedSyncChanges.count) 条")
                                     .font(.footnote.bold())
-                                    .foregroundStyle(.orange)
+                                    .foregroundStyle(WCColors.warningInk)
                             }
                         }
                         .accessibilityIdentifier("settings.isolatedChanges")
@@ -142,8 +142,8 @@ struct SettingsView: View {
                             } label: {
                                 Text(copiedForwardEmail ? "已复制" : "复制")
                                     .font(.caption.bold())
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
+                                    .padding(.horizontal, 12)
+                                    .frame(minHeight: 40)
                                     .background(
                                         copiedForwardEmail ? WCColors.successSoft : WCColors.subtle,
                                         in: Capsule()
@@ -202,7 +202,7 @@ struct SettingsView: View {
                                     .foregroundStyle(.white)
                                     .padding(.horizontal, 7)
                                     .padding(.vertical, 2)
-                                    .background(Color.red, in: Capsule())
+                                    .background(WCColors.dangerInk, in: Capsule())
                             }
                         }
                     }
@@ -450,14 +450,16 @@ private struct IsolatedSyncChangesView: View {
                 ForEach(Array(changes.enumerated()), id: \.offset) { _, entry in
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Text(entry["tbl"] ?? "未知数据表")
+                            Text(friendlyTableName(entry["tbl"]))
                                 .font(.subheadline.bold())
                                 .foregroundStyle(WCColors.textPrimary)
                             Spacer()
-                            Text(entry["row_id"] ?? "-")
-                                .font(.system(.caption2, design: .monospaced))
-                                .foregroundStyle(WCColors.textSecondary)
-                                .lineLimit(1)
+                            if let rid = entry["row_id"], !rid.isEmpty {
+                                Text("#\(String(rid.prefix(8)))")
+                                    .font(.system(.caption2, design: .monospaced))
+                                    .foregroundStyle(WCColors.textSecondary)
+                                    .lineLimit(1)
+                            }
                         }
                         Text(entry["error"] ?? "未知同步错误")
                             .font(.caption)
@@ -469,5 +471,17 @@ private struct IsolatedSyncChangesView: View {
         }
         .navigationTitle("同步异常隔离记录")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func friendlyTableName(_ raw: String?) -> String {
+        switch raw {
+        case "bills": return "信用卡账单"
+        case "payments": return "还款记录"
+        case "credit_cards": return "信用卡"
+        case "credit_accounts": return "信用账户"
+        case "card_holders": return "持卡人"
+        case "recurring_payables": return "固定支出"
+        default: return "同步数据项"
+        }
     }
 }

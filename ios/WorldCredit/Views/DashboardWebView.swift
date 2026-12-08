@@ -18,7 +18,16 @@ struct DashboardWebView: View {
     @State private var session = DashboardWebSession()
     @State private var loadState: LoadState = .loading
     @State private var retryID = 0
+    @State private var navAction: WebNavAction?
+    @State private var canGoBack = false
+    @State private var canGoForward = false
     @State private var didClose = false
+
+    enum WebNavAction: Equatable {
+        case back(Int)
+        case forward(Int)
+        case reload(Int)
+    }
 
     enum LoadState: Equatable {
         case loading
@@ -33,6 +42,9 @@ struct DashboardWebView: View {
                 sessionToken: sessionToken,
                 session: session,
                 loadState: $loadState,
+                canGoBack: $canGoBack,
+                canGoForward: $canGoForward,
+                navAction: navAction,
                 retryID: retryID
             )
             .navigationTitle(destination.title)
@@ -41,6 +53,33 @@ struct DashboardWebView: View {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("关闭") { close() }
                         .accessibilityIdentifier("webview.close")
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        retryID += 1
+                        navAction = .back(retryID)
+                    } label: {
+                        Image(systemName: "chevron.backward")
+                    }
+                    .disabled(!canGoBack)
+                    .accessibilityLabel("后退")
+
+                    Button {
+                        retryID += 1
+                        navAction = .forward(retryID)
+                    } label: {
+                        Image(systemName: "chevron.forward")
+                    }
+                    .disabled(!canGoForward)
+                    .accessibilityLabel("前进")
+
+                    Button {
+                        retryID += 1
+                        navAction = .reload(retryID)
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .accessibilityLabel("刷新页面")
                 }
             }
             .overlay { stateOverlay }
@@ -137,6 +176,9 @@ struct DashboardWebPage: UIViewRepresentable {
     let sessionToken: String
     let session: DashboardWebSession
     @Binding var loadState: DashboardWebView.LoadState
+    @Binding var canGoBack: Bool
+    @Binding var canGoForward: Bool
+    let navAction: DashboardWebView.WebNavAction?
     let retryID: Int
 
     func makeCoordinator() -> Coordinator {
@@ -150,13 +192,24 @@ struct DashboardWebPage: UIViewRepresentable {
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
-        context.coordinator.attach(webView, loadState: $loadState)
+        context.coordinator.attach(webView, loadState: $loadState, canGoBack: $canGoBack, canGoForward: $canGoForward)
         context.coordinator.loadEntry()
         return webView
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
         context.coordinator.loadState = $loadState
+        context.coordinator.canGoBack = $canGoBack
+        context.coordinator.canGoForward = $canGoForward
+        if context.coordinator.lastNavAction != navAction, let navAction {
+            context.coordinator.lastNavAction = navAction
+            switch navAction {
+            case .back: if webView.canGoBack { webView.goBack() }
+            case .forward: if webView.canGoForward { webView.goForward() }
+            case .reload: webView.reload()
+            }
+            return
+        }
         if context.coordinator.retryID != retryID {
             context.coordinator.retryID = retryID
             context.coordinator.loadEntry()
@@ -177,6 +230,9 @@ struct DashboardWebPage: UIViewRepresentable {
         let sessionToken: String
         let session: DashboardWebSession
         var loadState: Binding<DashboardWebView.LoadState>?
+        var canGoBack: Binding<Bool>?
+        var canGoForward: Binding<Bool>?
+        var lastNavAction: DashboardWebView.WebNavAction?
         var retryID = 0
         private weak var webView: WKWebView?
         private var isInstalling = false
@@ -187,9 +243,16 @@ struct DashboardWebPage: UIViewRepresentable {
             self.session = session
         }
 
-        func attach(_ webView: WKWebView, loadState: Binding<DashboardWebView.LoadState>) {
+        func attach(
+            _ webView: WKWebView,
+            loadState: Binding<DashboardWebView.LoadState>,
+            canGoBack: Binding<Bool>,
+            canGoForward: Binding<Bool>
+        ) {
             self.webView = webView
             self.loadState = loadState
+            self.canGoBack = canGoBack
+            self.canGoForward = canGoForward
         }
 
         /// 装载入口 URL。先写 cookie（token 只进 cookie），失败即报错，绝不把 token 拼进 URL。
@@ -259,6 +322,8 @@ extension DashboardWebPage.Coordinator: WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         loadState?.wrappedValue = .ready
+        canGoBack?.wrappedValue = webView.canGoBack
+        canGoForward?.wrappedValue = webView.canGoForward
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {

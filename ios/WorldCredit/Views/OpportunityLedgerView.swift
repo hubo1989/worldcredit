@@ -33,14 +33,14 @@ struct OpportunityLedgerView: View {
                 if let err = actionError {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.red)
+                            .foregroundStyle(WCColors.dangerInk)
                         Text(err)
                             .font(.caption)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(WCColors.dangerInk)
                         Spacer()
                     }
                     .padding(12)
-                    .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+                    .background(WCColors.dangerSoft, in: RoundedRectangle(cornerRadius: 12))
                 }
 
                 filterHeader
@@ -72,6 +72,7 @@ struct OpportunityLedgerView: View {
             .padding(.horizontal, 16)
             .padding(.top, 8)
             .padding(.bottom, 28)
+            .wcReadableContainer()
         }
         .searchable(text: $searchText, prompt: "搜索权益名称")
         .toolbar {
@@ -250,14 +251,15 @@ struct OpportunityLedgerView: View {
             Text(title)
                 .font(.caption.bold())
                 .padding(.horizontal, 12)
-                .frame(minHeight: 36)
+                .frame(minHeight: 44)
                 .background(
-                    selected ? WCColors.primaryAccent : Color(uiColor: .secondarySystemGroupedBackground),
+                    selected ? WCColors.primaryAccent : WCColors.surface,
                     in: Capsule()
                 )
-                .foregroundStyle(selected ? .white : .primary)
+                .foregroundStyle(selected ? Color.white : WCColors.textPrimary)
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     // MARK: - Row Card
@@ -304,7 +306,7 @@ struct OpportunityLedgerView: View {
                 } label: {
                     Image(systemName: item.followed ? "star.fill" : "star")
                         .font(.subheadline)
-                        .foregroundStyle(item.followed ? Color.orange : Color.secondary)
+                        .foregroundStyle(item.followed ? WCColors.warningInk : WCColors.textSecondary)
                         .frame(width: 44, height: 44)
                 }
                 .buttonStyle(.plain)
@@ -324,7 +326,7 @@ struct OpportunityLedgerView: View {
                     if let hint = item.reviewHint {
                         Text(hint)
                             .font(.caption2.bold())
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(WCColors.warningInk)
                     }
                 }
 
@@ -363,7 +365,7 @@ struct OpportunityLedgerView: View {
                 .foregroundStyle(.secondary)
         }
         .padding(14)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(WCColors.surface, in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func statusPill(_ status: OpportunityAvailabilityStatus) -> some View {
