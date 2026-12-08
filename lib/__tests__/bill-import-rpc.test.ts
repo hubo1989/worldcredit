@@ -1110,4 +1110,67 @@ describe('HUB-158 P1-1 真实多模态内核接线', () => {
     expect(stored).toBeDefined()
     expect((await PDFDocument.load(stored!.bytes)).isEncrypted).toBe(false)
   })
+
+  it('confirmBillImportDraft 支持原子 patch 一次更新并入账，409 冲突时不污染原草稿', async () => {
+    await db.exec(`
+      INSERT INTO bill_import_drafts
+        (id, created_by, card_id, source_type, parsed_payload, status, parse_status, confidence, created_at)
+      VALUES ('d_patch_ok', 'u1', NULL, 'text',
+              '{"is_bill":true,"bill_amount":100,"bill_month":"2026-08","due_date":"2026-09-10"}',
+              'draft', 'ready', 0.9, '2026-11-01T00:00:00Z');
+    `)
+    const created = await confirmBillImportDraft(
+      'd_patch_ok',
+      {
+        patch: {
+          card_id: 'cc_8888',
+          parsed_payload: { bill_amount: 456.78, due_date: '2026-09-12' },
+        },
+      },
+      'u1',
+    )
+    expect(created.card_id).toBe('cc_8888')
+    expect(Number(created.bill_amount)).toBe(456.78)
+    expect(created.due_date).toBe('2026-09-12')
+    const confirmedRow = await db.raw
+      .prepare("SELECT status, card_id, parsed_payload FROM bill_import_drafts WHERE id = 'd_patch_ok'")
+      .get() as { status: string; card_id: string; parsed_payload: string }
+    expect(confirmedRow.status).toBe('confirmed')
+    expect(confirmedRow.card_id).toBe('cc_8888')
+    expect(JSON.parse(confirmedRow.parsed_payload).bill_amount).toBe(456.78)
+
+    // 同卡同月第二份草稿带 patch 触发 409 时，不得提前改写草稿表。
+    await db.exec(`
+      INSERT INTO bill_import_drafts
+        (id, created_by, card_id, source_type, parsed_payload, status, parse_status, confidence, created_at)
+      VALUES ('d_patch_dup', 'u1', NULL, 'text',
+              '{"is_bill":true,"bill_amount":100,"bill_month":"2026-08","due_date":"2026-09-10"}',
+              'draft', 'ready', 0.9, '2026-11-01T00:00:00Z');
+    `)
+    await expect(
+      confirmBillImportDraft(
+        'd_patch_dup',
+        { patch: { card_id: 'cc_8888', parsed_payload: { bill_amount: 888 } } },
+        'u1',
+      ),
+    ).rejects.toMatchObject({ code: 'CONFLICT' })
+    const untouched = await db.raw
+      .prepare("SELECT status, card_id, parsed_payload FROM bill_import_drafts WHERE id = 'd_patch_dup'")
+      .get() as { status: string; card_id: string | null; parsed_payload: string }
+    expect(untouched.status).toBe('draft')
+    expect(untouched.card_id).toBeNull()
+    expect(JSON.parse(untouched.parsed_payload).bill_amount).toBe(100)
+
+    // merge_update 同一个 patch 一次合并更新原账单并确认草稿。
+    const merged = await confirmBillImportDraft(
+      'd_patch_dup',
+      {
+        conflict_resolution: 'merge_update',
+        patch: { card_id: 'cc_8888', parsed_payload: { bill_amount: 888 } },
+      },
+      'u1',
+    )
+    expect(merged.id).toBe(created.id)
+    expect(Number(merged.bill_amount)).toBe(888)
+  })
 })

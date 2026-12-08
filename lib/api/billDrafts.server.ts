@@ -180,6 +180,7 @@ export interface UnlockDraftInput {
 
 export interface ConfirmDraftOptions {
   conflict_resolution?: 'abort' | 'merge_update'
+  patch?: UpdateDraftInput
   quick_create_card?: {
     holder_id: string
     card_product_id: string
@@ -1515,7 +1516,22 @@ export async function confirmBillImportDraft(
     throw new RpcDomainError('CONFLICT', '只能确认草稿状态的账单')
   }
 
-  const payload = draft.parsed_payload
+  const patch = opts?.patch
+  if (patch !== undefined && (patch === null || typeof patch !== 'object' || Array.isArray(patch))) {
+    throw new RpcDomainError('VALIDATION_FAILED', '草稿更新参数格式无效')
+  }
+  if (patch?.card_id) {
+    const { data: cardExists } = await queryOne<{ id: string }>(
+      'SELECT id FROM credit_cards WHERE id = ?',
+      [patch.card_id],
+    )
+    if (!cardExists) throw new RpcDomainError('VALIDATION_FAILED', '所选信用卡不存在')
+  }
+
+  const payload: BillDraftPayload | null =
+    patch?.parsed_payload !== undefined
+      ? { ...draft.parsed_payload, ...patch.parsed_payload }
+      : draft.parsed_payload
   if (payload?.is_bill === false) {
     throw new RpcDomainError('VALIDATION_FAILED', '该草稿不是可入账的账单，请先补全信息')
   }
@@ -1532,7 +1548,7 @@ export async function confirmBillImportDraft(
     )
   }
 
-  let cardId = draft.card_id
+  let cardId = patch?.card_id !== undefined ? patch.card_id : draft.card_id
   if (opts?.quick_create_card) {
     const quick = opts.quick_create_card
     if (!quick?.holder_id || !quick.card_product_id || !quick.card_number_last4) {
@@ -1683,6 +1699,20 @@ export async function confirmBillImportDraft(
     { column: 'confirmed_at', value: now() },
   ]
   if (cardId !== draft.card_id) confirmPairs.push({ column: 'card_id', value: cardId })
+  if (patch?.holder_id !== undefined) {
+    confirmPairs.push({ column: 'holder_id', value: patch.holder_id })
+    if (patch.holder_id) {
+      confirmPairs.push({ column: 'attribution_source', value: 'manual' })
+      confirmPairs.push({ column: 'attribution_trusted', value: true })
+    }
+  }
+  if (patch?.parsed_payload !== undefined) {
+    confirmPairs.push({ column: 'parsed_payload', value: JSON.stringify(payload) })
+    confirmPairs.push({ column: 'error_message', value: null })
+  }
+  if (patch?.confidence !== undefined) {
+    confirmPairs.push({ column: 'confidence', value: patch.confidence })
+  }
   confirmPairs.push({ column: 'confirmed_bill_id', value: billId })
   confirmPairs.push({ column: 'updated_at', value: now() })
   const confirmFiltered = await filterUpdatePairs('bill_import_drafts', confirmPairs)

@@ -1033,4 +1033,87 @@ public struct OpportunityWriteService: Sendable {
             return bill
         }
     }
+
+    @discardableResult
+    public func supplementMissingBillOffline(
+        input: ApiClient.SupplementMissingBillInput
+    ) async throws -> ApiClient.SupplementMissingBillResult {
+        let mutId = UUID().uuidString.lowercased()
+        let clientBillId = input.id.flatMap { UUID(uuidString: $0) != nil ? $0.lowercased() : nil }
+            ?? UUID().uuidString.lowercased()
+        let now = nowISO()
+        let isZeroBill = input.billAmount <= 0.0001
+        let markAsPaid = input.markAsPaid == true
+        let status = (isZeroBill || markAsPaid) ? "paid" : "unpaid"
+
+        return try await dbManager.dbWriter.write { db in
+            let accountId = try CreditCard.fetchOne(db, id: input.cardId)?.accountId
+            let bill = Bill(
+                id: clientBillId,
+                cardId: input.cardId,
+                billMonth: input.billMonth,
+                statementStart: input.statementStart,
+                statementEnd: input.statementEnd,
+                statementDate: input.statementDate,
+                billAmount: input.billAmount,
+                minPayment: input.minPayment,
+                dueDate: input.dueDate,
+                status: status,
+                createdAt: now,
+                accountId: accountId,
+                minPaymentOverride: input.pinMinPayment == true ? input.minPayment : nil,
+                dueDateOverride: input.pinDueDate == true ? input.dueDate : nil,
+                statementDateOverride: input.pinStatementDate == true ? input.statementDate : nil
+            )
+            try bill.save(db)
+
+            if let subtotals = input.subtotals, !subtotals.isEmpty {
+                for (index, sub) in subtotals.enumerated() {
+                    let row = BillCardSubtotal(
+                        id: "opt_sub_\(mutId)_\(index)",
+                        billId: clientBillId,
+                        cardId: sub.cardId,
+                        cardTail: sub.cardTail,
+                        subtotalAmount: sub.subtotalAmount,
+                        currency: sub.currency ?? "CNY",
+                        source: "manual",
+                        createdAt: now
+                    )
+                    try row.save(db)
+                }
+            }
+
+            let paymentCreated = markAsPaid && !isZeroBill
+            if paymentCreated {
+                let payment = Payment(
+                    id: "opt_pay_\(mutId)",
+                    billId: clientBillId,
+                    amount: input.billAmount,
+                    paidAt: now,
+                    channel: "补录已还",
+                    note: nil,
+                    idempotencyKey: "opt_pay_\(mutId)",
+                    createdAt: now
+                )
+                try payment.save(db)
+            }
+
+            let data = try JSONEncoder().encode(input)
+            var payload = (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+            payload["id"] = clientBillId
+            try MutationOutbox(
+                id: mutId,
+                name: "bills.supplementMissingBill",
+                argsJson: try encodeArgs([AnyCodable(payload)]),
+                createdAt: now
+            ).insert(db)
+
+            return ApiClient.SupplementMissingBillResult(
+                bill: bill,
+                action: "created",
+                isZeroBill: isZeroBill,
+                paymentCreated: paymentCreated
+            )
+        }
+    }
 }

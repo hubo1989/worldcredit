@@ -30,7 +30,7 @@ public final class AppState {
     public let opportunityQueryService: OpportunityQueryService
     public let opportunityWriteService: OpportunityWriteService
     public let notificationScheduler: NotificationScheduler
-    @ObservationIgnored private let syncCoordinator = SyncCoordinator()
+    @ObservationIgnored private var syncCoordinator = SyncCoordinator()
     @ObservationIgnored private var accountCleanupTask: Task<Void, Error>?
     @ObservationIgnored private var accountTransitionTask: Task<Void, Error>?
     @ObservationIgnored private var watchSnapshots: WatchSnapshotManager = .shared
@@ -314,13 +314,15 @@ public final class AppState {
         apiClient: ApiClient,
         watchSnapshots: WatchSnapshotManager = .shared,
         sendWatchSnapshot: @escaping @MainActor (WatchSnapshot) throws -> Void = { _ in },
-        clearUserData: (@Sendable () async throws -> Void)? = nil
+        clearUserData: (@Sendable () async throws -> Void)? = nil,
+        syncCoordinator: SyncCoordinator? = nil
     ) {
         self.init(dbManager: dbManager, baseURL: URL(string: "https://app.all-bill.com")!, apiClient: apiClient)
         self.watchSnapshots = watchSnapshots
         self.saveWatchSnapshot = { _ in }
         self.sendWatchSnapshot = sendWatchSnapshot
         if let clearUserData { self.clearUserDataHandler = clearUserData }
+        if let syncCoordinator { self.syncCoordinator = syncCoordinator }
     }
 
     public convenience init(
@@ -1163,30 +1165,65 @@ public final class AppState {
         return [mortgage, lightning, creditLoan]
     }
 
-    /// 登记固定支出当期还款，返回成功后刷新列表。
+    private func persistPayablesLocally(_ items: [PayableItem]) {
+        guard let userId = currentUser?.id ?? UserDefaults.standard.string(forKey: Self.payablesOwnerKey),
+              !userId.isEmpty else { return }
+        if items.isEmpty {
+            if let url = Self.payablesCacheURL(userId: userId) {
+                try? FileManager.default.removeItem(at: url)
+            }
+            UserDefaults.standard.removeObject(forKey: Self.payablesCacheKey(userId: userId))
+        } else {
+            Self.savePayablesSnapshot(items, userId: userId)
+        }
+    }
+
+    private func upsertPayableLocally(_ item: PayableItem) {
+        if let idx = payables.firstIndex(where: { $0.id == item.id }) {
+            payables[idx] = item
+        } else {
+            payables.append(item)
+        }
+        hasRemotePayables = true
+        payablesError = nil
+        persistPayablesLocally(payables)
+    }
+
+    /// 登记固定支出当期还款，返回后即时更新本地列表并在后台异步刷新。
     public func payPayable(_ item: PayableItem, amount: Double) async throws {
-        _ = try await payablesService.pay(payableId: item.id, amount: amount)
-        // 新还款落库：递增版本号作废在途请求；已展开则立即重取，避免显示空的旧缓存
+        let updated = try await payablesService.pay(payableId: item.id, amount: amount)
+        // 新还款落库：递增版本号作废在途请求；本地立即替换为最新返回值
         payableHistoryRevision[item.id] = (payableHistoryRevision[item.id] ?? 0) + 1
         payablePayments[item.id] = nil
         payableHistoryErrors.remove(item.id)
-        // 只刷新列表：refreshPayables 会清空历史缓存并标记 stale，
-        // 预取的结果必然被作废，交给视图按需重取
-        await refreshPayables()
-        await refreshUnreadNotificationCount()
+        if expandedPayableIds.contains(item.id) {
+            payableHistoryStale.insert(item.id)
+        }
+        upsertPayableLocally(updated)
+        try? await rescheduleLocalNotifications()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.refreshPayables()
+            await self.refreshUnreadNotificationCount()
+        }
     }
 
     public func savePayable(_ draft: PayableDraft, existing: PayableItem?) async throws {
+        let saved: PayableItem
         if let existing {
-            _ = try await payablesService.update(
+            saved = try await payablesService.update(
                 payableId: existing.id, draft: draft, originalCurrency: existing.currency)
         } else {
             let user: SessionUser
             if let currentUser { user = currentUser }
             else { user = try await apiClient.fetchSessionUser() }
-            _ = try await payablesService.create(userId: user.id, draft: draft)
+            saved = try await payablesService.create(userId: user.id, draft: draft)
         }
-        await refreshPayables()
+        upsertPayableLocally(saved)
+        try? await rescheduleLocalNotifications()
+        Task { @MainActor [weak self] in
+            await self?.refreshPayables()
+        }
     }
 
     /// 展开/收起某笔固定支出的历史；首次展开才拉取，失败保留空列表供重试。
@@ -1255,7 +1292,12 @@ public final class AppState {
         payableHistoryErrors.remove(item.id)
         payableHistoryRevision[item.id] = nil
         payableHistoryStale.remove(item.id)
-        await refreshPayables()
+        payables.removeAll { $0.id == item.id }
+        persistPayablesLocally(payables)
+        try? await rescheduleLocalNotifications()
+        Task { @MainActor [weak self] in
+            await self?.refreshPayables()
+        }
     }
 
     public func setDashboardPrivacy(_ enabled: Bool) async {
@@ -1608,7 +1650,7 @@ public final class AppState {
             _ = urlError
             try await opportunityWriteService.deleteNotification(notificationId: id)
             await reloadData()
-            Task { await self.sync() }
+            scheduleBackgroundSync()
         } catch {
             notifications = prevItems
             unreadNotificationCount = prevUnread
@@ -1754,7 +1796,7 @@ public final class AppState {
         await reloadData()
         do { try await rescheduleLocalNotifications() }
         catch { lastSyncError = "还款已保存，提醒更新失败：\(error.localizedDescription)" }
-        Task { await self.sync() }
+        scheduleBackgroundSync()
         return count
     }
 
@@ -1799,19 +1841,27 @@ public final class AppState {
         await reloadData()
     }
 
-    @discardableResult
-    public func sync() async -> Bool {
-        guard isLoggedIn else { return false }
-        let epoch = sessionEpoch
+    private func performSyncCycle(epoch: UUID) async throws {
+        guard isLoggedIn, sessionEpoch == epoch else { return }
+        isSyncing = true
+        lastSyncError = nil
+        defer {
+            if sessionEpoch == epoch { isSyncing = false }
+        }
         do {
-            try await syncCoordinator.perform { [self] in
-                guard isLoggedIn, sessionEpoch == epoch else { return }
-                isSyncing = true
-                lastSyncError = nil
-                defer {
-                    if sessionEpoch == epoch { isSyncing = false }
-                }
-                do {
+            try await syncEngine.sync()
+            guard isLoggedIn, sessionEpoch == epoch else { return }
+            try await rescheduleLocalNotifications()
+            guard await reloadData() else {
+                throw NSError(domain: "WorldCredit.Sync", code: 1,
+                              userInfo: [NSLocalizedDescriptionKey: "同步后刷新本地数据失败"])
+            }
+        } catch {
+            guard sessionEpoch == epoch else { return }
+            // 401 = access token 过期：静默续期后在当前轮次内重跑 sync；失败回登录页
+            if let nsError = error as NSError?, nsError.code == 401 {
+                if await trySilentRefresh() {
+                    guard isLoggedIn, sessionEpoch == epoch else { return }
                     try await syncEngine.sync()
                     guard isLoggedIn, sessionEpoch == epoch else { return }
                     try await rescheduleLocalNotifications()
@@ -1819,23 +1869,38 @@ public final class AppState {
                         throw NSError(domain: "WorldCredit.Sync", code: 1,
                                       userInfo: [NSLocalizedDescriptionKey: "同步后刷新本地数据失败"])
                     }
-                } catch {
-                    guard sessionEpoch == epoch else { return }
-                    // 401 = access token 过期：静默续期后重跑本次 sync；失败回登录页
-                    if let nsError = error as NSError?, nsError.code == 401 {
-                        if await trySilentRefresh() {
-                            _ = await sync()
-                        }
-                        throw error
-                    }
-                    lastSyncError = error.localizedDescription
-                    await reloadData()
-                    throw error
+                    return
                 }
+                throw error
+            }
+            lastSyncError = error.localizedDescription
+            await reloadData()
+            throw error
+        }
+    }
+
+    @discardableResult
+    public func sync() async -> Bool {
+        guard isLoggedIn else { return false }
+        let epoch = sessionEpoch
+        do {
+            try await syncCoordinator.perform { [self] in
+                try await self.performSyncCycle(epoch: epoch)
             }
             return sessionEpoch == epoch
         } catch {
             return false
+        }
+    }
+
+    /// 后台节流合并调度同步（debounce + single-flight + dirty flag 尾部补跑）。
+    /// 失败仅静默记录 lastSyncError，不打断当前页面交互。
+    public func scheduleBackgroundSync() {
+        guard isLoggedIn else { return }
+        let epoch = sessionEpoch
+        syncCoordinator.scheduleBackground { [weak self] in
+            guard let self else { return }
+            try await self.performSyncCycle(epoch: epoch)
         }
     }
 
@@ -2077,9 +2142,7 @@ public final class AppState {
         }
 
         // Background trigger sync if online
-        Task {
-            await self.sync()
-        }
+        scheduleBackgroundSync()
     }
 
     public func setBillAmountOverride(billId: String, amount: Double?) async throws {
@@ -2091,17 +2154,13 @@ public final class AppState {
             lastSyncError = "本地修改已保存，提醒更新失败：\(error.localizedDescription)"
             print("提醒更新失败：\(error)")
         }
-        Task {
-            await self.sync()
-        }
+        scheduleBackgroundSync()
     }
 
     public func updateCard(cardId: String, input: CardUpdateInput) async throws {
         try await cardEditService.updateCard(cardId: cardId, input: input)
         await reloadData()
-        Task {
-            await self.sync()
-        }
+        scheduleBackgroundSync()
     }
 
     // MARK: - Phase 1 Bills, Payments, Accounts & Preferences
@@ -2118,39 +2177,21 @@ public final class AppState {
         statementEnd: String? = nil
     ) async throws -> Bill {
         let accountId = cards.first(where: { $0.id == cardId })?.card.accountId
-        let created: Bill
-        do {
-            created = try await performWithSilentRefresh {
-                try await self.apiClient.createBill(
-                    cardId: cardId,
-                    billMonth: billMonth,
-                    dueDate: dueDate,
-                    billAmount: billAmount,
-                    minPayment: minPayment,
-                    statementStart: statementStart,
-                    statementEnd: statementEnd,
-                    statementDate: statementDate,
-                    accountId: accountId
-                )
-            }
-            await sync()
-        } catch is URLError {
-            let input = ApiClient.CreateBillInput(
-                cardId: cardId,
-                billMonth: billMonth,
-                dueDate: dueDate,
-                billAmount: billAmount,
-                minPayment: minPayment,
-                statementStart: statementStart,
-                statementEnd: statementEnd,
-                statementDate: statementDate,
-                accountId: accountId
-            )
-            created = try await opportunityWriteService.createBillOffline(input: input)
-            await reloadData()
-            Task { await self.sync() }
-        }
+        let input = ApiClient.CreateBillInput(
+            cardId: cardId,
+            billMonth: billMonth,
+            dueDate: dueDate,
+            billAmount: billAmount,
+            minPayment: minPayment,
+            statementStart: statementStart,
+            statementEnd: statementEnd,
+            statementDate: statementDate,
+            accountId: accountId
+        )
+        let created = try await opportunityWriteService.createBillOffline(input: input)
+        await reloadData()
         try? await rescheduleLocalNotifications()
+        scheduleBackgroundSync()
         return created
     }
 
@@ -2158,11 +2199,10 @@ public final class AppState {
     public func supplementMissingBill(
         input: ApiClient.SupplementMissingBillInput
     ) async throws -> ApiClient.SupplementMissingBillResult {
-        let result = try await performWithSilentRefresh {
-            try await self.apiClient.supplementMissingBill(input: input)
-        }
-        await sync()
+        let result = try await opportunityWriteService.supplementMissingBillOffline(input: input)
+        await reloadData()
         try? await rescheduleLocalNotifications()
+        scheduleBackgroundSync()
         return result
     }
 
@@ -2174,9 +2214,7 @@ public final class AppState {
         } catch {
             lastSyncError = "本地修改已保存，提醒更新失败：\(error.localizedDescription)"
         }
-        Task {
-            await self.sync()
-        }
+        scheduleBackgroundSync()
     }
 
     public func clearBillOverride(billId: String, fields: [BillOverrideField]) async throws {
@@ -2187,9 +2225,7 @@ public final class AppState {
         } catch {
             lastSyncError = "本地修改已保存，提醒更新失败：\(error.localizedDescription)"
         }
-        Task {
-            await self.sync()
-        }
+        scheduleBackgroundSync()
     }
 
     public func deleteBill(billId: String) async throws {
@@ -2201,7 +2237,7 @@ public final class AppState {
         }
         await reloadData()
         try? await rescheduleLocalNotifications()
-        await sync()
+        scheduleBackgroundSync()
     }
 
     public func updatePayment(
@@ -2250,7 +2286,7 @@ public final class AppState {
         }
         await reloadData()
         try? await rescheduleLocalNotifications()
-        await sync()
+        scheduleBackgroundSync()
     }
 
     public func deletePayment(paymentId: String, billId: String) async throws {
@@ -2274,7 +2310,7 @@ public final class AppState {
         }
         await reloadData()
         try? await rescheduleLocalNotifications()
-        await sync()
+        scheduleBackgroundSync()
     }
 
     @discardableResult
@@ -2282,7 +2318,16 @@ public final class AppState {
         let result = try await performWithSilentRefresh {
             try await self.apiClient.mergeCardsIntoAccount(targetAccountId: targetAccountId, cardIds: cardIds)
         }
-        await sync()
+        try? await dbManager.dbWriter.write { db in
+            for cid in cardIds {
+                if var card = try CreditCard.fetchOne(db, id: cid) {
+                    card.accountId = targetAccountId
+                    try card.update(db)
+                }
+            }
+        }
+        await reloadData()
+        scheduleBackgroundSync()
         return result
     }
 
@@ -2291,7 +2336,15 @@ public final class AppState {
         let account = try await performWithSilentRefresh {
             try await self.apiClient.splitCardFromAccount(cardId: cardId)
         }
-        await sync()
+        try? await dbManager.dbWriter.write { db in
+            try account.save(db)
+            if var card = try CreditCard.fetchOne(db, id: cardId) {
+                card.accountId = account.id
+                try card.update(db)
+            }
+        }
+        await reloadData()
+        scheduleBackgroundSync()
         return account
     }
 
@@ -2304,7 +2357,7 @@ public final class AppState {
             try account.save(db)
         }
         await reloadData()
-        await sync()
+        scheduleBackgroundSync()
         return account
     }
 
@@ -2396,14 +2449,7 @@ public final class AppState {
     public func saveCustomPayableCategory(name: String) async {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        if isLoggedIn, !UITestConfiguration.isEnabled,
-           !CommandLine.arguments.contains("--demo-mode"),
-           apiClient.token != nil {
-            _ = try? await performWithSilentRefresh {
-                try await self.payablesService.saveCustomCategory(name: trimmed)
-            }
-            await sync()
-        } else if let userId = currentUser?.id ?? (UITestConfiguration.isEnabled ? "user-1" : nil) {
+        if let userId = currentUser?.id ?? (UITestConfiguration.isEnabled ? "user-1" : nil) {
             try? await dbManager.dbWriter.write { db in
                 let record = PayableCustomCategoryRecord(
                     id: "cat-\(UUID().uuidString.prefix(8).lowercased())",
@@ -2412,6 +2458,14 @@ public final class AppState {
                 )
                 try record.save(db)
             }
+        }
+        if isLoggedIn, !UITestConfiguration.isEnabled,
+           !CommandLine.arguments.contains("--demo-mode"),
+           apiClient.token != nil {
+            _ = try? await performWithSilentRefresh {
+                try await self.payablesService.saveCustomCategory(name: trimmed)
+            }
+            scheduleBackgroundSync()
         }
     }
 
@@ -2471,11 +2525,24 @@ public final class AppState {
         }
     }
 
+    private func upsertBillDraftsLocally(_ items: [BillImportDraftDTO], removing removedIds: Set<String> = []) {
+        if !removedIds.isEmpty {
+            billDrafts.removeAll { removedIds.contains($0.id) }
+        }
+        for item in items {
+            if let idx = billDrafts.firstIndex(where: { $0.id == item.id }) {
+                billDrafts[idx] = item
+            } else {
+                billDrafts.insert(item, at: 0)
+            }
+        }
+    }
+
     public func importAndParseBill(_ input: ImportAndParseBillRequest) async throws -> ImportAndParseBillResponse {
         let res = try await performWithSilentRefresh {
             try await self.apiClient.importAndParseBill(input)
         }
-        await refreshBillDrafts(silent: true)
+        upsertBillDraftsLocally(res.drafts)
         return res
     }
 
@@ -2501,7 +2568,9 @@ public final class AppState {
                 )
             )
         }
-        await refreshBillDrafts(silent: true)
+        let returnedIds = Set(res.drafts.map(\.id))
+        let toRemove: Set<String> = returnedIds.contains(draftId) ? [] : [draftId]
+        upsertBillDraftsLocally(res.drafts, removing: toRemove)
         return res.drafts
     }
 
@@ -2509,7 +2578,7 @@ public final class AppState {
         let updated = try await performWithSilentRefresh {
             try await self.apiClient.retryParseDraft(draftId: draftId, manualMode: manualMode)
         }
-        await refreshBillDrafts(silent: true)
+        upsertBillDraftsLocally([updated])
         return updated
     }
 
@@ -2529,21 +2598,36 @@ public final class AppState {
                 parsedPayload: payload
             )
         }
-        await refreshBillDrafts(silent: true)
+        upsertBillDraftsLocally([updated])
         return updated
     }
 
     @discardableResult
-    public func confirmBillDraft(draftId: String, conflictResolution: String? = nil) async throws -> Bill {
+    public func confirmBillDraft(
+        draftId: String,
+        conflictResolution: String? = nil,
+        cardId: String? = nil,
+        clearCardId: Bool = false,
+        holderId: String? = nil,
+        payload: BillDraftPayloadDTO? = nil
+    ) async throws -> Bill {
         let bill = try await performWithSilentRefresh {
             try await self.apiClient.confirmBillImportDraft(
                 draftId: draftId,
-                conflictResolution: conflictResolution
+                conflictResolution: conflictResolution,
+                cardId: cardId,
+                clearCardId: clearCardId,
+                holderId: holderId,
+                parsedPayload: payload
             )
         }
+        try? await dbManager.dbWriter.write { db in
+            try bill.save(db)
+        }
         billDrafts.removeAll { $0.id == draftId }
-        await refreshBillDrafts(silent: true)
-        await sync()
+        await reloadData()
+        try? await rescheduleLocalNotifications()
+        scheduleBackgroundSync()
         return bill
     }
 
@@ -2552,7 +2636,6 @@ public final class AppState {
             try await self.apiClient.discardBillImportDraft(draftId: draftId)
         }
         billDrafts.removeAll { $0.id == draftId }
-        await refreshBillDrafts(silent: true)
     }
 
     public func batchDiscardBillDrafts(draftIds: [String]) async throws -> ApiClient.BatchDiscardDraftsResult {
@@ -2562,7 +2645,6 @@ public final class AppState {
             }
             let removed = Set(draftIds)
             billDrafts.removeAll { removed.contains($0.id) }
-            await refreshBillDrafts(silent: true)
             return res
         } catch {
             await refreshBillDrafts(silent: true)
@@ -2676,7 +2758,11 @@ public final class AppState {
         }
         let payload: [String: AnyCodable] = ["name": AnyCodable(trimmed)]
         let holder: CardHolder = try await apiClient.rpc(module: "holders", function: "createHolder", args: [AnyCodable(payload)])
-        await self.sync()
+        try? await dbManager.dbWriter.write { db in
+            try holder.save(db)
+        }
+        await reloadData()
+        scheduleBackgroundSync()
         return holder
     }
 
@@ -2690,41 +2776,18 @@ public final class AppState {
         creditLimit: Double,
         billingDay: Int
     ) async throws -> CreditCard {
-        var payload: [String: AnyCodable] = [
-            "holder_id": AnyCodable(holderId),
-            "bank_id": AnyCodable(bankId),
-            "billing_day": AnyCodable(billingDay),
-            "credit_limit": AnyCodable(creditLimit),
-        ]
-        if let cardProductId, !cardProductId.isEmpty {
-            payload["card_product_id"] = AnyCodable(cardProductId)
-        }
         let trimmedName = cardName.trimmingCharacters(in: .whitespaces)
-        if !trimmedName.isEmpty {
-            payload["name_override"] = AnyCodable(trimmedName)
-        }
-        if let last4 = last4?.trimmingCharacters(in: .whitespaces), !last4.isEmpty {
-            payload["card_number_last4"] = AnyCodable(last4)
-        }
-        let card: CreditCard
-        do {
-            card = try await performWithSilentRefresh {
-                try await self.apiClient.rpc(module: "cards", function: "createCard", args: [AnyCodable(payload)])
-            }
-            await self.sync()
-        } catch is URLError {
-            card = try await opportunityWriteService.createCardOffline(
-                bankId: bankId,
-                cardProductId: cardProductId ?? "",
-                holderId: holderId,
-                cardNumberLast4: last4?.trimmingCharacters(in: .whitespaces),
-                creditLimit: creditLimit,
-                billingDay: billingDay,
-                nameOverride: trimmedName.isEmpty ? nil : trimmedName
-            )
-            await reloadData()
-            Task { await self.sync() }
-        }
+        let card = try await opportunityWriteService.createCardOffline(
+            bankId: bankId,
+            cardProductId: cardProductId ?? "",
+            holderId: holderId,
+            cardNumberLast4: last4?.trimmingCharacters(in: .whitespaces),
+            creditLimit: creditLimit,
+            billingDay: billingDay,
+            nameOverride: trimmedName.isEmpty ? nil : trimmedName
+        )
+        await reloadData()
+        scheduleBackgroundSync()
         return card
     }
 
@@ -2787,7 +2850,7 @@ public final class AppState {
             actorUserId: userId
         )
         await reloadData()
-        Task { await self.sync() }
+        scheduleBackgroundSync()
     }
 
     public func correctOpportunityUsage(
@@ -2813,7 +2876,7 @@ public final class AppState {
             actorUserId: userId
         )
         await reloadData()
-        Task { await self.sync() }
+        scheduleBackgroundSync()
     }
 
     public func voidOpportunityUsage(
@@ -2829,7 +2892,7 @@ public final class AppState {
             actorUserId: userId
         )
         await reloadData()
-        Task { await self.sync() }
+        scheduleBackgroundSync()
     }
 
     public func recordOpportunityClaim(
@@ -2851,7 +2914,7 @@ public final class AppState {
             actorUserId: userId
         )
         await reloadData()
-        Task { await self.sync() }
+        scheduleBackgroundSync()
     }
 
     public func voidOpportunityClaim(
@@ -2867,7 +2930,7 @@ public final class AppState {
             actorUserId: userId
         )
         await reloadData()
-        Task { await self.sync() }
+        scheduleBackgroundSync()
     }
 
     public func recordOpportunityBooking(
@@ -2895,7 +2958,7 @@ public final class AppState {
             actorUserId: userId
         )
         await reloadData()
-        Task { await self.sync() }
+        scheduleBackgroundSync()
     }
 
     public func completeOpportunityBooking(
@@ -2911,7 +2974,7 @@ public final class AppState {
             actorUserId: userId
         )
         await reloadData()
-        Task { await self.sync() }
+        scheduleBackgroundSync()
     }
 
     public func cancelOpportunityBooking(
@@ -2929,7 +2992,7 @@ public final class AppState {
             actorUserId: userId
         )
         await reloadData()
-        Task { await self.sync() }
+        scheduleBackgroundSync()
     }
 
     public func updateManualTaskProgress(
@@ -2947,7 +3010,7 @@ public final class AppState {
             actorUserId: userId
         )
         await reloadData()
-        Task { await self.sync() }
+        scheduleBackgroundSync()
     }
 
     public func recordTaskRewardReceived(
@@ -2973,7 +3036,7 @@ public final class AppState {
             actorUserId: userId
         )
         await reloadData()
-        Task { await self.sync() }
+        scheduleBackgroundSync()
     }
 
     public func toggleOpportunityFollowed(_ item: OpportunityLedgerItem) async throws {
@@ -2985,7 +3048,7 @@ public final class AppState {
             expectedRevision: item.userStateRevision > 0 ? item.userStateRevision : nil
         )
         await reloadData()
-        Task { await self.sync() }
+        scheduleBackgroundSync()
     }
 
     public func updateOpportunityReminderState(
@@ -3005,7 +3068,7 @@ public final class AppState {
             expectedRevision: expectedRevision
         )
         await reloadData()
-        Task { await self.sync() }
+        scheduleBackgroundSync()
     }
 
     public func confirmOpportunityEligibility(
@@ -3024,7 +3087,7 @@ public final class AppState {
                 expectedRevision: expectedRevision
             )
         }
-        await sync()
+        scheduleBackgroundSync()
     }
 
     public func confirmOpeningBalance(
@@ -3045,7 +3108,7 @@ public final class AppState {
                 expectedRevision: expectedRevision
             )
         }
-        await sync()
+        scheduleBackgroundSync()
     }
 
     public func createOpportunityAccount(
@@ -3068,7 +3131,7 @@ public final class AppState {
                 note: note
             )
         }
-        await sync()
+        scheduleBackgroundSync()
     }
 
     public func fetchOpportunityUsageHistory(accountId: String) async throws -> OpportunityUsageHistoryResponseDTO {

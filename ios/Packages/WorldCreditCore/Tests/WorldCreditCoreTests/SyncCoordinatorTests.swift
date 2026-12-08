@@ -103,4 +103,66 @@ struct SyncCoordinatorTests {
         try await stale.value
         #expect(staleWasCancelled)
     }
+
+    @Test("Background debounce coalesces rapid writes into a single sync cycle")
+    func backgroundDebounceCoalesces() async throws {
+        let coordinator = SyncCoordinator(defaultDebounceNanoseconds: 40_000_000)
+        var runs = 0
+        let done = OperationGate()
+        for _ in 0..<5 {
+            coordinator.scheduleBackground {
+                runs += 1
+                done.open()
+            }
+        }
+        await done.wait()
+        try await Task.sleep(nanoseconds: 80_000_000)
+        #expect(runs == 1)
+    }
+
+    @Test("Background write arriving during an in-flight sync triggers exactly one trailing replay")
+    func dirtyFlagTrailingReplay() async throws {
+        let coordinator = SyncCoordinator(defaultDebounceNanoseconds: 20_000_000)
+        let firstStarted = OperationGate()
+        let releaseFirst = OperationGate()
+        let secondFinished = OperationGate()
+        var runs = 0
+
+        let first = Task {
+            try await coordinator.perform {
+                runs += 1
+                firstStarted.open()
+                await releaseFirst.wait()
+            }
+        }
+        await firstStarted.wait()
+
+        // Multiple background triggers during in-flight cycle coalesce into 1 trailing pass.
+        coordinator.scheduleBackground {
+            runs += 1
+            secondFinished.open()
+        }
+        coordinator.scheduleBackground {
+            runs += 1
+            secondFinished.open()
+        }
+
+        releaseFirst.open()
+        try await first.value
+        await secondFinished.wait()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        #expect(runs == 2)
+    }
+
+    @Test("cancelInFlight clears pending debounce and dirty trailing sync")
+    func cancelClearsDebounceAndTrailing() async throws {
+        let coordinator = SyncCoordinator(defaultDebounceNanoseconds: 40_000_000)
+        var runs = 0
+        coordinator.scheduleBackground {
+            runs += 1
+        }
+        _ = coordinator.cancelInFlight()
+        try await Task.sleep(nanoseconds: 80_000_000)
+        #expect(runs == 0)
+    }
 }

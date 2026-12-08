@@ -295,10 +295,15 @@ export const RPC_REGISTRY: Record<string, Record<string, RpcEntry>> = {
       bindUser: 2,
       memberGuard: async (args, ctx) => {
         await assertDraftAccess(args[0], ctx)
-        // 快捷建卡：成员只能把新卡挂到自己名下的持卡人
-        const opts = args[1] as { quick_create_card?: { holder_id?: string } } | undefined
+        // 快捷建卡与随确认提交的 patch：成员只能绑定自己有权的卡/持卡人
+        const opts = args[1] as {
+          quick_create_card?: { holder_id?: string }
+          patch?: { card_id?: string | null; holder_id?: string | null }
+        } | undefined
         const quickHolder = opts?.quick_create_card?.holder_id
         if (quickHolder) assertHolderAccess(quickHolder, ctx)
+        if (opts?.patch?.card_id) await assertCardAccess(opts.patch.card_id, ctx)
+        if (opts?.patch?.holder_id) assertHolderAccess(opts.patch.holder_id, ctx)
       },
     },
     discardBillImportDraft: {

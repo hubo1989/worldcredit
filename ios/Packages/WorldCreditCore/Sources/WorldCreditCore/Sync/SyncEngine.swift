@@ -673,6 +673,10 @@ public final class SyncEngine: @unchecked Sendable {
             try CreditAccount.deleteOne(db, id: "opt_acc_\(mutation.id)")
         case "bills.createBill":
             try Bill.deleteOne(db, id: tempId)
+        case "bills.supplementMissingBill":
+            try Bill.deleteOne(db, id: tempId)
+            try Payment.deleteOne(db, id: "opt_pay_\(mutation.id)")
+            try BillCardSubtotal.filter(Column("id").like("opt_sub_\(mutation.id)_%")).deleteAll(db)
         case "opportunities.recordOpportunityUsage",
              "opportunities.completeOpportunityBooking":
             try OpportunityUsageRecord.deleteOne(db, id: tempId)
@@ -714,7 +718,7 @@ public final class SyncEngine: @unchecked Sendable {
                 return [.init(tbl: "credit_cards", rowId: existingCardId)]
             }
             return []
-        case "bills.createBill":
+        case "bills.createBill", "bills.supplementMissingBill":
             if let existingBillId = result?.details?.existingBillId?.trimmingCharacters(in: .whitespacesAndNewlines),
                !existingBillId.isEmpty {
                 return [.init(tbl: "bills", rowId: existingBillId)]
@@ -872,13 +876,17 @@ public final class SyncEngine: @unchecked Sendable {
             try CreditCard.deleteOne(db, id: tempId)
             try CreditAccount.deleteOne(db, id: "opt_acc_\(mutation.id)")
             return
-        case "bills.createBill":
+        case "bills.createBill", "bills.supplementMissingBill":
             if let data = mutation.argsJson.data(using: .utf8),
                let args = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]],
                let billId = args.first?["id"] as? String, !billId.isEmpty {
                 try Bill.deleteOne(db, id: billId)
             }
             try Bill.deleteOne(db, id: tempId)
+            if mutation.name == "bills.supplementMissingBill" {
+                try Payment.deleteOne(db, id: "opt_pay_\(mutation.id)")
+                try BillCardSubtotal.filter(Column("id").like("opt_sub_\(mutation.id)_%")).deleteAll(db)
+            }
             return
         case "bills.recordPayment":
             guard let data = mutation.argsJson.data(using: .utf8),
