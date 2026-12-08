@@ -432,20 +432,29 @@ const NAMED_HTML_ENTITIES: Record<string, string> = {
   trade: '™',
 }
 
+const AMP_GUARD = '\uE001'
+
+function isValidHtmlCodePoint(code: number): boolean {
+  return Number.isFinite(code) && code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff)
+}
+
 function decodeHtmlEntities(text: string): string {
   return text
     .replace(/&#x([0-9a-fA-F]+);/g, (match, hex: string) => {
       const code = parseInt(hex, 16)
-      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match
+      if (code === 0x26) return AMP_GUARD
+      return isValidHtmlCodePoint(code) ? String.fromCodePoint(code) : match
     })
     .replace(/&#(\d+);/g, (match, dec: string) => {
       const code = Number(dec)
-      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match
+      if (code === 38) return AMP_GUARD
+      return isValidHtmlCodePoint(code) ? String.fromCodePoint(code) : match
     })
     .replace(/&([a-zA-Z]+);/g, (match, name: string) => {
-      if (name.toLowerCase() === 'amp') return '&'
+      if (name.toLowerCase() === 'amp') return AMP_GUARD
       return NAMED_HTML_ENTITIES[name.toLowerCase()] ?? match
     })
+    .replace(/\uE001/g, '&')
 }
 
 /**
@@ -468,7 +477,7 @@ export function stripHtml(html: string): string {
   const structured = cleaned
     .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, ' ')
     .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<br(?:\s[^>]*)?\s*\/?>/gi, '\n')
     .replace(/<\/(?:td|th)\s*>/gi, CELL_SEP)
     .replace(/<\/(?:tr|p|div|li|h[1-6]|section|article|header|footer|blockquote)\s*>/gi, '\n')
     .replace(/<(?:tr|p|div|li|h[1-6]|section|article|header|footer|blockquote)(?:\s[^>]*)?>/gi, '\n')
@@ -672,22 +681,27 @@ const BILL_WINDOW_SIGNAL_RE = /(?:应还|还款|账单|额度|最低|本期|上�
  */
 function selectBestBodyText(plain: string | undefined, html: string | undefined): string {
   const plainTrim = plain?.trim() ?? ''
+  if (!plainTrim) return html ? stripHtml(html).trim() : ''
+
+  const hasPlaceholder = HTML_PLACEHOLDER_RE.test(plainTrim)
+  if (!hasPlaceholder && plainTrim.length >= 200) return plainTrim
+
   const htmlStripped = html ? stripHtml(html).trim() : ''
-  if (!plainTrim) return htmlStripped
   if (!htmlStripped) return plainTrim
 
-  if (HTML_PLACEHOLDER_RE.test(plainTrim) && (htmlStripped.length > plainTrim.length || htmlStripped.length >= 20)) {
+  if (hasPlaceholder) {
+    const plainLooksComplete = plainTrim.length >= 200 && /\d/.test(plainTrim)
+    if (!plainLooksComplete || htmlStripped.length > plainTrim.length) return htmlStripped
+    return plainTrim
+  }
+
+  const plainHasDigits = /\d/.test(plainTrim)
+  const htmlHasDigits = /\d/.test(htmlStripped)
+  if (!plainHasDigits && htmlHasDigits && htmlStripped.length > plainTrim.length) {
     return htmlStripped
   }
-  if (plainTrim.length < 200) {
-    const plainHasDigits = /\d/.test(plainTrim)
-    const htmlHasDigits = /\d/.test(htmlStripped)
-    if (!plainHasDigits && htmlHasDigits && htmlStripped.length > plainTrim.length) {
-      return htmlStripped
-    }
-    if (htmlStripped.length >= Math.max(200, plainTrim.length * 2)) {
-      return htmlStripped
-    }
+  if (htmlStripped.length >= Math.max(200, plainTrim.length * 2)) {
+    return htmlStripped
   }
   return plainTrim
 }

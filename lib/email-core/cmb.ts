@@ -58,7 +58,7 @@ export function parseCmbStatement(text: string): BillParseResult {
   }
 
   // 2. 最后还款日（due_date），年份按账单月推导
-  const dueMatch = text.match(/最后还款日(?:\(Payment Due Date\))?\s*(\d{1,2})月(\d{1,2})日/)
+  const dueMatch = text.match(/最后还款日(?:\(Payment Due Date\))?[\s|]*(\d{1,2})月(\d{1,2})日/)
   let dueDate: string | null = null
   let dueDateStatus: 'exact' | 'missing' = 'missing'
   if (dueMatch && billMonth) {
@@ -86,7 +86,7 @@ export function parseCmbStatement(text: string): BillParseResult {
 
   // 6. 应还公式分解（上期/还款/新增/调整/利息）能提则提
   let formula: BillParseResult['formula_breakdown'] = null
-  const formulaSectionMatch = text.match(/Balance B\/F[\s\S]*?Interest[\s|]+([¥￥\s0-9,.-|]+)/i)
+  const formulaSectionMatch = text.match(/Balance B\/F[\s\S]*?Interest[\s|]+([¥￥\s0-9,.\-|]+)/i)
   if (formulaSectionMatch) {
     const numbers = formulaSectionMatch[1].match(/[¥￥]?\s*([0-9,-]+\.[0-9]{2})/g)
     if (numbers && numbers.length >= 6) {

@@ -207,8 +207,8 @@ describe('招商银行账单识别与专用解析器 (Phase 3)', () => {
     it('HTML 表格经过 parseRawMessage 转为 | 分隔后仍可正确提取金额与分卡小计', () => {
       const html = [
         '<p>尊敬的王小明先生，您好！以下是您的个人消费卡账户08月账单</p>',
-        '<p>您2026年08月信用卡账单已出，最后还款日(Payment Due Date)09月15日</p>',
         '<table>',
+        '<tr><td>您2026年08月信用卡账单已出，最后还款日(Payment Due Date)</td><td>09月15日</td></tr>',
         '<tr><td>信用额度 Credit Limit</td><td>&yen; 80,000.00</td></tr>',
         '<tr><td>本期应还金额 New Balance</td><td>&yen; 18,888.88</td></tr>',
         '<tr><td>最低还款额 Min. Payment</td><td>&yen; 1,888.88</td></tr>',
@@ -235,11 +235,25 @@ describe('招商银行账单识别与专用解析器 (Phase 3)', () => {
       const res = parseCmbStatement(parsedRaw.text)
       expect(res.bill_month).toBe('2026-08')
       expect(res.due_date).toBe('2026-09-15')
+      expect(res.due_date_status).toBe('exact')
       expect(res.credit_limit).toBe(80000)
       expect(res.bill_amount).toBe(18888.88)
       expect(res.min_payment).toBe(1888.88)
       expect(res.card_last4).toBe('6688')
       expect(res.card_subtotals).toEqual([{ card_last4: '6688', amount: 18888.88, currency: 'CNY' }])
+    })
+
+    it('formulaSectionMatch 不会因字符类 .- | 区间越界吞掉 Interest 后的英文标签与金额', () => {
+      const sample = [
+        '尊敬的王小明先生，您好！以下是您的个人消费卡账户08月账单',
+        '您2026年08月信用卡账单已出，最后还款日(Payment Due Date)09月15日',
+        'Balance B/F | Payment | New Charges | Adjustment | Interest',
+        '¥ 100.00 | ¥ 50.00',
+        'New Balance ¥ 1,000.00 | Min. Payment ¥ 100.00 | Credit Limit ¥ 50,000.00 | Extra ¥ 200.00',
+      ].join('\n')
+
+      const res = parseCmbStatement(sample)
+      expect(res.formula_breakdown).toBeNull()
     })
   })
 })

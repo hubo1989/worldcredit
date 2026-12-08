@@ -345,6 +345,41 @@ describe('parseRawMessage: text/plain vs text/html 智能选择、表格保真�
     expect(lines).toContain('请按时还款...')
   })
 
+  it('stripHtml 拒绝孤立代理区码点、防止二次解码并兼容带属性的 <br>', () => {
+    const html = '<p>A<br class="x">B<br style="mso-special-character:line-break">C</p><p>&#xD800; &#38;lt; &#x26;yen; &amp;lt;</p>'
+    const out = stripHtml(html)
+    expect(out).toBe('A\nB\nC\n&#xD800; &lt; &yen; &lt;')
+  })
+
+  it('text/plain 完整且含数字时，即使末尾带网页版查看提示也不被近乎空的 HTML 覆盖', () => {
+    const completePlain = [
+      '尊敬的客户，您的 2026-11 信用卡电子月结单已出，请核对以下本期账单汇总与交易明细：',
+      '本期应还金额：CNY 6,789.00，最低还款额：CNY 678.90，到期还款日：2026-12-12。',
+      '交易明细：2026-11-01 消费 CNY 3,000.00（超市百货）；2026-11-10 消费 CNY 3,789.00（机票酒店）。',
+      '如在邮件客户端显示异常，请点击网页版查看完整排版与更多用卡权益说明。',
+    ].join('\n')
+    expect(completePlain.length).toBeGreaterThanOrEqual(200)
+
+    const parsed = parseRawMessage(
+      raw([
+        'Content-Type: multipart/alternative; boundary="ALT3"',
+        '',
+        '--ALT3',
+        'Content-Type: text/plain; charset="utf-8"',
+        '',
+        completePlain,
+        '--ALT3',
+        'Content-Type: text/html; charset="utf-8"',
+        '',
+        '<p>请在浏览器中查看账单详情与更多优惠活动信息。</p>',
+        '--ALT3--',
+        '',
+      ])
+    )
+    expect(parsed.text).toContain('CNY 6,789.00')
+    expect(parsed.text).toContain('2026-12-12')
+  })
+
   it('MAX_BODY_CHARS 为 16_000，超长正文保留前部摘要、中间关键金额/日期段与尾部汇总', () => {
     expect(MAX_BODY_CHARS).toBe(16_000)
 

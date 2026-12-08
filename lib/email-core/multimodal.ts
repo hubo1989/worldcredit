@@ -193,6 +193,12 @@ function buildBodySummary(text?: string | null): string {
   return windowBodyText(trimmed, PDF_BODY_SUMMARY_CHARS)
 }
 
+function buildPromptIntro(instruction: string, metadata: string, bodySummary: string): string {
+  return [instruction, metadata, bodySummary ? `[Email Body Summary]\n${bodySummary}` : '']
+    .filter(Boolean)
+    .join('\n\n')
+}
+
 function parseStatementText(
   options: StatementParseOptions,
   text: string,
@@ -245,9 +251,7 @@ export async function parseMultimodalStatement(options: StatementParseOptions): 
       if (pdf.text) {
         parsed = await parseStatementText(options, pdf.text, { bodySummary, isPdfText: true })
       } else if (pdf.visionBytes) {
-        const promptText = ['解析这份信用卡月结单。', metadata, bodySummary ? `[Email Body Summary]\n${bodySummary}` : '']
-          .filter(Boolean)
-          .join('\n\n')
+        const promptText = buildPromptIntro('解析这份信用卡月结单。', metadata, bodySummary)
         parsed = await requestBillJson(options.config, MULTIMODAL_PROMPT, [
           { type: 'text', text: promptText },
           {
@@ -266,9 +270,7 @@ export async function parseMultimodalStatement(options: StatementParseOptions): 
       }
       const metadata = buildEmailMetadataHeader(options)
       const bodySummary = buildBodySummary(options.text)
-      const promptText = ['解析这些账单截图。', metadata, bodySummary ? `[Email Body Summary]\n${bodySummary}` : '']
-        .filter(Boolean)
-        .join('\n\n')
+      const promptText = buildPromptIntro('解析这些账单截图。', metadata, bodySummary)
       const content: Exclude<BillAiContent, string> = [{ type: 'text', text: promptText }]
       for (const input of options.images) {
         let mime = sniffStatementImage(input.bytes)
