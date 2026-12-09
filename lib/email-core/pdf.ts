@@ -89,7 +89,25 @@ function loadVaultRules(db: D1Database, options: PdfOptions): Promise<D1Result<V
     (options.context ?? '').toLowerCase(), MAX_VAULT_RULES).all<VaultRule>()
 }
 
+const PASSWORD_RULE_MENTION_RE = /(?:密码|password|passcode|pin|解锁|开启|打开)/i
+const PASSWORD_RULE_DETAIL_RE = /(?:身份证|证件|出生|生日|年月|手机|卡号|尾号|后\s*[0-9一二三四五六七八九十两]+\s*位|\b\d+\s*digits?\b|\blast\s+\d+\b|\bbirth|\bdob\b|\bid\s*(?:number|card)\b|yyyymmdd|yymmdd|ddmmyy|ddmmyyyy|mmddyy|格式|规则|组成)/i
+
+export function extractPasswordHint(context: string): string | null {
+  if (!context) return null
+  const segments = context.split(/[\r\n。；;!?！？]+/)
+  for (const raw of segments) {
+    const line = raw.replace(/\s+/g, ' ').trim()
+    if (!line || line.length > 160) continue
+    if (PASSWORD_RULE_MENTION_RE.test(line) && PASSWORD_RULE_DETAIL_RE.test(line)) {
+      return line.length > 120 ? `${line.slice(0, 117)}...` : line
+    }
+  }
+  return null
+}
+
 function defaultPasswordHint(context: string): string | null {
+  const extracted = extractPasswordHint(context)
+  if (extracted) return extracted
   return /建设银行|\bccb\b|汇丰|\bhsbc\b|中银|中国银行|\bboc\b/i.test(context)
     ? '请查看银行邮件中的月结单密码说明'
     : null
@@ -138,6 +156,10 @@ async function unlockWithVault(bytes: Uint8Array, options: PdfOptions): Promise<
   }
 }
 
+const PDF_STATEMENT_KEYWORD_RE = /(?:应还|还款|账单|月结单|结单|额度|最低|本期|上期|交易|消费|卡号|尾号|statement|balance|payment|due|minimum|credit\s*limit|amount\s*due|total\s*due|account\s*(?:ending|number|summary)|card\s*(?:ending|number))/i
+const PDF_AMOUNT_OR_CURRENCY_RE = /(?:\b(?:USD|CNY|RMB|HKD|EUR|GBP|JPY|AUD|SGD|CAD|TWD)\b|[¥￥$€£]|(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2})/i
+const PDF_DATE_RE = /(?:\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2}(?:,?\s*\d{4})?)/i
+
 export function isExtractedPdfTextUsable(text: string): boolean {
   // PDF text can mix ordinary whitespace, control characters and unmapped glyphs.
   const compact = text.replace(/\s/g, '')
@@ -145,7 +167,80 @@ export function isExtractedPdfTextUsable(text: string): boolean {
     const code = char.charCodeAt(0)
     return code === 0xfffd || code < 32 || (code >= 127 && code < 160) || (code >= 0xe000 && code <= 0xf8ff)
   }).length
-  return compact.length >= 80 && bad / compact.length < 0.1 && /\d/.test(compact)
+  if (compact.length < 80 || bad / compact.length >= 0.1 || !/\d/.test(compact)) return false
+  // Scanned PDFs with only headers/footers/hotlines must fall back to Vision.
+  return PDF_STATEMENT_KEYWORD_RE.test(text) && (PDF_AMOUNT_OR_CURRENCY_RE.test(text) || PDF_DATE_RE.test(text))
+}
+
+interface PositionedPdfItem {
+  str: string
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export function reconstructPdfPageText(items: ReadonlyArray<unknown>): string {
+  const positioned: PositionedPdfItem[] = []
+  let hasTransform = false
+  for (const raw of items) {
+    if (!raw || typeof raw !== 'object' || !('str' in raw)) continue
+    const item = raw as { str?: unknown; transform?: unknown; width?: unknown; height?: unknown }
+    if (typeof item.str !== 'string') continue
+    const tr = item.transform
+    if (Array.isArray(tr) && tr.length >= 6 && Number.isFinite(tr[4]) && Number.isFinite(tr[5])) {
+      hasTransform = true
+      const trimmed = item.str.trim()
+      if (!trimmed) continue
+      const width = typeof item.width === 'number' && Number.isFinite(item.width) && item.width >= 0 ? item.width : 0
+      const rawHeight = typeof item.height === 'number' && Number.isFinite(item.height) && item.height > 0
+        ? item.height
+        : Math.abs(Number(tr[3]) || Number(tr[0]) || 10)
+      positioned.push({ str: trimmed, x: tr[4], y: tr[5], width, height: rawHeight })
+    }
+  }
+  if (!hasTransform) {
+    return items.map(item => {
+      if (!item || typeof item !== 'object' || !('str' in item)) return ''
+      const row = item as { str: string; hasEOL?: boolean }
+      return row.str + (row.hasEOL ? '\n' : ' ')
+    }).join('').trim()
+  }
+  if (!positioned.length) return ''
+
+  positioned.sort((a, b) => (b.y - a.y) || (a.x - b.x))
+  const lines: Array<{ anchorY: number; height: number; items: PositionedPdfItem[] }> = []
+  for (const item of positioned) {
+    const last = lines[lines.length - 1]
+    const yTol = last ? Math.max(2, Math.min(last.height * 0.45, 5)) : 0
+    if (last && Math.abs(item.y - last.anchorY) <= yTol) {
+      last.items.push(item)
+    } else {
+      lines.push({ anchorY: item.y, height: item.height, items: [item] })
+    }
+  }
+
+  return lines.map(line => {
+    line.items.sort((a, b) => a.x - b.x)
+    let out = line.items[0].str
+    for (let i = 1; i < line.items.length; i++) {
+      const prev = line.items[i - 1]
+      const curr = line.items[i]
+      const fontSize = Math.max(6, Math.min(prev.height || curr.height || 10, 36))
+      const prevWidth = prev.width > 0 ? prev.width : prev.str.length * fontSize * 0.5
+      const gap = curr.x - (prev.x + prevWidth)
+      const colThreshold = Math.max(10, fontSize * 1.4)
+      const spaceThreshold = fontSize * 0.15
+      if (gap >= colThreshold) {
+        out += ` | ${curr.str}`
+      } else if (gap > spaceThreshold) {
+        out += ` ${curr.str}`
+      } else {
+        out += curr.str
+      }
+    }
+    return out
+  }).join('\n').trim()
 }
 
 async function extractPdfPages(bytes: Uint8Array): Promise<{ text: string; pageCount: number }> {
@@ -163,8 +258,7 @@ async function extractPdfPages(bytes: Uint8Array): Promise<{ text: string; pageC
       const page = await doc.getPage(number)
       try {
         const content = await page.getTextContent()
-        const text = content.items.map(item => 'str' in item ? item.str + (item.hasEOL ? '\n' : ' ') : '')
-          .join('').trim().slice(0, budget - 1)
+        const text = reconstructPdfPageText(content.items).slice(0, budget - 1)
         chunks.push(text)
         length += text.length + 1
       } finally {

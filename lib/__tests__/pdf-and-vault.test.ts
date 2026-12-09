@@ -2,7 +2,15 @@ import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PDFDocument, StandardFonts } from 'pdf-lib'
 import { decryptLegacyPdf } from '../email-core/pdf-legacy'
-import { decryptPDF, isExtractedPdfTextUsable, prepareStatementPdf } from '../email-core/pdf'
+import {
+  decryptPDF,
+  extractPasswordHint,
+  isExtractedPdfTextUsable,
+  prepareStatementPdf,
+  reconstructPdfPageText,
+} from '../email-core/pdf'
+import { binaries, ingestStatementEmail } from '../email-core/ingest'
+import type { RawAttachment } from '../email-core/types'
 import { decryptVaultPassword, encryptVaultPassword } from '../email-core/vault-crypto'
 import { parseMultimodalStatement } from '../email-core/multimodal'
 import { createOpportunityDb } from './helpers/sqlite-d1'
@@ -137,6 +145,131 @@ describe('PDF preparation', () => {
       config, userId: 'u', images: [{ bytes: png, contentType: 'image/png' }],
     })).toMatchObject({ status: 'ready', envelope: { is_bill: false } })
     expect(model).toHaveBeenCalledOnce()
+  })
+
+  it('reconstructs table rows and columns from PDF coordinates', async () => {
+    const doc = await PDFDocument.create()
+    const font = await doc.embedFont(StandardFonts.Helvetica)
+    const page = doc.addPage([600, 800])
+    // Draw rows out of order to verify Y-descending / X-ascending clustering.
+    page.drawText('Minimum Payment', { font, x: 40, y: 660, size: 10 })
+    page.drawText('25.00 USD', { font, x: 260, y: 660, size: 10 })
+    page.drawText('Currency', { font, x: 40, y: 700, size: 10 })
+    page.drawText('Total Amount Due', { font, x: 260, y: 700, size: 10 })
+    page.drawText('Due Date 2026-11-10', { font, x: 420, y: 700, size: 10 })
+    page.drawText('USD Statement', { font, x: 40, y: 680, size: 10 })
+    page.drawText('1,234.56 USD', { font, x: 260, y: 680, size: 10 })
+    const prepared = await prepareStatementPdf(await doc.save(), { userId: 'u' })
+    expect(prepared).toMatchObject({ status: 'ready', visionBytes: null })
+    if (prepared.status !== 'ready') throw new Error('PDF was not ready')
+    const lines = (prepared.text ?? '').split('\n')
+    expect(lines[0]).toBe('Currency | Total Amount Due | Due Date 2026-11-10')
+    expect(lines[1]).toBe('USD Statement | 1,234.56 USD')
+    expect(lines[2]).toBe('Minimum Payment | 25.00 USD')
+
+    // Fallback when transform is absent
+    expect(reconstructPdfPageText([{ str: 'Hello', hasEOL: false }, { str: 'World', hasEOL: true }])).toBe('Hello World')
+  })
+
+  it('falls back to Vision when PDF only contains footer/copyright/hotline text', async () => {
+    const footerOnly = 'Page 1 of 3 | © 2026 Example Bank Ltd. All rights reserved. Customer Service Hotline: 400-820-5555.'
+    expect(isExtractedPdfTextUsable(footerOnly)).toBe(false)
+    expect(isExtractedPdfTextUsable('如需咨询信用卡账单请致电客服热线 400-820-5555，版权所有。Page 1 of 2')).toBe(false)
+
+    const doc = await PDFDocument.create()
+    const font = await doc.embedFont(StandardFonts.Helvetica)
+    doc.addPage().drawText(footerOnly, { font, x: 20, y: 30, size: 9 })
+    const prepared = await prepareStatementPdf(await doc.save(), { userId: 'u' })
+    expect(prepared.status).toBe('ready')
+    if (prepared.status !== 'ready') throw new Error('PDF was not ready')
+    expect(prepared.text).toBeNull()
+    expect(prepared.visionBytes).toBeInstanceOf(Uint8Array)
+  })
+
+  it('extracts password hint from email body before falling back to bank defaults', async () => {
+    const hintText = '尊敬的客户：\n温馨提示：附件PDF打开密码为您身份证号码后6位。\n祝您生活愉快。'
+    expect(extractPasswordHint(hintText)).toBe('温馨提示：附件PDF打开密码为您身份证号码后6位')
+    expect(extractPasswordHint('Your PDF password is the last 6 digits of your ID number.')).toBe(
+      'Your PDF password is the last 6 digits of your ID number.',
+    )
+    expect(extractPasswordHint('Your PDF statement is attached.')).toBeNull()
+
+    const encrypted = encryptedFixture('aes-128')
+    expect(await prepareStatementPdf(encrypted, { userId: 'u', context: hintText })).toEqual({
+      status: 'needs_password',
+      suggestedHint: '温馨提示：附件PDF打开密码为您身份证号码后6位',
+    })
+    expect(await prepareStatementPdf(encrypted, { userId: 'u', context: 'From: hsbc\nYour PDF statement is attached.' })).toEqual({
+      status: 'needs_password',
+      suggestedHint: '请查看银行邮件中的月结单密码说明',
+    })
+  })
+
+  it('includes large inline statement images when body lacks numbers and excludes small logos or >3 banners', async () => {
+    const makePng = (size: number): Uint8Array => {
+      const bytes = new Uint8Array(size)
+      bytes.set([137, 80, 78, 71, 13, 10, 26, 10])
+      return bytes
+    }
+    const smallLogo: RawAttachment = {
+      filename: 'logo.png', contentType: 'image/png', bytes: makePng(4 * 1024), disposition: 'inline', contentId: '<logo>',
+    }
+    const bigStmt1: RawAttachment = {
+      filename: 'stmt1.png', contentType: 'image/png', bytes: makePng(20 * 1024), disposition: 'inline', contentId: '<s1>',
+    }
+    const bigStmt2: RawAttachment = {
+      filename: 'stmt2.png', contentType: 'image/png', bytes: makePng(25 * 1024), disposition: 'inline', contentId: '<s2>',
+    }
+    const bigStmt3: RawAttachment = {
+      filename: 'stmt3.png', contentType: 'image/png', bytes: makePng(30 * 1024), disposition: 'inline', contentId: '<s3>',
+    }
+    const bigStmt4: RawAttachment = {
+      filename: 'banner.png', contentType: 'image/png', bytes: makePng(16 * 1024), disposition: 'inline', contentId: '<b4>',
+    }
+
+    expect(binaries([smallLogo, bigStmt1], '请查收您的本月电子账单，详情见下方图片。')).toEqual([bigStmt1])
+    expect(binaries([smallLogo, bigStmt1], '本期应还 1234.56 CNY')).toEqual([])
+    expect(binaries([bigStmt1, bigStmt2, bigStmt3, bigStmt4], '')).toEqual([bigStmt1, bigStmt2, bigStmt3])
+
+    const db = createOpportunityDb()
+    try {
+      db.exec("INSERT INTO users (id, email, password_hash) VALUES ('u', 'u@example.test', 'x')")
+      db.exec("INSERT INTO system_settings (key, value) VALUES ('ai_api_key', 'test-api-key')")
+      const model = vi.fn(async (_url: string, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body))
+        const parts = body.messages[1].content as Array<{ type: string; image_url?: { url: string } }>
+        expect(parts.filter(p => p.type === 'image_url')).toHaveLength(1)
+        return Response.json({
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                is_bill: true,
+                email_kind: 'statement',
+                statements: [{ currency: 'CNY', bill_amount: 888.5, card_last4: '9999', confidence: 0.92 }],
+              }),
+            },
+          }],
+        })
+      })
+      vi.stubGlobal('fetch', model)
+      const outcome = await ingestStatementEmail({
+        db: db as unknown as D1Database,
+        userId: 'u',
+        deliveryId: 'inline-image-test',
+        top: {
+          headers: {
+            from: 'bill@bank.example', to: 'u@example.test', subject: '月结单', date: '2026-11-01',
+            charset: 'utf-8', contentType: 'multipart/related', encoding: '7bit',
+          },
+          text: '请查收您的本月账单图片。',
+          attachments: [smallLogo, bigStmt1],
+        },
+      })
+      expect(model).toHaveBeenCalledOnce()
+      expect(outcome.draftIds).toHaveLength(1)
+    } finally {
+      db.close()
+    }
   })
 
   it('injects [Email Metadata] for text statements and [Email Metadata] + [Email Body Summary] for PDF statements', async () => {
