@@ -9,6 +9,7 @@
  */
 
 import type { AttributionResolution, AttributionSource, BillParseResult, NestedBillMessage, ParsedStatementItem, RawAttachment } from './types'
+import { matchesBankNames, resolveEffectiveBankNames } from './bank-aliases'
 import { evaluateParsedBillDueDate, extractValidCreditLimit, isExactDueDate } from './due-date'
 import {
   extractNameFromBody,
@@ -404,6 +405,8 @@ export interface UpsertBillOptions {
    */
   trusted: boolean
   protectExisting?: boolean
+  /** 是否在无卡尾号时通过「银行 + 持卡人 + 币种」唯一匹配自动入账 */
+  autoMatchedWithoutLast4?: boolean
   newStatementItems?: {
     billId: string
     items: NonNullable<ParsedStatementItem['items']>
@@ -512,25 +515,46 @@ export async function upsertBillForCard(
 
   let existing = await findExisting()
   let insertedId: string | null = null
+  const autoNoLast4Val = options.autoMatchedWithoutLast4 ? 1 : 0
   if (!existing && options.protectExisting) {
     const id = options.newStatementItems?.billId ?? crypto.randomUUID()
-    const insert = db.prepare(
-      `INSERT INTO bills (id, account_id, card_id, bill_month, bill_amount, min_payment, due_date, statement_date, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`
-    ).bind(id, accountId, anchorCardId, billMonth, amount, minPayment, dueDate, statementDate, initialStatus)
-    const result = options.newStatementItems
-      ? (await db.batch([insert, db.prepare(
-        `INSERT INTO bill_items (id, bill_id, transaction_date, description, amount, currency, item_type, source)
-         SELECT 'mail_item_' || ?1 || '_' || j.key, ?1, json_extract(j.value, '$.transaction_date'),
-                json_extract(j.value, '$.description'), abs(json_extract(j.value, '$.amount')),
-                COALESCE(json_extract(j.value, '$.currency'), ?2),
-                COALESCE(json_extract(j.value, '$.item_type'),
-                  CASE WHEN json_extract(j.value, '$.amount') < 0 THEN 'refund' ELSE 'purchase' END), 'email'
-         FROM json_each(?3) AS j
-         WHERE EXISTS (SELECT 1 FROM bills WHERE id = ?1)
-         ON CONFLICT(id) DO NOTHING`,
-      ).bind(id, parsed.currency ?? 'CNY', JSON.stringify(options.newStatementItems.items))]))[0]
-      : await insert.run()
+    const buildInsert = (withAutoFlag: boolean) => withAutoFlag
+      ? db.prepare(
+        `INSERT INTO bills (id, account_id, card_id, bill_month, bill_amount, min_payment, due_date, statement_date, status, auto_matched_without_last4)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`
+      ).bind(id, accountId, anchorCardId, billMonth, amount, minPayment, dueDate, statementDate, initialStatus, autoNoLast4Val)
+      : db.prepare(
+        `INSERT INTO bills (id, account_id, card_id, bill_month, bill_amount, min_payment, due_date, statement_date, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`
+      ).bind(id, accountId, anchorCardId, billMonth, amount, minPayment, dueDate, statementDate, initialStatus)
+
+    const runInsert = async (withAutoFlag: boolean) => {
+      const insert = buildInsert(withAutoFlag)
+      return options.newStatementItems
+        ? (await db.batch([insert, db.prepare(
+          `INSERT INTO bill_items (id, bill_id, transaction_date, description, amount, currency, item_type, source)
+           SELECT 'mail_item_' || ?1 || '_' || j.key, ?1, json_extract(j.value, '$.transaction_date'),
+                  json_extract(j.value, '$.description'), abs(json_extract(j.value, '$.amount')),
+                  COALESCE(json_extract(j.value, '$.currency'), ?2),
+                  COALESCE(json_extract(j.value, '$.item_type'),
+                    CASE WHEN json_extract(j.value, '$.amount') < 0 THEN 'refund' ELSE 'purchase' END), 'email'
+           FROM json_each(?3) AS j
+           WHERE EXISTS (SELECT 1 FROM bills WHERE id = ?1)
+           ON CONFLICT(id) DO NOTHING`,
+        ).bind(id, parsed.currency ?? 'CNY', JSON.stringify(options.newStatementItems.items))]))[0]
+        : await insert.run()
+    }
+
+    let result
+    if (options.autoMatchedWithoutLast4) {
+      try {
+        result = await runInsert(true)
+      } catch {
+        result = await runInsert(false)
+      }
+    } else {
+      result = await runInsert(false)
+    }
     if (result.meta.changes) {
       insertedId = id
     } else {
@@ -664,9 +688,25 @@ export async function upsertBillForCard(
     action = 'inserted'
     if (accountId) {
       try {
+        if (options.autoMatchedWithoutLast4) {
+          await db.prepare(
+            'INSERT INTO bills (id, account_id, card_id, bill_month, bill_amount, min_payment, due_date, statement_date, status, auto_matched_without_last4) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+          ).bind(billId, accountId, anchorCardId, billMonth, amount, minPayment, dueDate, statementDate, initialStatus, autoNoLast4Val).run()
+        } else {
+          await db.prepare(
+            'INSERT INTO bills (id, account_id, card_id, bill_month, bill_amount, min_payment, due_date, statement_date, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+          ).bind(billId, accountId, anchorCardId, billMonth, amount, minPayment, dueDate, statementDate, initialStatus).run()
+        }
+      } catch {
         await db.prepare(
-          'INSERT INTO bills (id, account_id, card_id, bill_month, bill_amount, min_payment, due_date, statement_date, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
-        ).bind(billId, accountId, anchorCardId, billMonth, amount, minPayment, dueDate, statementDate, initialStatus).run()
+          'INSERT INTO bills (id, card_id, bill_month, bill_amount, min_payment, due_date, statement_date, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+        ).bind(billId, anchorCardId, billMonth, amount, minPayment, dueDate, statementDate, initialStatus).run()
+      }
+    } else if (options.autoMatchedWithoutLast4) {
+      try {
+        await db.prepare(
+          'INSERT INTO bills (id, card_id, bill_month, bill_amount, min_payment, due_date, statement_date, status, auto_matched_without_last4) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        ).bind(billId, anchorCardId, billMonth, amount, minPayment, dueDate, statementDate, initialStatus, autoNoLast4Val).run()
       } catch {
         await db.prepare(
           'INSERT INTO bills (id, card_id, bill_month, bill_amount, min_payment, due_date, statement_date, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
@@ -872,6 +912,7 @@ export interface BillAttributionInput {
   headerName?: string | null
   bodyName?: string | null
   recipient?: string | null
+  fromEmail?: string | null
   defaultHolderId?: string | null
   attributionMode?: 'auto_then_default' | 'force_default_unless_conflict'
 }
@@ -881,7 +922,81 @@ interface AttributionTarget {
   holder_id: string
   account_id: string | null
   bank_name: string
+  bank_official_name?: string | null
+  bank_short_name?: string | null
   currency: string
+}
+
+async function queryAttributionCards(
+  db: D1Database,
+  holderId: string,
+  tail: string | null,
+): Promise<AttributionTarget[]> {
+  const tailClause = tail ? 'AND c.card_number_last4 = ?' : "AND c.status = 'active'"
+  const binds = tail ? [holderId, tail] : [holderId]
+  try {
+    const res = await db.prepare(
+      `SELECT c.id AS card_id, c.holder_id, c.account_id, p.bank_name,
+              b.name AS bank_official_name, b.short_name AS bank_short_name, p.currency
+       FROM credit_cards c
+       JOIN card_products p ON p.id = c.card_product_id
+       LEFT JOIN banks b ON b.id = p.bank_id
+       LEFT JOIN credit_accounts a ON a.id = c.account_id
+       WHERE c.holder_id = ? ${tailClause} AND c.status != 'cancelled'
+         AND c.card_type = 'credit' AND (a.id IS NULL OR (a.status = 'active' AND a.holder_id = c.holder_id))`,
+    ).bind(...binds).all<AttributionTarget>()
+    return res.results
+  } catch {
+    const res = await db.prepare(
+      `SELECT c.id AS card_id, c.holder_id, c.account_id, p.bank_name, p.currency
+       FROM credit_cards c
+       JOIN card_products p ON p.id = c.card_product_id
+       LEFT JOIN credit_accounts a ON a.id = c.account_id
+       WHERE c.holder_id = ? ${tailClause} AND c.status != 'cancelled'
+         AND c.card_type = 'credit' AND (a.id IS NULL OR (a.status = 'active' AND a.holder_id = c.holder_id))`,
+    ).bind(...binds).all<AttributionTarget>()
+    return res.results
+  }
+}
+
+async function queryAttributionMergedAccounts(
+  db: D1Database,
+  holderId: string,
+  accountTail: string | null,
+  statementScope: string | null,
+  includeAllActive: boolean,
+): Promise<AttributionTarget[]> {
+  const scopeClause = includeAllActive
+    ? ''
+    : "AND (a.account_tail = ? OR (? IS NULL AND ? = 'account_merged'))"
+  const binds = includeAllActive
+    ? [holderId]
+    : [holderId, accountTail, accountTail, statementScope]
+  try {
+    const res = await db.prepare(
+      `SELECT c.id AS card_id, a.holder_id, a.id AS account_id, a.bank_name,
+              b.name AS bank_official_name, b.short_name AS bank_short_name, a.currency
+       FROM credit_accounts a
+       JOIN credit_cards c
+         ON c.id = a.primary_card_id AND c.holder_id = a.holder_id AND c.account_id = a.id
+       LEFT JOIN banks b ON b.id = a.bank_id
+       WHERE a.holder_id = ? AND a.statement_mode = 'merged' AND a.status = 'active'
+         AND c.status != 'cancelled' AND c.card_type = 'credit'
+         ${scopeClause}`,
+    ).bind(...binds).all<AttributionTarget>()
+    return res.results
+  } catch {
+    const res = await db.prepare(
+      `SELECT c.id AS card_id, a.holder_id, a.id AS account_id, a.bank_name, a.currency
+       FROM credit_accounts a
+       JOIN credit_cards c
+         ON c.id = a.primary_card_id AND c.holder_id = a.holder_id AND c.account_id = a.id
+       WHERE a.holder_id = ? AND a.statement_mode = 'merged' AND a.status = 'active'
+         AND c.status != 'cancelled' AND c.card_type = 'credit'
+         ${scopeClause}`,
+    ).bind(...binds).all<AttributionTarget>()
+    return res.results
+  }
 }
 
 export async function resolveBillAttribution(
@@ -891,49 +1006,43 @@ export async function resolveBillAttribution(
   const { holders } = scope ?? await loadHolderScope(db, input.userId)
   const tail = normalizeCardTail(parsed.card_last4)
   const accountTail = normalizeCardTail(parsed.account_tail) || tail || null
-  const wantedBank = normalizeBankName(parsed.bank_name)
-  const currency = parsed.currency?.toUpperCase()
-  const matchesBank = (bank: string) => {
-    const normalized = normalizeBankName(bank)
-    if (!normalized || !wantedBank) return false
-    if (normalized === wantedBank) return true
-    // Permit spelling variants such as “Chase”/“Chase Bank” without matching
-    // portfolios from different jurisdictions by a generic shared prefix.
-    const base = (name: string) => name.replace(/bank$/, '')
-    return base(normalized) !== '' && base(normalized) === base(wantedBank)
-  }
+  const wantedBankNames = resolveEffectiveBankNames(parsed.bank_name, input.fromEmail)
+  const currency = parsed.currency?.trim().toUpperCase() || null
+  const isNoLast4Lookup = !tail && !accountTail && parsed.statement_scope !== 'account_merged'
+
+  const matchesBank = (target: AttributionTarget) =>
+    matchesBankNames(
+      [target.bank_name, target.bank_official_name, target.bank_short_name],
+      wantedBankNames,
+    )
+
   const targets: AttributionTarget[] = []
-  if (wantedBank) {
+  if (wantedBankNames.length > 0) {
     for (const holder of holders) {
       if (tail) {
-        const cards = await db.prepare(
-          `SELECT c.id AS card_id, c.holder_id, c.account_id, p.bank_name, p.currency
-           FROM credit_cards c JOIN card_products p ON p.id = c.card_product_id
-           LEFT JOIN credit_accounts a ON a.id = c.account_id
-           WHERE c.holder_id = ? AND c.card_number_last4 = ? AND c.status != 'cancelled'
-             AND c.card_type = 'credit' AND (a.id IS NULL OR (a.status = 'active' AND a.holder_id = c.holder_id))`,
-        ).bind(holder.id, tail).all<AttributionTarget>()
-        targets.push(...cards.results)
+        targets.push(...await queryAttributionCards(db, holder.id, tail))
       }
       if (accountTail || parsed.statement_scope === 'account_merged') {
-        const accounts = await db.prepare(
-          `SELECT c.id AS card_id, a.holder_id, a.id AS account_id, a.bank_name, a.currency
-           FROM credit_accounts a JOIN credit_cards c
-             ON c.id = a.primary_card_id AND c.holder_id = a.holder_id AND c.account_id = a.id
-           WHERE a.holder_id = ? AND a.statement_mode = 'merged' AND a.status = 'active'
-             AND c.status != 'cancelled' AND c.card_type = 'credit'
-             AND (a.account_tail = ? OR (? IS NULL AND ? = 'account_merged'))`,
-        ).bind(holder.id, accountTail, accountTail, parsed.statement_scope ?? null).all<AttributionTarget>()
-        targets.push(...accounts.results)
+        targets.push(...await queryAttributionMergedAccounts(
+          db, holder.id, accountTail, parsed.statement_scope ?? null, false,
+        ))
+      }
+      if (isNoLast4Lookup && currency) {
+        // 无尾号时：仅当持卡人 + 银行 + 币种下存在唯一活跃卡/合并账户时才允许高置信度自动匹配
+        targets.push(...await queryAttributionCards(db, holder.id, null))
+        targets.push(...await queryAttributionMergedAccounts(
+          db, holder.id, null, null, true,
+        ))
       }
     }
   }
-  const matches = targets.filter(t => matchesBank(t.bank_name) && (!currency || t.currency === currency))
+  const matches = targets.filter(t => matchesBank(t) && (!currency || t.currency?.toUpperCase() === currency))
   const candidates = [...new Set(matches.map(target => target.card_id))].sort()
   const distinctTargets = [...new Map(matches.map(target => [target.account_id ?? target.card_id, target])).values()]
   const result = (source: AttributionSource, holderId: string | null, target?: AttributionTarget): AttributionResolution => ({
     source, holderId, cardId: target?.card_id ?? null, accountId: target?.account_id ?? null,
     trusted: holderId !== null && source !== 'conflict', candidateCardIds: candidates,
+    ...(isNoLast4Lookup && target ? { matchedWithoutLast4: true } : {}),
   })
   const conflict = () => result('conflict', null)
   const hints: Array<[AttributionSource, string | null | undefined]> = [
@@ -954,6 +1063,9 @@ export async function resolveBillAttribution(
     const target = distinctTargets[0]
     if (evidence && target.holder_id !== evidence.holderId) return conflict()
     return result('unique_card', target.holder_id, target)
+  }
+  if (isNoLast4Lookup && !evidence && distinctTargets.length > 1) {
+    return conflict()
   }
   const person = evidence ??
     (defaultHolderId && emailMatches.length === 0

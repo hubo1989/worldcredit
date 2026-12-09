@@ -265,6 +265,11 @@ function BillCard({
           >
             {badge.text}
           </span>
+          {item.activeBill?.auto_matched_without_last4 ? (
+            <span className='shrink-0 whitespace-nowrap rounded-md border border-d-gold-deep/40 bg-d-gold-soft px-2 py-0.5 text-[10px] font-semibold leading-4 text-d-warn-ink'>
+              无尾号自动匹配
+            </span>
+          ) : null}
           {item.status !== 'unissued' && missingInfo ? (
             <span className='shrink-0 whitespace-nowrap rounded-md border border-d-gold-deep/40 bg-d-gold-soft px-2 py-0.5 text-[10px] font-semibold leading-4 text-d-warn-ink'>
               {missingInfo.missingBillMonth} 期未收账单
@@ -373,8 +378,13 @@ function BillCard({
                         onClick={bPaid ? undefined : e => { e.stopPropagation(); onOpenPayment(b) }}
                         className='min-w-0 text-left'
                       >
-                        <span className='block text-[12px] font-semibold leading-4 text-d-text'>
-                          {bMonth} 期账单
+                        <span className='flex flex-wrap items-center gap-1.5 text-[12px] font-semibold leading-4 text-d-text'>
+                          <span>{bMonth} 期账单</span>
+                          {b.auto_matched_without_last4 ? (
+                            <span className='rounded-md border border-d-gold-deep/40 bg-d-gold-soft px-1.5 py-0.5 text-[10px] font-semibold leading-3.5 text-d-warn-ink'>
+                              无尾号自动匹配
+                            </span>
+                          ) : null}
                         </span>
                         <span className='mt-0.5 block text-[10px] leading-4 text-d-muted'>
                           到期日: {b.due_date ? format(new Date(b.due_date), 'yyyy-MM-dd') : '—'}

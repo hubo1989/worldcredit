@@ -21,6 +21,7 @@ public struct Bill: Codable, FetchableRecord, TableRecord, PersistableRecord, Se
     public var statementDateOverride: String?
     public var statementStartOverride: String?
     public var statementEndOverride: String?
+    public var autoMatchedWithoutLast4: Bool?
     public var createdAt: String
 
     public var effectiveAmount: Double {
@@ -65,7 +66,8 @@ public struct Bill: Codable, FetchableRecord, TableRecord, PersistableRecord, Se
         dueDateOverride: String? = nil,
         statementDateOverride: String? = nil,
         statementStartOverride: String? = nil,
-        statementEndOverride: String? = nil
+        statementEndOverride: String? = nil,
+        autoMatchedWithoutLast4: Bool? = nil
     ) {
         self.id = id
         self.accountId = accountId
@@ -84,6 +86,7 @@ public struct Bill: Codable, FetchableRecord, TableRecord, PersistableRecord, Se
         self.statementDateOverride = statementDateOverride
         self.statementStartOverride = statementStartOverride
         self.statementEndOverride = statementEndOverride
+        self.autoMatchedWithoutLast4 = autoMatchedWithoutLast4
         self.createdAt = createdAt
     }
 
@@ -106,6 +109,13 @@ public struct Bill: Codable, FetchableRecord, TableRecord, PersistableRecord, Se
         statementDateOverride = try row.decodeIfPresent(String.self, forKey: .statementDateOverride)
         statementStartOverride = try row.decodeIfPresent(String.self, forKey: .statementStartOverride)
         statementEndOverride = try row.decodeIfPresent(String.self, forKey: .statementEndOverride)
+        if let boolVal = try? row.decodeIfPresent(Bool.self, forKey: .autoMatchedWithoutLast4) {
+            autoMatchedWithoutLast4 = boolVal
+        } else if let intVal = try? row.decodeIfPresent(Int.self, forKey: .autoMatchedWithoutLast4) {
+            autoMatchedWithoutLast4 = intVal != 0
+        } else {
+            autoMatchedWithoutLast4 = nil
+        }
         createdAt = try row.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
     }
 
@@ -127,6 +137,7 @@ public struct Bill: Codable, FetchableRecord, TableRecord, PersistableRecord, Se
         case statementDateOverride = "statement_date_override"
         case statementStartOverride = "statement_start_override"
         case statementEndOverride = "statement_end_override"
+        case autoMatchedWithoutLast4 = "auto_matched_without_last4"
         case createdAt = "created_at"
     }
 }

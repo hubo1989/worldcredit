@@ -253,6 +253,8 @@ export interface Bill {
   status: 'unpaid' | 'partial' | 'paid' | 'overdue'
   /** 多卡合并账单的分卡小计列表（可选） */
   card_subtotals?: BillCardSubtotal[]
+  /** 无卡尾号时通过「银行 + 持卡人 + 币种」唯一匹配自动入账 */
+  auto_matched_without_last4?: boolean
   created_at: string
 }
 

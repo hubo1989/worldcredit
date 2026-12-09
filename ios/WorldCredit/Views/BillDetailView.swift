@@ -141,6 +141,11 @@ struct BillDetailView: View {
                         .font(.caption)
                         .foregroundStyle(WCColors.warningInk)
                 }
+                if item.bill.autoMatchedWithoutLast4 == true {
+                    Label("无尾号自动匹配（由银行、持卡人与币种唯一匹配，请按需核对）", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(WCColors.warningInk)
+                }
             } header: {
                 HStack {
                     Text("账单信息（人+卡）")

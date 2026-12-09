@@ -985,7 +985,17 @@ struct BillsView: View {
 
                         Spacer()
 
-                        billStatusBadge(item: item)
+                        VStack(alignment: .trailing, spacing: 4) {
+                            billStatusBadge(item: item)
+                            if item.bill.autoMatchedWithoutLast4 == true {
+                                Text("无尾号自动匹配")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(WCColors.warningInk)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(WCColors.warningInk.opacity(0.14), in: Capsule())
+                            }
+                        }
                     }
 
                     // Payment Row

@@ -124,6 +124,7 @@ interface BillJoinRow extends Record<string, unknown> {
   due_date: string;
   due_date_override: string | null;
   status: Bill["status"];
+  auto_matched_without_last4?: number | boolean | null;
   created_at: string;
   // credit_cards fields
   cc_id: string | null;
@@ -182,6 +183,9 @@ function mapJoinRowToDashboard(
     due_date: effectiveDueDate,
     due_date_override: row.due_date_override || undefined,
     status: row.status,
+    ...(row.auto_matched_without_last4 === 1 || row.auto_matched_without_last4 === true
+      ? { auto_matched_without_last4: true }
+      : {}),
     created_at: row.created_at,
   };
   const product: CardProduct = row.cp_id
@@ -938,6 +942,9 @@ export async function getBillDetail(billId: string): Promise<BillDetail> {
   bill.min_payment = billEffectiveMinPayment(bill) ?? undefined;
   bill.due_date = billEffectiveDueDate(bill);
   bill.statement_date = billEffectiveStatementDate(bill) ?? undefined;
+  const rawAutoMatched = row.auto_matched_without_last4;
+  bill.auto_matched_without_last4 =
+    rawAutoMatched === 1 || rawAutoMatched === true ? true : undefined;
   if (row.c_id) {
     const card: CreditCard & {
       card_product?: CardProduct;

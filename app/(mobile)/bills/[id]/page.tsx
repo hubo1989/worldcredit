@@ -286,7 +286,14 @@ export default function BillDetailPage({ params }: { params: Promise<{ id: strin
       <div className='mb-2.5 rounded-2xl border border-d-border bg-d-surface p-4'>
         <div className='mb-1 flex items-start justify-between gap-2.5'>
           <p className='text-[13px] font-semibold text-d-muted'>账单应还</p>
-          <StatusBadgeDark status={status} />
+          <div className='flex flex-wrap items-center justify-end gap-1.5'>
+            {bill.auto_matched_without_last4 && (
+              <span className='shrink-0 whitespace-nowrap rounded-full border border-d-gold-deep/40 bg-d-gold-soft px-2.5 py-0.5 text-[11px] font-semibold text-d-warn-ink'>
+                无尾号自动匹配
+              </span>
+            )}
+            <StatusBadgeDark status={status} />
+          </div>
         </div>
         <p className='num-tabular mt-2 text-[28px] font-bold leading-none text-d-text'>
           {sym}{billAmount.toLocaleString()}
@@ -416,6 +423,11 @@ export default function BillDetailPage({ params }: { params: Promise<{ id: strin
       {/* 来源徽章 */}
       <Section title='数据来源'>
         <SourceBadgeDark source={(bill as { source?: string }).source || 'manual'} />
+        {bill.auto_matched_without_last4 && (
+          <p className='mt-2 text-[12px] leading-4 text-d-warn-ink'>
+            邮件未印卡尾号，已按发件银行、持卡人与币种唯一匹配自动入账，请按需核对。
+          </p>
+        )}
       </Section>
 
       {/* 还款记录 */}

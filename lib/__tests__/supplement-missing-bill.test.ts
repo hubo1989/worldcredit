@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createOpportunityDb, type SqliteD1 } from './helpers/sqlite-d1'
 import { setDb } from '../db/client'
 import {
@@ -105,49 +105,55 @@ describe('bills.supplementMissingBill 与迟到邮件防重融合', () => {
   })
 
   it('AC-08: 正常补录与 0 元零账单写 bill_amount_override 且立即消除超期状态', async () => {
-    // 1) 正常补录（不钉住默认推算日期）
-    const res = await supplementMissingBill({
-      user_id: 'u-admin',
-      card_id: 'c-ind',
-      bill_month: '2026-10',
-      bill_amount: 1280.5,
-      min_payment: 128.05,
-      due_date: '2026-10-25',
-      statement_date: '2026-10-05',
-      pin_min_payment: true,
-    })
-    expect(res.action).toBe('created')
-    expect(res.is_zero_bill).toBe(false)
-    expect(res.payment_created).toBe(false)
-    expect(res.bill.bill_amount_override).toBe(1280.5)
-    expect(res.bill.min_payment_override).toBe(128.05)
-    expect(res.bill.due_date_override).toBeUndefined()
-    expect(res.bill.statement_date_override).toBeUndefined()
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-20T04:00:00Z'))
+    try {
+      // 1) 正常补录（不钉住默认推算日期）
+      const res = await supplementMissingBill({
+        user_id: 'u-admin',
+        card_id: 'c-ind',
+        bill_month: '2026-10',
+        bill_amount: 1280.5,
+        min_payment: 128.05,
+        due_date: '2026-10-25',
+        statement_date: '2026-10-05',
+        pin_min_payment: true,
+      })
+      expect(res.action).toBe('created')
+      expect(res.is_zero_bill).toBe(false)
+      expect(res.payment_created).toBe(false)
+      expect(res.bill.bill_amount_override).toBe(1280.5)
+      expect(res.bill.min_payment_override).toBe(128.05)
+      expect(res.bill.due_date_override).toBeUndefined()
+      expect(res.bill.statement_date_override).toBeUndefined()
 
-    // 2) 一键确认 0 元零账单：status=paid，不写 payments 行
-    const zero = await supplementMissingBill({
-      user_id: 'u-admin',
-      card_id: 'c-ind',
-      bill_month: '2026-11',
-      bill_amount: 0,
-      due_date: '2026-11-25',
-      statement_date: '2026-11-05',
-    })
-    expect(zero.action).toBe('created')
-    expect(zero.is_zero_bill).toBe(true)
-    expect(zero.payment_created).toBe(false)
-    expect(zero.bill.status).toBe('paid')
-    expect(zero.bill.bill_amount_override).toBe(0)
+      // 2) 一键确认 0 元零账单：status=paid，不写 payments 行
+      const zero = await supplementMissingBill({
+        user_id: 'u-admin',
+        card_id: 'c-ind',
+        bill_month: '2026-11',
+        bill_amount: 0,
+        due_date: '2026-11-25',
+        statement_date: '2026-11-05',
+      })
+      expect(zero.action).toBe('created')
+      expect(zero.is_zero_bill).toBe(true)
+      expect(zero.payment_created).toBe(false)
+      expect(zero.bill.status).toBe('paid')
+      expect(zero.bill.bill_amount_override).toBe(0)
 
-    const pmtCount = await db
-      .prepare('SELECT COUNT(*) AS cnt FROM payments WHERE bill_id = ?')
-      .bind(zero.bill.id)
-      .first<{ cnt: number }>()
-    expect(Number(pmtCount?.cnt ?? 0)).toBe(0)
+      const pmtCount = await db
+        .prepare('SELECT COUNT(*) AS cnt FROM payments WHERE bill_id = ?')
+        .bind(zero.bill.id)
+        .first<{ cnt: number }>()
+      expect(Number(pmtCount?.cnt ?? 0)).toBe(0)
 
-    const summary = await getCardsWithBillsSummary('u-admin')
-    const indSummary = summary.find((s) => s.card.id === 'c-ind')
-    expect(indSummary?.missingStatement).toBeNull()
+      const summary = await getCardsWithBillsSummary('u-admin')
+      const indSummary = summary.find((s) => s.card.id === 'c-ind')
+      expect(indSummary?.missingStatement).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('AC-09: 补录过期历史账单勾选 mark_as_paid 遵守 0022 触发器 3 步顺序原子结清', async () => {
