@@ -184,4 +184,6 @@ export interface AttributionResolution {
   trusted: boolean
   source: AttributionSource
   candidateCardIds: string[]
+  /** 无卡尾号时通过「银行 + 持卡人 + 币种」唯一匹配自动入账 */
+  matchedWithoutLast4?: boolean
 }

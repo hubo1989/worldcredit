@@ -5,6 +5,7 @@
 export * from "./types";
 export * from "./mime";
 export * from "./holders";
+export * from "./bank-aliases";
 export * from "./bills";
 export * from "./ai";
 export * from "./due-date";

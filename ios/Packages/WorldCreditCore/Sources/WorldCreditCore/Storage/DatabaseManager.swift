@@ -659,6 +659,13 @@ public final class DatabaseManager: @unchecked Sendable {
             """)
         }
 
+        migrator.registerMigration("v6_bill_auto_matched_without_last4") { db in
+            try db.execute(sql: """
+            ALTER TABLE bills ADD COLUMN auto_matched_without_last4 INTEGER;
+            UPDATE sync_meta SET value = '0' WHERE key = 'sync_cursor';
+            """)
+        }
+
         return migrator
     }
 }

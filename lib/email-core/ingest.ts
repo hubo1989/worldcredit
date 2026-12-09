@@ -271,6 +271,7 @@ export async function ingestStatementEmail(base: EmailIngestOptions): Promise<Em
         const attribution = await resolveBillAttribution(base.db, {
           userId: base.userId, statement, headerName: message.headerName, bodyName: message.bodyName,
           recipient: [message.to, base.connection?.email].filter(Boolean).join(', '),
+          fromEmail: message.from,
           defaultHolderId: base.connection?.defaultHolderId, attributionMode: base.connection?.attributionMode,
         }, scope)
         result.confidence ??= statement.confidence ?? null
@@ -281,6 +282,7 @@ export async function ingestStatementEmail(base: EmailIngestOptions): Promise<Em
           const posted = await upsertBillForCard(base.db, attribution.cardId, statement, {
             trusted: true,
             protectExisting: true,
+            autoMatchedWithoutLast4: attribution.matchedWithoutLast4 === true,
             newStatementItems: statement.items?.length ? { billId: `mail_bill_${groupKey}`, items: statement.items } : undefined,
           })
           if (posted.action === 'preserved') {
