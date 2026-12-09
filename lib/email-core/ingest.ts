@@ -7,7 +7,9 @@ import { isExactDueDate } from './due-date'
 import { extractNameFromBody, isEmlAttachment } from './holders'
 import { decodeMimeHeaderValue, extractHeaderDisplayName, MAX_ATTACHMENT_BYTES } from './mime'
 import { normalizeStatementEnvelope, parseMultimodalStatement, sniffStatementImage, type StatementParseOutcome } from './multimodal'
+import { detectPreLlmNoise } from './noise-filter'
 import { hasPdfHeader } from './pdf'
+import { loadCardBaseline, validateParsedStatement } from './post-validation'
 import type { AttributionResolution, BillParseResult, NestedBillMessage, ParsedRawMessage, ParsedStatementItem, RawAttachment } from './types'
 
 export interface EmailIngestOptions {
@@ -161,7 +163,7 @@ async function parkEmailDrafts(input: DraftInput): Promise<string[]> {
   const statements = entries.map(({ statement, attribution, reason }, index) => {
     const payload = {
       ...statement,
-      warnings: [...(statement?.warnings ?? []), reason],
+      warnings: [...new Set([...(statement?.warnings ?? []), reason])],
       candidate_card_ids: attribution?.candidateCardIds ?? [],
       attachment_ids: filesToStore.ids,
     }
@@ -286,6 +288,16 @@ export async function ingestStatementEmail(base: EmailIngestOptions): Promise<Em
   for (const group of groups) {
     const { message, files } = group
     if (!files.length && !message.text.trim()) continue
+    const noise = detectPreLlmNoise({
+      from: message.from,
+      subject: message.subject,
+      text: message.text,
+      attachmentNames: files.map(file => file.filename).filter(Boolean),
+    })
+    if (noise.isNoise) {
+      result.reason ??= noise.reason
+      continue
+    }
     const groupKey = await identity(base.userId, base.deliveryId, group.position)
     const outcome = await parseGroup(base, group, scope, config)
     let entries: DraftInput['entries']
@@ -303,9 +315,14 @@ export async function ingestStatementEmail(base: EmailIngestOptions): Promise<Em
           defaultHolderId: base.connection?.defaultHolderId, attributionMode: base.connection?.attributionMode,
         }, scope)
         result.confidence ??= statement.confidence ?? null
+        const baseline = attribution.cardId ? await loadCardBaseline(base.db, attribution.cardId) : null
+        const postValidation = validateParsedStatement(statement, baseline)
+        const statementWithWarnings = postValidation.warnings.length
+          ? { ...statement, warnings: [...new Set([...(statement.warnings ?? []), ...postValidation.warnings])] }
+          : statement
         let reason = !autoCommit ? '已关闭可信邮件自动入账'
           : group.multipleDocuments || outcome.envelope.statements.length > 1 ? '一封邮件含多份账单或多个币种，请分别核对'
-          : mayAutoCommit(statement, attribution)
+          : mayAutoCommit(statement, attribution) ?? (postValidation.valid ? null : postValidation.warnings[0])
         if (!reason && attribution.cardId) {
           const posted = await upsertBillForCard(base.db, attribution.cardId, statement, {
             trusted: true,
@@ -332,7 +349,7 @@ export async function ingestStatementEmail(base: EmailIngestOptions): Promise<Em
             continue
           }
         }
-        entries.push({ statement, attribution, reason: reason ?? '请确认账单字段' })
+        entries.push({ statement: statementWithWarnings, attribution, reason: reason ?? '请确认账单字段' })
       }
     } else if (outcome.status === 'parse_failed' && outcome.errorDetail?.kind === 'infra') {
       // 上游 AI 基础设施异常（429/5xx/超时/网络/鉴权）：不建草稿，交给上层标记 failed 并退避重试。

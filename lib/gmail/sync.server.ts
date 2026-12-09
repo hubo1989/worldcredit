@@ -23,7 +23,21 @@ export interface SyncUserGmailOptions {
 
 export const DEFAULT_QUERY = [
   "newer_than:30d",
-  '(账单 OR 对账单 OR 月结单 OR statement OR "payment due" OR "e-statement")',
+  [
+    "账单",
+    "对账单",
+    "月结单",
+    "結單",
+    "月結單",
+    "電子結單",
+    "statement",
+    '"payment due"',
+    '"e-statement"',
+    '"billing statement"',
+    '"statement is ready"',
+    '"minimum payment"',
+    '"account summary"',
+  ].join(" OR ").replace(/^/, "(").replace(/$/, ")"),
   "-from:notifications@github.com",
   "-from:noreply@github.com",
   "-from:notifications@vercel.com",

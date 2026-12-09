@@ -547,13 +547,21 @@ describe("multi-mailbox scheduling and posting gates", () => {
     ).get()).toEqual({ card_id: null, attribution_source: "conflict", candidates: '["c1","c2"]' });
   });
 
-  it("DEFAULT_QUERY 排除 GitHub/社交/论坛噪音并保留账单关键词", () => {
+  it("DEFAULT_QUERY 排除 GitHub/社交/论坛噪音并保留多语账单关键词", () => {
     expect(DEFAULT_QUERY).toContain("账单");
+    expect(DEFAULT_QUERY).toContain("結單");
+    expect(DEFAULT_QUERY).toContain("月結單");
+    expect(DEFAULT_QUERY).toContain("電子結單");
     expect(DEFAULT_QUERY).toContain("statement");
+    expect(DEFAULT_QUERY).toContain('"billing statement"');
+    expect(DEFAULT_QUERY).toContain('"statement is ready"');
+    expect(DEFAULT_QUERY).toContain('"minimum payment"');
+    expect(DEFAULT_QUERY).toContain('"account summary"');
     expect(DEFAULT_QUERY).toContain("-from:notifications@github.com");
     expect(DEFAULT_QUERY).toContain("-from:noreply@github.com");
     expect(DEFAULT_QUERY).toContain("-category:social");
     expect(DEFAULT_QUERY).toContain("-category:forums");
+    expect(DEFAULT_QUERY.length).toBeLessThan(1000);
   });
 
   it("AI 429 / 5xx / 45s 超时保留真实错误并标为 failed，不创建 parse_failed 草稿", async () => {
@@ -684,5 +692,91 @@ describe("multi-mailbox scheduling and posting gates", () => {
     const callsAfter = fetchMock.mock.calls.filter(c => String(c[0]).includes("/chat/completions")).length;
     expect(callsAfter).toBe(callsBefore);
     vi.unstubAllGlobals();
+  });
+
+  it("前置噪声过滤直接跳过非银行平台邮件且不调用 LLM，真实银行邮件正常放行", async () => {
+    await seedHolderAndProduct();
+    const parseSpy = vi.fn(async () => ({ ...parseOk }));
+    const noiseEml = new TextEncoder().encode(
+      "From: Vercel <billing@vercel.com>\r\nTo: Hubo <hubo@example.com>\r\nSubject: Your Vercel billing statement\r\nDate: Wed, 28 Oct 2026 09:00:00 +0000\r\n\r\nYour Pro plan invoice is $20.00.",
+    );
+    __setGmailSyncDeps({
+      parse: parseSpy,
+      fetchImpl: gmailFetch({
+        list: { messages: [{ id: "m-noise", threadId: "t1" }, { id: "m-bank", threadId: "t2" }] },
+        raw: { raw: toRawB64(noiseEml), id: "m-noise" },
+      }) as unknown as typeof fetch,
+      bucket: null,
+    });
+    // 让 m-bank 返回真实银行邮件
+    const customFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/token")) return new Response(JSON.stringify({ access_token: "at", expires_in: 3600 }));
+      if (url.includes("/messages?")) return new Response(JSON.stringify({ messages: [{ id: "m-noise" }, { id: "m-bank" }] }));
+      if (url.includes("/messages/m-bank")) return new Response(JSON.stringify({ raw: toRawB64(RAW_EML), id: "m-bank" }));
+      return new Response(JSON.stringify({ raw: toRawB64(noiseEml), id: "m-noise" }));
+    });
+    __setGmailSyncDeps({
+      parse: parseSpy,
+      fetchImpl: customFetch as unknown as typeof fetch,
+      bucket: null,
+    });
+
+    const summary = await syncUserGmail("u1");
+    expect(summary.skipped).toBe(1);
+    expect(summary.written).toBe(1);
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+    const noiseRow = db.raw
+      .prepare("SELECT status, error_msg FROM gmail_sync_messages WHERE gmail_message_id = 'm-noise'")
+      .get() as { status: string; error_msg: string };
+    expect(noiseRow.status).toBe("skipped");
+    expect(noiseRow.error_msg).toContain("vercel.com");
+  });
+
+  it("后置校验拦截公式偏差、日期倒挂及超额 5 倍账单并降级为草稿", async () => {
+    await seedHolderAndProduct();
+    await db.prepare("UPDATE credit_cards SET credit_limit = 1000 WHERE id = 'c1'").run();
+
+    const cases = [
+      {
+        id: "m-formula",
+        parsed: {
+          ...parseOk,
+          bill_amount: 999,
+          formula_breakdown: { previous_balance: 200, previous_payment: 200, new_charges: 500, adjustment: 0, interest: 0 },
+        },
+        expectWarn: "公式自洽",
+      },
+      {
+        id: "m-date",
+        parsed: { ...parseOk, statement_date: "2026-10-20", due_date: "2026-10-10" },
+        expectWarn: "早于或等于账单日",
+      },
+      {
+        id: "m-limit",
+        parsed: { ...parseOk, bill_amount: 6000 },
+        expectWarn: "5 倍",
+      },
+    ];
+
+    for (const c of cases) {
+      __setGmailSyncDeps({
+        parse: async () => c.parsed,
+        fetchImpl: gmailFetch({
+          list: { messages: [{ id: c.id, threadId: `t-${c.id}` }] },
+          raw: { raw: toRawB64(RAW_EML), id: c.id },
+        }) as unknown as typeof fetch,
+        bucket: null,
+      });
+
+      const summary = await syncUserGmail("u1");
+      expect(summary.written).toBe(0);
+      expect(summary.drafted).toBe(1);
+      const draft = db.raw
+        .prepare("SELECT parsed_payload FROM bill_import_drafts ORDER BY rowid DESC LIMIT 1")
+        .get() as { parsed_payload: string };
+      const payload = JSON.parse(draft.parsed_payload) as { warnings?: string[] };
+      expect(payload.warnings?.some(w => w.includes(c.expectWarn))).toBe(true);
+    }
   });
 });
