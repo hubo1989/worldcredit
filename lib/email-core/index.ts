@@ -13,4 +13,6 @@ export * from "./cmb";
 export * from "./pdf";
 export * from "./multimodal";
 export * from "./vault-crypto";
+export * from "./noise-filter";
+export * from "./post-validation";
 export * from "./ingest";
