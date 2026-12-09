@@ -10,6 +10,7 @@ export * from "./bills";
 export * from "./ai";
 export * from "./due-date";
 export * from "./cmb";
+export * from "./deterministic-parsers";
 export * from "./pdf";
 export * from "./multimodal";
 export * from "./vault-crypto";
