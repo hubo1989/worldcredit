@@ -5,7 +5,7 @@ import {
 } from './bills'
 import { isExactDueDate } from './due-date'
 import { extractNameFromBody, isEmlAttachment } from './holders'
-import { decodeMimeHeaderValue, extractHeaderDisplayName } from './mime'
+import { decodeMimeHeaderValue, extractHeaderDisplayName, MAX_ATTACHMENT_BYTES } from './mime'
 import { normalizeStatementEnvelope, parseMultimodalStatement, sniffStatementImage, type StatementParseOutcome } from './multimodal'
 import { hasPdfHeader } from './pdf'
 import type { AttributionResolution, BillParseResult, NestedBillMessage, ParsedRawMessage, ParsedStatementItem, RawAttachment } from './types'
@@ -44,11 +44,39 @@ export interface EmailIngestResult {
   } | null
 }
 
-function binaries(attachments: RawAttachment[]): RawAttachment[] {
-  return attachments.filter(file => hasPdfHeader(file.bytes) ||
-    (file.contentType === 'application/pdf' && !isEmlAttachment(file)) ||
-    (sniffStatementImage(file.bytes) &&
-      (file.disposition === 'attachment' || (file.disposition !== 'inline' && !file.contentId))))
+const MIN_INLINE_IMAGE_BYTES = 15 * 1024
+const MAX_INLINE_IMAGES = 3
+
+function bodyHasStatementNumbers(text: string): boolean {
+  const trimmed = text.trim()
+  if (!trimmed) return false
+  return /(?:应还|还款|最低|本期|余额|total|balance|amount|due)[^\d\n]{0,12}\d/i.test(trimmed) ||
+    /(?:\b(?:USD|CNY|RMB|HKD|EUR|GBP|JPY|AUD|SGD|CAD|TWD)\b|[¥￥$€£])\s*\d/i.test(trimmed) ||
+    /\d{1,3}(?:,\d{3})*(?:\.\d{2})/.test(trimmed)
+}
+
+export function binaries(attachments: RawAttachment[], bodyText = ''): RawAttachment[] {
+  const pdfs = attachments.filter(file => hasPdfHeader(file.bytes) ||
+    (file.contentType === 'application/pdf' && !isEmlAttachment(file)))
+  const explicitImages = attachments.filter(file => sniffStatementImage(file.bytes) &&
+    (file.disposition === 'attachment' || (file.disposition !== 'inline' && !file.contentId)))
+  if (pdfs.length || explicitImages.length || bodyHasStatementNumbers(bodyText)) {
+    return [...pdfs, ...explicitImages]
+  }
+  const inlineImages = attachments.filter(file =>
+    Boolean(sniffStatementImage(file.bytes)) &&
+    (file.disposition === 'inline' || Boolean(file.contentId)) &&
+    file.bytes.length >= MIN_INLINE_IMAGE_BYTES &&
+    file.bytes.length <= MAX_ATTACHMENT_BYTES,
+  )
+  if (inlineImages.length <= MAX_INLINE_IMAGES) return inlineImages
+  // Keep the 3 largest inline images in their original order so decorative banners don't overflow Vision limits.
+  const topThree = new Set(
+    [...inlineImages]
+      .sort((a, b) => b.bytes.length - a.bytes.length)
+      .slice(0, MAX_INLINE_IMAGES),
+  )
+  return inlineImages.filter(file => topThree.has(file))
 }
 
 async function sha256(bytes: Uint8Array): Promise<string> {
@@ -196,7 +224,7 @@ interface AttachmentGroup {
 
 function messageGroups(top: ParsedRawMessage): { groups: AttachmentGroup[]; nestedCount: number } {
   const nested = extractNestedBillMessages(top.attachments)
-  const topFiles = binaries(top.attachments)
+  const topFiles = binaries(top.attachments, top.text)
   const root: NestedBillMessage = {
     label: '', subject: decodeMimeHeaderValue(top.headers.subject), from: top.headers.from,
     to: top.headers.to, date: top.headers.date, text: top.text, attachments: top.attachments,
@@ -204,7 +232,7 @@ function messageGroups(top: ParsedRawMessage): { groups: AttachmentGroup[]; nest
   }
   const messages = nested.length && !topFiles.length ? nested : [root, ...nested]
   const groups = messages.flatMap((message, index): AttachmentGroup[] => {
-    const files = binaries(message.attachments)
+    const files = binaries(message.attachments, message.text)
     const pdfs = files.filter(file => hasPdfHeader(file.bytes) || file.contentType === 'application/pdf')
     const images = files.filter(file => !pdfs.includes(file))
     const units = [...pdfs.map(pdf => [pdf]), ...(images.length ? [images] : [])]
