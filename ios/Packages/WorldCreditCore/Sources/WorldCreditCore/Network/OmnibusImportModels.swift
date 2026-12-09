@@ -119,6 +119,8 @@ public struct BillDraftPayloadDTO: Codable, Sendable, Equatable {
     public var cardSubtotals: [BillDraftSubtotalDTO]?
     public var legacyLedger: BillDraftLegacyLedgerDTO?
     public var rawText: String?
+    public var fromEmail: String?
+    public var emailSubject: String?
 
     public init(
         isBill: Bool? = nil,
@@ -142,7 +144,9 @@ public struct BillDraftPayloadDTO: Codable, Sendable, Equatable {
         attachmentIds: [String]? = nil,
         cardSubtotals: [BillDraftSubtotalDTO]? = nil,
         legacyLedger: BillDraftLegacyLedgerDTO? = nil,
-        rawText: String? = nil
+        rawText: String? = nil,
+        fromEmail: String? = nil,
+        emailSubject: String? = nil
     ) {
         self.isBill = isBill
         self.emailKind = emailKind
@@ -166,6 +170,8 @@ public struct BillDraftPayloadDTO: Codable, Sendable, Equatable {
         self.cardSubtotals = cardSubtotals
         self.legacyLedger = legacyLedger
         self.rawText = rawText
+        self.fromEmail = fromEmail
+        self.emailSubject = emailSubject
     }
 
     enum CodingKeys: String, CodingKey {
@@ -191,6 +197,8 @@ public struct BillDraftPayloadDTO: Codable, Sendable, Equatable {
         case cardSubtotals = "card_subtotals"
         case legacyLedger = "legacy_ledger"
         case rawText = "raw_text"
+        case fromEmail = "from_email"
+        case emailSubject = "email_subject"
     }
 }
 
@@ -494,6 +502,40 @@ public struct DuplicateBillConflictDetails: Sendable, Equatable {
             draftDueDate: draft?["due_date"] as? String,
             currency: (draft?["currency"] as? String) ?? "CNY"
         )
+    }
+}
+
+public struct EmailRecognitionRuleDTO: Codable, Sendable, Identifiable, Equatable {
+    public var id: String
+    public var ruleType: String
+    public var senderEmail: String?
+    public var subjectKeyword: String?
+    public var bankAlias: String?
+    public var targetBankId: String?
+    public var targetBankName: String?
+    public var targetCardId: String?
+    public var targetCardLabel: String?
+    public var sourceDraftId: String?
+    public var hitCount: Int
+    public var lastHitAt: String?
+    public var createdAt: String
+    public var updatedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case ruleType = "rule_type"
+        case senderEmail = "sender_email"
+        case subjectKeyword = "subject_keyword"
+        case bankAlias = "bank_alias"
+        case targetBankId = "target_bank_id"
+        case targetBankName = "target_bank_name"
+        case targetCardId = "target_card_id"
+        case targetCardLabel = "target_card_label"
+        case sourceDraftId = "source_draft_id"
+        case hitCount = "hit_count"
+        case lastHitAt = "last_hit_at"
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
     }
 }
 

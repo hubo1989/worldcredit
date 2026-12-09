@@ -36,6 +36,10 @@ struct DraftConfirmView: View {
     @State private var previewFileURL: URL?
     @State private var isLoadingPreview = false
 
+    // 规则沉淀（HUBO-39）
+    @State private var rememberSenderMapping = false
+    @State private var ignoreSenderOnDiscard = false
+
     private static let supportedCurrencies = ["CNY", "USD", "HKD", "JPY", "EUR", "GBP"]
 
     init(draftId: String, initialDraft: BillImportDraftDTO? = nil, onConfirmed: (() -> Void)? = nil) {
@@ -97,7 +101,12 @@ struct DraftConfirmView: View {
         .quickLookPreview($previewFileURL)
         .confirmationDialog("确定丢弃此草稿？", isPresented: $showingDiscardConfirm, titleVisibility: .visible) {
             Button("丢弃草稿", role: .destructive) {
-                Task { await performDiscard() }
+                Task { await performDiscard(ignoreSender: ignoreSenderOnDiscard) }
+            }
+            if let fromEmail = draft?.parsedPayload.fromEmail, !fromEmail.isEmpty, !ignoreSenderOnDiscard {
+                Button("丢弃并以后忽略此发件人", role: .destructive) {
+                    Task { await performDiscard(ignoreSender: true) }
+                }
             }
             Button("取消", role: .cancel) {}
         } message: {
@@ -334,6 +343,34 @@ struct DraftConfirmView: View {
             && !dueDateText.trimmingCharacters(in: .whitespaces).isEmpty
 
         Section {
+            if let fromEmail = draft.parsedPayload.fromEmail, !fromEmail.isEmpty {
+                Toggle(isOn: $rememberSenderMapping) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("记住此发件人归属此卡")
+                            .font(.subheadline)
+                        Text(fromEmail)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityIdentifier("draft.confirm.rememberSender")
+
+                Toggle(isOn: $ignoreSenderOnDiscard) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("丢弃时以后自动忽略此发件人")
+                            .font(.subheadline)
+                        Text(fromEmail)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityIdentifier("draft.confirm.ignoreSender")
+            } else if let bankName = draft.parsedPayload.bankName, !bankName.isEmpty {
+                Toggle("记住银行别名「\(bankName)」归属此卡", isOn: $rememberSenderMapping)
+                    .font(.subheadline)
+                    .accessibilityIdentifier("draft.confirm.rememberBankAlias")
+            }
+
             Button {
                 Task { await performConfirm(conflictResolution: nil) }
             } label: {
@@ -485,12 +522,16 @@ struct DraftConfirmView: View {
                     cardId: selectedCardId.isEmpty ? nil : selectedCardId,
                     clearCardId: selectedCardId.isEmpty,
                     holderId: current.holderId,
-                    payload: buildUpdatedPayload(current.parsedPayload)
+                    payload: buildUpdatedPayload(current.parsedPayload),
+                    rememberSenderMapping: rememberSenderMapping,
+                    rememberBankAlias: rememberSenderMapping
                 )
             } else {
                 _ = try await appState.confirmBillDraft(
                     draftId: current.id,
-                    conflictResolution: conflictResolution
+                    conflictResolution: conflictResolution,
+                    rememberSenderMapping: rememberSenderMapping,
+                    rememberBankAlias: rememberSenderMapping
                 )
             }
             onConfirmed?()
@@ -504,12 +545,12 @@ struct DraftConfirmView: View {
         }
     }
 
-    private func performDiscard() async {
+    private func performDiscard(ignoreSender: Bool = false) async {
         isSubmitting = true
         errorMessage = nil
         defer { isSubmitting = false }
         do {
-            try await appState.discardBillDraft(draftId: draftId)
+            try await appState.discardBillDraft(draftId: draftId, ignoreSender: ignoreSender)
             onConfirmed?()
             dismiss()
         } catch {

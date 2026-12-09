@@ -180,6 +180,13 @@ struct SettingsView: View {
                             Label("月结单密码本", systemImage: "key.fill")
                         }
                         .accessibilityIdentifier("settings.passwordVault")
+
+                        NavigationLink {
+                            EmailRecognitionRulesView()
+                        } label: {
+                            Label("邮件识别规则", systemImage: "line.3.horizontal.decrease.circle")
+                        }
+                        .accessibilityIdentifier("settings.emailRules")
                     } else {
                         LabeledContent("专属账单转发邮箱", value: "登录后生成")
                     }

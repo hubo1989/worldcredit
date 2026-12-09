@@ -68,6 +68,8 @@ export interface BillDraftPayload {
     payment_note?: string | null
   }
   raw_text?: string
+  from_email?: string | null
+  email_subject?: string | null
 }
 
 export interface DuplicateBillPreview {

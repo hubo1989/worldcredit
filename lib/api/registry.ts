@@ -23,6 +23,7 @@ import * as cardsServer from './cards.server'
 import * as dashboardServer from './dashboard.server'
 import * as devicesServer from './devices.server'
 import * as emailBillsServer from './emailBills.server'
+import * as emailRulesServer from './emailRules.server'
 import * as exportsServer from './exports.server'
 import * as gmailServer from './gmail.server'
 import * as gmailLedgerServer from './gmail-ledger.server'
@@ -308,7 +309,7 @@ export const RPC_REGISTRY: Record<string, Record<string, RpcEntry>> = {
     },
     discardBillImportDraft: {
       impl: billDraftsServer.discardBillImportDraft,
-      bindUser: 1,
+      bindUser: 2,
       memberGuard: (args, ctx) => assertDraftAccess(args[0], ctx),
     },
     batchDiscardBillDrafts: {
@@ -339,6 +340,18 @@ export const RPC_REGISTRY: Record<string, Record<string, RpcEntry>> = {
         if (updates?.holder_id) assertHolderAccess(updates.holder_id, ctx)
       },
     },
+  },
+  emailRules: {
+    listEmailRecognitionRules: { impl: emailRulesServer.listEmailRecognitionRules, bindUser: 0 },
+    createEmailRecognitionRule: {
+      impl: emailRulesServer.createEmailRecognitionRule,
+      bindUser: 1,
+      memberGuard: async (args, ctx) => {
+        const input = args[0] as { target_card_id?: string | null } | undefined
+        if (input?.target_card_id) await assertCardAccess(input.target_card_id, ctx)
+      },
+    },
+    deleteEmailRecognitionRule: { impl: emailRulesServer.deleteEmailRecognitionRule, bindUser: 1 },
   },
   passwordVault: {
     // 月结单密码本（HUB-154 §3.3(2)）：bindUser 的位置按实际入参位数放置，

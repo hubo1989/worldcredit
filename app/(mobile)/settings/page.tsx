@@ -11,9 +11,11 @@ import { DisplayPreferencesCard } from '@/components/settings/DisplayPreferences
 import { ReminderPreferencesCard } from '@/components/settings/ReminderPreferencesCard'
 import { GmailConnectPanel } from '@/components/mobile/GmailConnectPanel'
 import { StatementPasswordVaultPanel } from '@/components/mobile/StatementPasswordVaultPanel'
+import { EmailRecognitionRulesPanel } from '@/components/mobile/EmailRecognitionRulesPanel'
 import { getGmailConnections } from '@/components/mobile/omnibusApi'
 import { getGmailConnection, type GmailConnectionStatus } from '@/lib/api/gmail'
 import { getBillImportDrafts } from '@/lib/api/billDrafts'
+import { listEmailRecognitionRules } from '@/lib/api/emailRules'
 import { getUnreadNotificationCount } from '@/lib/api/notifications'
 import { countEnabledNotificationItems } from '@/lib/notifications.shared'
 import {
@@ -103,6 +105,8 @@ export default function SettingsPage() {
   const [draftCount, setDraftCount] = useState<number>(0)
   const [showGmailSheet, setShowGmailSheet] = useState(false)
   const [showPasswordVaultSheet, setShowPasswordVaultSheet] = useState(false)
+  const [showEmailRulesSheet, setShowEmailRulesSheet] = useState(false)
+  const [emailRuleCount, setEmailRuleCount] = useState<number>(0)
   const [showReminderSheet, setShowReminderSheet] = useState(false)
   const [showDisplaySheet, setShowDisplaySheet] = useState(false)
   const [showLogoutDialog, setShowLogoutDialog] = useState(false)
@@ -119,11 +123,13 @@ export default function SettingsPage() {
     setGmailLoading(true)
     setGmailError(false)
     try {
-      const [drafts, multi] = await Promise.all([
+      const [drafts, multi, rules] = await Promise.all([
         getBillImportDrafts().catch(() => []),
         getGmailConnections().catch(() => null),
+        listEmailRecognitionRules().catch(() => []),
       ])
       setDraftCount(drafts.length)
+      setEmailRuleCount(rules.length)
       if (multi) {
         const activeCount = multi.filter(c => c.status === 'active').length
         const errItem = multi.find(c => c.last_error)
@@ -431,6 +437,19 @@ export default function SettingsPage() {
                 }
               />
 
+              {/* 邮件识别规则 */}
+              <SettingsMenuRow
+                icon={<SettingsIcon size={20} />}
+                title='邮件识别规则'
+                subtitle='已记住的忽略发件人与银行/卡片归属'
+                onClick={() => setShowEmailRulesSheet(true)}
+                badge={
+                  <span className='mr-0.5 shrink-0 rounded-full border border-d-border bg-d-subtle px-2.5 py-0.5 text-[11px] font-semibold text-d-muted'>
+                    {emailRuleCount} 条
+                  </span>
+                }
+              />
+
               {/* 提醒偏好 */}
               <SettingsMenuRow
                 icon={<BellIcon size={20} />}
@@ -546,6 +565,17 @@ export default function SettingsPage() {
       >
         <div className='pb-6'>
           <StatementPasswordVaultPanel />
+        </div>
+      </BottomSheet>
+
+      {/* BottomSheet 1c: 邮件识别规则 */}
+      <BottomSheet
+        open={showEmailRulesSheet}
+        title='邮件识别规则'
+        onClose={() => setShowEmailRulesSheet(false)}
+      >
+        <div className='pb-6'>
+          <EmailRecognitionRulesPanel onChanged={() => void loadGmail()} />
         </div>
       </BottomSheet>
 

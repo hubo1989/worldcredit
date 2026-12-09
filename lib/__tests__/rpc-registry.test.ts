@@ -261,7 +261,7 @@ describe("RPC registry contract", () => {
       expect(RPC_REGISTRY.billDrafts.confirmBillImportDraft.bindUser).toBe(2);
       expect(RPC_REGISTRY.billDrafts.unlockEncryptedDraft.bindUser).toBe(2);
       expect(RPC_REGISTRY.billDrafts.retryParseDraft.bindUser).toBe(2);
-      expect(RPC_REGISTRY.billDrafts.discardBillImportDraft.bindUser).toBe(1);
+      expect(RPC_REGISTRY.billDrafts.discardBillImportDraft.bindUser).toBe(2);
       expect(RPC_REGISTRY.billDrafts.batchDiscardBillDrafts.bindUser).toBe(1);
       expect(RPC_REGISTRY.billDrafts.forceClearBillDrafts.bindUser).toBe(1);
       expect(RPC_REGISTRY.billDrafts.batchRetryParseDrafts.bindUser).toBe(1);

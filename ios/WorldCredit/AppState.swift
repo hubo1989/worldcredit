@@ -2609,7 +2609,9 @@ public final class AppState {
         cardId: String? = nil,
         clearCardId: Bool = false,
         holderId: String? = nil,
-        payload: BillDraftPayloadDTO? = nil
+        payload: BillDraftPayloadDTO? = nil,
+        rememberSenderMapping: Bool = false,
+        rememberBankAlias: Bool = false
     ) async throws -> Bill {
         let bill = try await performWithSilentRefresh {
             try await self.apiClient.confirmBillImportDraft(
@@ -2618,7 +2620,9 @@ public final class AppState {
                 cardId: cardId,
                 clearCardId: clearCardId,
                 holderId: holderId,
-                parsedPayload: payload
+                parsedPayload: payload,
+                rememberSenderMapping: rememberSenderMapping,
+                rememberBankAlias: rememberBankAlias
             )
         }
         try? await dbManager.dbWriter.write { db in
@@ -2631,9 +2635,9 @@ public final class AppState {
         return bill
     }
 
-    public func discardBillDraft(draftId: String) async throws {
+    public func discardBillDraft(draftId: String, ignoreSender: Bool = false) async throws {
         try await performWithSilentRefresh {
-            try await self.apiClient.discardBillImportDraft(draftId: draftId)
+            try await self.apiClient.discardBillImportDraft(draftId: draftId, ignoreSender: ignoreSender)
         }
         billDrafts.removeAll { $0.id == draftId }
     }
@@ -2743,6 +2747,18 @@ public final class AppState {
     public func deletePasswordRule(ruleId: String) async throws {
         try await performWithSilentRefresh {
             try await self.apiClient.deletePasswordRule(ruleId: ruleId)
+        }
+    }
+
+    public func listEmailRecognitionRules() async throws -> [EmailRecognitionRuleDTO] {
+        try await performWithSilentRefresh {
+            try await self.apiClient.listEmailRecognitionRules()
+        }
+    }
+
+    public func deleteEmailRecognitionRule(ruleId: String) async throws {
+        try await performWithSilentRefresh {
+            try await self.apiClient.deleteEmailRecognitionRule(ruleId: ruleId)
         }
     }
 

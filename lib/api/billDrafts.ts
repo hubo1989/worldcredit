@@ -10,6 +10,7 @@ export type {
   ImportAndParseBillResult,
   UnlockDraftInput,
   ConfirmDraftOptions,
+  DiscardDraftOptions,
   UpdateDraftInput,
   DraftParseStatus,
   DraftSourceType,

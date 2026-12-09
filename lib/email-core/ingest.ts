@@ -10,6 +10,7 @@ import { normalizeStatementEnvelope, parseMultimodalStatement, sniffStatementIma
 import { detectPreLlmNoise } from './noise-filter'
 import { hasPdfHeader } from './pdf'
 import { loadCardBaseline, validateParsedStatement } from './post-validation'
+import { loadUserEmailRules, matchIgnoreRule, recordRuleHit, type UserEmailRuleRow } from './rules'
 import type { AttributionResolution, BillParseResult, NestedBillMessage, ParsedRawMessage, ParsedStatementItem, RawAttachment } from './types'
 
 export interface EmailIngestOptions {
@@ -146,13 +147,15 @@ interface DraftInput {
   base: EmailIngestOptions
   groupKey: string
   text: string
+  fromEmail?: string | null
+  emailSubject?: string | null
   files: RawAttachment[]
   entries: Array<{ statement?: ParsedStatementItem; attribution?: AttributionResolution; reason: string }>
   outcome: StatementParseOutcome
 }
 
 async function parkEmailDrafts(input: DraftInput): Promise<string[]> {
-  const { base, groupKey, text, files, entries, outcome } = input
+  const { base, groupKey, text, fromEmail, emailSubject, files, entries, outcome } = input
   const ids = entries.map((_, index) => `draft_mail_${groupKey}_${index}`)
   const first = await base.db.prepare('SELECT id FROM bill_import_drafts WHERE id = ?').bind(ids[0]).first()
   if (first) return ids
@@ -163,6 +166,8 @@ async function parkEmailDrafts(input: DraftInput): Promise<string[]> {
   const statements = entries.map(({ statement, attribution, reason }, index) => {
     const payload = {
       ...statement,
+      ...(fromEmail ? { from_email: fromEmail } : {}),
+      ...(emailSubject ? { email_subject: emailSubject } : {}),
       warnings: [...new Set([...(statement?.warnings ?? []), reason])],
       candidate_card_ids: attribution?.candidateCardIds ?? [],
       attachment_ids: filesToStore.ids,
@@ -256,7 +261,7 @@ async function guessedBankId(db: D1Database, context: string): Promise<string | 
 }
 
 async function parseGroup(
-  base: EmailIngestOptions, group: AttachmentGroup, scope: HolderScope, config: Awaited<ReturnType<typeof loadAiConfig>>,
+  base: EmailIngestOptions, group: AttachmentGroup, scope: HolderScope, config: Awaited<ReturnType<typeof loadAiConfig>>, rules: UserEmailRuleRow[],
 ): Promise<StatementParseOutcome> {
   const { message, files } = group
   if (!files.length && base.parseText) {
@@ -267,8 +272,9 @@ async function parseGroup(
   const holder = pdf && base.secret ? await resolveBillAttribution(base.db, {
     userId: base.userId, statement: { is_bill: true }, headerName: message.headerName,
     bodyName: message.bodyName, recipient: message.to ?? base.connection?.email,
+    fromEmail: message.from,
     defaultHolderId: base.connection?.defaultHolderId, attributionMode: base.connection?.attributionMode,
-  }, scope) : null
+  }, scope, rules) : null
   return parseMultimodalStatement({
     config, userId: base.userId, db: base.db, secret: base.secret, holderId: holder?.holderId,
     bankId: pdf && base.secret ? await guessedBankId(base.db, context) : undefined, context,
@@ -282,12 +288,21 @@ async function parseGroup(
 export async function ingestStatementEmail(base: EmailIngestOptions): Promise<EmailIngestResult> {
   const { groups, nestedCount } = messageGroups(base.top)
   const result: EmailIngestResult = { billIds: [], draftIds: [], nestedCount, billingDayChanged: false, confidence: null, reason: null }
-  const [scope, autoCommit, config] = await Promise.all([
-    loadHolderScope(base.db, base.userId), importPreference(base.db, base.userId), loadAiConfig(base.db),
+  const [scope, autoCommit, config, rules] = await Promise.all([
+    loadHolderScope(base.db, base.userId),
+    importPreference(base.db, base.userId),
+    loadAiConfig(base.db),
+    loadUserEmailRules(base.db, base.userId),
   ])
   for (const group of groups) {
     const { message, files } = group
     if (!files.length && !message.text.trim()) continue
+    const ignoreRule = matchIgnoreRule(rules, message.from, message.subject)
+    if (ignoreRule) {
+      await recordRuleHit(base.db, base.userId, ignoreRule.id)
+      result.reason ??= '命中用户忽略发件人规则'
+      continue
+    }
     const noise = detectPreLlmNoise({
       from: message.from,
       subject: message.subject,
@@ -299,7 +314,7 @@ export async function ingestStatementEmail(base: EmailIngestOptions): Promise<Em
       continue
     }
     const groupKey = await identity(base.userId, base.deliveryId, group.position)
-    const outcome = await parseGroup(base, group, scope, config)
+    const outcome = await parseGroup(base, group, scope, config, rules)
     let entries: DraftInput['entries']
     if (outcome.status === 'ready') {
       if (!outcome.envelope.is_bill) {
@@ -313,7 +328,7 @@ export async function ingestStatementEmail(base: EmailIngestOptions): Promise<Em
           recipient: [message.to, base.connection?.email].filter(Boolean).join(', '),
           fromEmail: message.from,
           defaultHolderId: base.connection?.defaultHolderId, attributionMode: base.connection?.attributionMode,
-        }, scope)
+        }, scope, rules)
         result.confidence ??= statement.confidence ?? null
         const baseline = attribution.cardId ? await loadCardBaseline(base.db, attribution.cardId) : null
         const postValidation = validateParsedStatement(statement, baseline)
@@ -367,7 +382,7 @@ export async function ingestStatementEmail(base: EmailIngestOptions): Promise<Em
     if (entries.length) {
       result.reason ??= entries[0].reason
       result.draftIds.push(...await parkEmailDrafts({
-        base, groupKey, text: message.text, files, entries, outcome,
+        base, groupKey, text: message.text, fromEmail: message.from ?? null, emailSubject: message.subject ?? null, files, entries, outcome,
       }))
     }
   }

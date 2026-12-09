@@ -349,4 +349,70 @@ struct OmnibusImportModelsTests {
         #expect(result.clearedCount == 235)
         #expect(result.remainingDraftCount == 0)
     }
+
+    @Test("emailRules RPC 与草稿忽略发件人选项")
+    func emailRecognitionRulesRpcAndDraftOptions() async throws {
+        final class RulePathCapture: @unchecked Sendable {
+            private let lock = NSLock()
+            private var paths: [String] = []
+            func record(_ path: String) {
+                lock.lock(); defer { lock.unlock() }
+                paths.append(path)
+            }
+            func all() -> [String] {
+                lock.lock(); defer { lock.unlock() }
+                return paths
+            }
+        }
+        let capture = RulePathCapture()
+        let client = makeClient { request in
+            let path = request.url?.path ?? ""
+            capture.record(path)
+            let res = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "application/json"]
+            )!
+            if path == "/api/rpc/emailRules/listEmailRecognitionRules" {
+                let json = """
+                {
+                  "data": [
+                    {
+                      "id": "er-1",
+                      "rule_type": "ignore_sender",
+                      "sender_email": "promo@bank.test",
+                      "subject_keyword": null,
+                      "bank_alias": null,
+                      "target_bank_id": null,
+                      "target_bank_name": null,
+                      "target_card_id": null,
+                      "target_card_label": null,
+                      "source_draft_id": "d-1",
+                      "hit_count": 2,
+                      "last_hit_at": null,
+                      "created_at": "2026-12-09T10:00:00Z",
+                      "updated_at": "2026-12-09T10:00:00Z"
+                    }
+                  ]
+                }
+                """
+                return (Data(json.utf8), res)
+            }
+            return (Data(#"{"data":{"deleted":true}}"#.utf8), res)
+        }
+
+        let rules = try await client.listEmailRecognitionRules()
+        #expect(rules.count == 1)
+        #expect(rules[0].ruleType == "ignore_sender")
+        #expect(rules[0].senderEmail == "promo@bank.test")
+
+        try await client.deleteEmailRecognitionRule(ruleId: "er-1")
+        try await client.discardBillImportDraft(draftId: "d-1", ignoreSender: true)
+
+        let recorded = capture.all()
+        #expect(recorded.contains("/api/rpc/emailRules/listEmailRecognitionRules"))
+        #expect(recorded.contains("/api/rpc/emailRules/deleteEmailRecognitionRule"))
+        #expect(recorded.contains("/api/rpc/billDrafts/discardBillImportDraft"))
+    }
 }
