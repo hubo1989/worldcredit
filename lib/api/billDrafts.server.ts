@@ -25,6 +25,8 @@ import {
   type BillImportCoreAttachment,
 } from './bill-import-core.server'
 import { createPasswordRule } from './passwordVault.server'
+import { createEmailRecognitionRule } from './emailRules.server'
+import { extractSenderEmail } from '../email-core/rules'
 import {
   tableColumns,
   hasColumn,
@@ -105,6 +107,9 @@ export interface BillDraftPayload {
   raw_text?: string
   /** 关联的全部附件 ID（多图时主图在 file_ref，全量在这里）。 */
   attachment_ids?: string[]
+  /** 邮件来源发件人地址与主题（HUBO-39：用于草稿箱一键沉淀忽略/映射规则）。 */
+  from_email?: string | null
+  email_subject?: string | null
 }
 
 export interface DuplicateBillPreview {
@@ -181,6 +186,8 @@ export interface UnlockDraftInput {
 export interface ConfirmDraftOptions {
   conflict_resolution?: 'abort' | 'merge_update'
   patch?: UpdateDraftInput
+  remember_sender_mapping?: boolean
+  remember_bank_alias?: boolean
   quick_create_card?: {
     holder_id: string
     card_product_id: string
@@ -188,6 +195,11 @@ export interface ConfirmDraftOptions {
     billing_day: number
     credit_limit?: number
   }
+}
+
+export interface DiscardDraftOptions {
+  ignore_sender?: boolean
+  subject_keyword?: string | null
 }
 
 export interface UpdateDraftInput {
@@ -952,8 +964,42 @@ async function maybeCleanupAttachment(fileRef: string | null): Promise<void> {
   await execute('DELETE FROM record_attachments WHERE id = ?', [record.id])
 }
 
-export async function discardBillImportDraft(draftId: string, userId?: string): Promise<void> {
-  const draft = await getBillImportDraftById(draftId, userId)
+async function resolveDraftEmailMetadata(
+  draft: BillImportDraft,
+  userId?: string,
+): Promise<{ fromEmail: string | null; subject: string | null }> {
+  const payloadFrom = draft.parsed_payload?.from_email ?? null
+  const payloadSubject = draft.parsed_payload?.email_subject ?? null
+  if (payloadFrom) {
+    return { fromEmail: payloadFrom, subject: payloadSubject }
+  }
+  const ownerId = userId ?? draft.created_by
+  if (!ownerId) return { fromEmail: null, subject: payloadSubject }
+  try {
+    const { data } = await queryOne<{ from_email: string | null; subject: string | null }>(
+      `SELECT from_email, subject FROM gmail_sync_messages
+       WHERE draft_id = ? AND user_id = ?
+       LIMIT 1`,
+      [draft.id, ownerId],
+    )
+    return {
+      fromEmail: data?.from_email ?? null,
+      subject: payloadSubject ?? data?.subject ?? null,
+    }
+  } catch {
+    return { fromEmail: null, subject: payloadSubject }
+  }
+}
+
+export async function discardBillImportDraft(
+  draftId: string,
+  opts?: DiscardDraftOptions | string,
+  userId?: string,
+): Promise<void> {
+  // 兼容旧调用方（例如直调 discardBillImportDraft(draftId, userId)）与 RPC bindUser: 2 传参。
+  const normalizedOpts = typeof opts === 'string' ? undefined : opts
+  const effectiveUserId = typeof opts === 'string' ? opts : userId
+  const draft = await getBillImportDraftById(draftId, effectiveUserId)
   if (draft.status !== 'draft') {
     throw new RpcDomainError('CONFLICT', '只能丢弃草稿状态的账单')
   }
@@ -968,6 +1014,23 @@ export async function discardBillImportDraft(draftId: string, userId?: string): 
   )
   if (error) throw new Error(error.message)
   await maybeCleanupAttachment(draft.file_ref)
+
+  if (normalizedOpts?.ignore_sender) {
+    const ownerId = effectiveUserId ?? draft.created_by
+    const { fromEmail } = await resolveDraftEmailMetadata(draft, ownerId)
+    const sender = extractSenderEmail(fromEmail)
+    if (sender) {
+      await createEmailRecognitionRule(
+        {
+          rule_type: 'ignore_sender',
+          sender_email: sender,
+          subject_keyword: normalizedOpts.subject_keyword ?? null,
+          source_draft_id: draft.id,
+        },
+        ownerId,
+      )
+    }
+  }
 }
 
 const BATCH_SQL_CHUNK_SIZE = 50
@@ -1732,6 +1795,34 @@ export async function confirmBillImportDraft(
        AND NOT EXISTS (SELECT 1 FROM bill_import_drafts WHERE created_by = ? AND file_ref = ? AND status = 'draft')`,
       [billId, draft.file_ref, draft.created_by, draft.file_ref],
     )
+  }
+
+  if (opts?.remember_sender_mapping || opts?.remember_bank_alias) {
+    const ownerId = userId ?? draft.created_by
+    const { fromEmail } = await resolveDraftEmailMetadata(draft, ownerId)
+    const sender = extractSenderEmail(fromEmail)
+    const bankAlias = payload.bank_name?.trim() || null
+    if (opts.remember_sender_mapping && sender) {
+      await createEmailRecognitionRule(
+        {
+          rule_type: 'sender_card_mapping',
+          sender_email: sender,
+          target_card_id: cardId,
+          source_draft_id: draft.id,
+        },
+        ownerId,
+      )
+    } else if ((opts.remember_bank_alias || opts.remember_sender_mapping) && bankAlias) {
+      await createEmailRecognitionRule(
+        {
+          rule_type: 'bank_alias_mapping',
+          bank_alias: bankAlias,
+          target_card_id: cardId,
+          source_draft_id: draft.id,
+        },
+        ownerId,
+      )
+    }
   }
 
   const { data: bill } = await queryOne<Bill>('SELECT * FROM bills WHERE id = ?', [billId])

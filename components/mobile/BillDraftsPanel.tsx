@@ -126,6 +126,8 @@ export function BillDraftsPanel({
   } | null>(null)
   const [confirmBatchDiscardIds, setConfirmBatchDiscardIds] = useState<string[] | null>(null)
   const [forceClearScope, setForceClearScope] = useState<ForceClearDraftsScope | null>(null)
+  const [ignoreSenderById, setIgnoreSenderById] = useState<Record<string, boolean>>({})
+  const [rememberMappingById, setRememberMappingById] = useState<Record<string, boolean>>({})
 
   const reload = useCallback(async () => {
     try {
@@ -277,10 +279,14 @@ export function BillDraftsPanel({
   const confirm = async (draft: DraftItem, forceMerge = false) => {
     setBusy(true)
     setError(null)
+    const rememberMapping = Boolean(rememberMappingById[draft.id])
     try {
-      if (forceMerge) {
+      if (forceMerge || rememberMapping) {
         await confirmBillImportDraftWithOptions(draft.id, {
-          conflict_resolution: 'merge_update',
+          ...(forceMerge ? { conflict_resolution: 'merge_update' } : {}),
+          ...(rememberMapping
+            ? { remember_sender_mapping: true, remember_bank_alias: true }
+            : {}),
         })
       } else {
         await confirmBillImportDraft(draft.id)
@@ -303,8 +309,13 @@ export function BillDraftsPanel({
   const discard = async (draft: DraftItem) => {
     setBusy(true)
     setError(null)
+    const ignoreSender = Boolean(ignoreSenderById[draft.id])
     try {
-      await discardBillImportDraft(draft.id)
+      if (ignoreSender) {
+        await discardBillImportDraft(draft.id, { ignore_sender: true })
+      } else {
+        await discardBillImportDraft(draft.id)
+      }
       setDuplicateState(null)
       await reload()
       onChanged?.()
@@ -726,6 +737,39 @@ export function BillDraftsPanel({
                     ? '选择卡片后可确认入库'
                     : '账单字段不全，确认前请补齐金额/月份/到期日'}
                 </p>
+              )}
+
+              {(draft.parsed_payload?.from_email ||
+                (parseStatus === 'ready' && draft.parsed_payload?.bank_name)) && (
+                <div className='mt-2 flex flex-col gap-1.5 rounded-xl border border-d-border/70 bg-d-surface/60 px-2.5 py-2'>
+                  {parseStatus === 'ready' &&
+                    (draft.parsed_payload?.from_email || draft.parsed_payload?.bank_name) && (
+                      <CheckRow
+                        checked={Boolean(rememberMappingById[draft.id])}
+                        onChange={checked =>
+                          setRememberMappingById(prev => ({ ...prev, [draft.id]: checked }))
+                        }
+                      >
+                        <span className='text-[11px] text-d-muted'>
+                          {draft.parsed_payload?.from_email
+                            ? `记住此发件人归属所选卡片（${draft.parsed_payload.from_email}）`
+                            : '记住此银行别名归属所选卡片'}
+                        </span>
+                      </CheckRow>
+                    )}
+                  {draft.parsed_payload?.from_email && (
+                    <CheckRow
+                      checked={Boolean(ignoreSenderById[draft.id])}
+                      onChange={checked =>
+                        setIgnoreSenderById(prev => ({ ...prev, [draft.id]: checked }))
+                      }
+                    >
+                      <span className='text-[11px] text-d-muted'>
+                        丢弃时以后自动忽略此发件人（{draft.parsed_payload.from_email}）
+                      </span>
+                    </CheckRow>
+                  )}
+                </div>
               )}
 
               <div className='mt-2 flex flex-wrap gap-2'>

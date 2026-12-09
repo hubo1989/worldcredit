@@ -1313,11 +1313,19 @@ public final class ApiClient: @unchecked Sendable {
         cardId: String? = nil,
         clearCardId: Bool = false,
         holderId: String? = nil,
-        parsedPayload: BillDraftPayloadDTO? = nil
+        parsedPayload: BillDraftPayloadDTO? = nil,
+        rememberSenderMapping: Bool = false,
+        rememberBankAlias: Bool = false
     ) async throws -> Bill {
         var opts: [String: Any] = [:]
         if let conflictResolution {
             opts["conflict_resolution"] = conflictResolution
+        }
+        if rememberSenderMapping {
+            opts["remember_sender_mapping"] = true
+        }
+        if rememberBankAlias {
+            opts["remember_bank_alias"] = true
         }
         var patch: [String: Any] = [:]
         if clearCardId {
@@ -1349,7 +1357,15 @@ public final class ApiClient: @unchecked Sendable {
         )
     }
 
-    public func discardBillImportDraft(draftId: String) async throws {
+    public func discardBillImportDraft(draftId: String, ignoreSender: Bool = false) async throws {
+        if ignoreSender {
+            try await rpcVoid(
+                module: "billDrafts",
+                function: "discardBillImportDraft",
+                args: [AnyCodable(draftId), AnyCodable(["ignore_sender": true])]
+            )
+            return
+        }
         try await rpcVoid(module: "billDrafts", function: "discardBillImportDraft", args: [AnyCodable(draftId)])
     }
 
@@ -1475,6 +1491,14 @@ public final class ApiClient: @unchecked Sendable {
 
     public func deletePasswordRule(ruleId: String) async throws {
         try await rpcVoid(module: "passwordVault", function: "deletePasswordRule", args: [AnyCodable(ruleId)])
+    }
+
+    public func listEmailRecognitionRules() async throws -> [EmailRecognitionRuleDTO] {
+        try await rpc(module: "emailRules", function: "listEmailRecognitionRules", args: [])
+    }
+
+    public func deleteEmailRecognitionRule(ruleId: String) async throws {
+        try await rpcVoid(module: "emailRules", function: "deleteEmailRecognitionRule", args: [AnyCodable(ruleId)])
     }
 
     public func fetchImportPreferences() async throws -> UserImportPreferencesDTO {

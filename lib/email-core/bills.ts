@@ -10,6 +10,7 @@
 
 import type { AttributionResolution, AttributionSource, BillParseResult, NestedBillMessage, ParsedStatementItem, RawAttachment } from './types'
 import { matchesBankNames, resolveEffectiveBankNames } from './bank-aliases'
+import { loadUserEmailRules, matchMappingRule, recordRuleHit, type UserEmailRuleRow } from './rules'
 import { evaluateParsedBillDueDate, extractValidCreditLimit, isExactDueDate } from './due-date'
 import {
   extractNameFromBody,
@@ -999,16 +1000,95 @@ async function queryAttributionMergedAccounts(
   }
 }
 
+async function queryAttributionCardById(
+  db: D1Database,
+  cardId: string,
+  holderIds: string[],
+): Promise<AttributionTarget | null> {
+  if (!holderIds.length) return null
+  const placeholders = holderIds.map(() => '?').join(', ')
+  try {
+    return await db.prepare(
+      `SELECT c.id AS card_id, c.holder_id, c.account_id, p.bank_name,
+              b.name AS bank_official_name, b.short_name AS bank_short_name, p.currency
+       FROM credit_cards c
+       JOIN card_products p ON p.id = c.card_product_id
+       LEFT JOIN banks b ON b.id = p.bank_id
+       LEFT JOIN credit_accounts a ON a.id = c.account_id
+       WHERE c.id = ? AND c.holder_id IN (${placeholders}) AND c.status != 'cancelled'
+         AND c.card_type = 'credit' AND (a.id IS NULL OR (a.status = 'active' AND a.holder_id = c.holder_id))
+       LIMIT 1`,
+    ).bind(cardId, ...holderIds).first<AttributionTarget>()
+  } catch {
+    return await db.prepare(
+      `SELECT c.id AS card_id, c.holder_id, c.account_id, p.bank_name, p.currency
+       FROM credit_cards c
+       JOIN card_products p ON p.id = c.card_product_id
+       LEFT JOIN credit_accounts a ON a.id = c.account_id
+       WHERE c.id = ? AND c.holder_id IN (${placeholders}) AND c.status != 'cancelled'
+         AND c.card_type = 'credit' AND (a.id IS NULL OR (a.status = 'active' AND a.holder_id = c.holder_id))
+       LIMIT 1`,
+    ).bind(cardId, ...holderIds).first<AttributionTarget>()
+  }
+}
+
 export async function resolveBillAttribution(
-  db: D1Database, input: BillAttributionInput, scope?: HolderScope,
+  db: D1Database, input: BillAttributionInput, scope?: HolderScope, preloadedRules?: UserEmailRuleRow[],
 ): Promise<AttributionResolution> {
   const { statement: parsed } = input
   const { holders } = scope ?? await loadHolderScope(db, input.userId)
+  const rules = preloadedRules ?? await loadUserEmailRules(db, input.userId)
+  const mappedRule = matchMappingRule(rules, { fromEmail: input.fromEmail, bankName: parsed.bank_name })
   const tail = normalizeCardTail(parsed.card_last4)
   const accountTail = normalizeCardTail(parsed.account_tail) || tail || null
-  const wantedBankNames = resolveEffectiveBankNames(parsed.bank_name, input.fromEmail)
+  const wantedBankNames = [...resolveEffectiveBankNames(parsed.bank_name, input.fromEmail)]
   const currency = parsed.currency?.trim().toUpperCase() || null
   const isNoLast4Lookup = !tail && !accountTail && parsed.statement_scope !== 'account_merged'
+  const defaultHolderId = holders.find(holder => holder.id === input.defaultHolderId)?.id
+
+  if (mappedRule?.target_card_id) {
+    const mappedCard = await queryAttributionCardById(
+      db,
+      mappedRule.target_card_id,
+      holders.map(h => h.id),
+    )
+    if (mappedCard) {
+      if (defaultHolderId && input.attributionMode === 'force_default_unless_conflict' && mappedCard.holder_id !== defaultHolderId) {
+        return {
+          source: 'conflict',
+          holderId: null,
+          cardId: null,
+          accountId: null,
+          trusted: false,
+          candidateCardIds: [mappedCard.card_id],
+        }
+      }
+      await recordRuleHit(db, input.userId, mappedRule.id)
+      return {
+        source: 'unique_card',
+        holderId: mappedCard.holder_id,
+        cardId: mappedCard.card_id,
+        accountId: mappedCard.account_id,
+        trusted: true,
+        candidateCardIds: [mappedCard.card_id],
+        ...(isNoLast4Lookup ? { matchedWithoutLast4: true } : {}),
+      }
+    }
+  }
+
+  if (mappedRule?.target_bank_id) {
+    const bankRow = await db
+      .prepare('SELECT name, short_name FROM banks WHERE id = ? LIMIT 1')
+      .bind(mappedRule.target_bank_id)
+      .first<{ name: string | null; short_name: string | null }>()
+      .catch(() => null)
+    for (const candidateName of [bankRow?.name, bankRow?.short_name]) {
+      const normalized = candidateName?.trim()
+      if (normalized && !wantedBankNames.includes(normalized)) {
+        wantedBankNames.push(normalized)
+      }
+    }
+  }
 
   const matchesBank = (target: AttributionTarget) =>
     matchesBankNames(
@@ -1055,13 +1135,13 @@ export async function resolveBillAttribution(
   const emailMatches = holders.filter(holder => holder.email && recipientAddresses.has(holder.email.trim().toLowerCase()))
   const emailPerson = emailMatches.length === 1 ? { source: 'holder_email' as const, holderId: emailMatches[0].id } : undefined
   const evidence = named ?? emailPerson
-  const defaultHolderId = holders.find(holder => holder.id === input.defaultHolderId)?.id
   if (defaultHolderId && input.attributionMode === 'force_default_unless_conflict' &&
       ((evidence && evidence.holderId !== defaultHolderId) ||
        (distinctTargets.length === 1 && distinctTargets[0].holder_id !== defaultHolderId))) return conflict()
   if (distinctTargets.length === 1) {
     const target = distinctTargets[0]
     if (evidence && target.holder_id !== evidence.holderId) return conflict()
+    if (mappedRule) await recordRuleHit(db, input.userId, mappedRule.id)
     return result('unique_card', target.holder_id, target)
   }
   if (isNoLast4Lookup && !evidence && distinctTargets.length > 1) {
