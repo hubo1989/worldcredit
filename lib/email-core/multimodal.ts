@@ -5,7 +5,7 @@ import {
   requestBillJson,
   type BillAiContent,
 } from './ai'
-import { isCmbStatement, parseCmbStatement } from './cmb'
+import { runDeterministicParsers } from './deterministic-parsers'
 import { isExactDueDate } from './due-date'
 import { MAX_ATTACHMENT_BYTES, MAX_BODY_CHARS, MAX_TOTAL_ATTACHMENT_BYTES, windowBodyText } from './mime'
 import { hasPdfHeader, prepareStatementPdf } from './pdf'
@@ -254,10 +254,14 @@ function parseStatementText(
   systemPrompt: string,
   extra?: { bodySummary?: string; isPdfText?: boolean },
 ): Promise<unknown> | unknown {
-  // The existing CMB template emits only CNY. Give multi-currency layouts to the general parser.
-  if (!/\b(?:USD|HKD|EUR|JPY|GBP|AUD|SGD|CAD|CHF|NZD|KRW|TWD|MYR|THB)\b|美元|美金|港币|港元|外币|双币|欧元|日元|[$€£]/i.test(text) &&
-      isCmbStatement({ fromEmail: options.fromEmail, subject: options.subject, text })) {
-    return parseCmbStatement(text)
+  const deterministic = runDeterministicParsers({
+    fromEmail: options.fromEmail,
+    subject: options.subject,
+    date: options.date,
+    text,
+  })
+  if (deterministic.matched && deterministic.envelope) {
+    return deterministic.envelope
   }
   const metadata = buildEmailMetadataHeader(options)
   const parts: string[] = []
