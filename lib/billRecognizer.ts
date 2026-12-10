@@ -44,10 +44,13 @@ export function recognizeBillFromText(text: string): BillDraftPayload {
     // Card ID will be resolved by user selection
   }
 
-  // Extract bill amount (¥1234.56 or 1234.56元)
-  const amountMatch = cleanText.match(/[¥￥]?\s*(\d{1,3}(?:,\d{3})*(?:\.\d{2}))/)
+  // Extract bill amount (¥1234.56 / -¥88.50 / ¥-88.50 or 1234.56元)
+  const amountMatch = cleanText.match(/([+-]?\s*[¥￥]?\s*[+-]?\d{1,3}(?:,\d{3})*(?:\.\d{2}))/)
   if (amountMatch) {
-    draft.bill_amount = parseFloat(amountMatch[1].replace(/,/g, ''))
+    const parsedAmt = parseFloat(amountMatch[1].replace(/[¥￥,\s]/g, ''))
+    if (Number.isFinite(parsedAmt)) {
+      draft.bill_amount = parsedAmt === 0 ? 0 : parsedAmt
+    }
   }
 
   // Extract minimum payment
@@ -144,15 +147,15 @@ export function validateBillDraft(draft: BillDraftPayload): ValidationResult {
   let confidence = 0
 
   // Check required fields
-  if (!draft.bill_amount || draft.bill_amount <= 0) {
+  if (draft.bill_amount == null || !Number.isFinite(draft.bill_amount)) {
     errors.push('缺少账单金额')
   } else {
     confidence += 0.25
   }
 
-  if (!draft.due_date) {
+  if (!draft.due_date && (draft.bill_amount == null || draft.bill_amount > 0)) {
     errors.push('缺少还款截止日')
-  } else {
+  } else if (draft.due_date) {
     confidence += 0.2
   }
 

@@ -430,7 +430,8 @@ export function migrateLegacyLedgerToDrafts(): Promise<{ migrated_count: number 
 export function formatDraftAmount(amount: number | null | undefined, currency?: string | null): string {
   if (amount == null || !Number.isFinite(amount)) return '—'
   const code = normalizeCurrencyOrDefault(currency, 'CNY')
-  return `${currencySymbol(code)}${amount.toLocaleString('zh-CN', {
+  const sign = amount < 0 ? '-' : ''
+  return `${sign}${currencySymbol(code)}${Math.abs(amount).toLocaleString('zh-CN', {
     minimumFractionDigits: 0,
     maximumFractionDigits: 2,
   })}`

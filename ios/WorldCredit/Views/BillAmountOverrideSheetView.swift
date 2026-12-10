@@ -65,8 +65,8 @@ struct BillAmountOverrideSheetView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
-                        guard let amt = Double(amountText), amt.isFinite, amt >= 0 else {
-                            errorMessage = "请输入有效的非负金额"
+                        guard let amt = Double(amountText), amt.isFinite else {
+                            errorMessage = "请输入有效的数字金额"
                             return
                         }
                         submit(amt)

@@ -71,7 +71,7 @@ export const chaseDeterministicParser: DeterministicBankParser = {
 
     const billAmount = extractLabeledAmount(
       ctx.text,
-      /(?:New\s+balance|Statement\s+balance|Total\s+balance)[：:\s|]*(?:US\$|\$|USD)?\s*([+-]?[0-9,]+(?:\.[0-9]{1,2})?)/i,
+      /(?:New\s+balance|Statement\s+balance|Total\s+balance)[：:\s|]*(\(?\s*[+-]?\s*(?:US\$|\$|USD)?\s*[+-]?[0-9,]+(?:\.[0-9]{1,2})?\s*\)?(?:\s*(?:\(CR\)|CR\b))?)/i,
     )
     if (billAmount === undefined) return null
 
@@ -134,7 +134,7 @@ export const amexDeterministicParser: DeterministicBankParser = {
 
     const billAmount = extractLabeledAmount(
       ctx.text,
-      /(?:New\s+Balance|Total\s+Balance|Statement\s+Balance)[：:\s|]*(?:HK\$|US\$|HKD|USD|\$)?\s*([+-]?[0-9,]+(?:\.[0-9]{1,2})?)/i,
+      /(?:New\s+Balance|Total\s+Balance|Statement\s+Balance)[：:\s|]*(\(?\s*[+-]?\s*(?:HK\$|US\$|HKD|USD|\$)?\s*[+-]?[0-9,]+(?:\.[0-9]{1,2})?\s*\)?(?:\s*(?:\(CR\)|CR\b))?)/i,
     )
     if (billAmount === undefined) return null
 
@@ -197,7 +197,7 @@ export const hsbcDeterministicParser: DeterministicBankParser = {
 
     const billAmount = extractLabeledAmount(
       ctx.text,
-      /(?:Statement\s+Balance|New\s+Balance|Current\s+Balance|結欠總額|本期結欠|本期应还款额|本期应还金额)[：:\s|]*(?:HK\$|US\$|HKD|USD|RMB|CNY|[¥￥$])?\s*([+-]?[0-9,]+(?:\.[0-9]{1,2})?)/i,
+      /(?:Statement\s+Balance|New\s+Balance|Current\s+Balance|結欠總額|本期結欠|本期应还款额|本期应还金额)[：:\s|]*(\(?\s*[+-]?\s*(?:HK\$|US\$|HKD|USD|RMB|CNY|[¥￥$])?\s*[+-]?[0-9,]+(?:\.[0-9]{1,2})?\s*\)?(?:\s*(?:\(CR\)|CR\b))?)/i,
     )
     if (billAmount === undefined) return null
 
@@ -260,7 +260,7 @@ export const citiDeterministicParser: DeterministicBankParser = {
 
     const billAmount = extractLabeledAmount(
       ctx.text,
-      /(?:New\s+Balance|Statement\s+Balance|Total\s+Balance|結欠總額|本期應還|本期应还款额)[：:\s|]*(?:HK\$|US\$|HKD|USD|RMB|CNY|[¥￥$])?\s*([+-]?[0-9,]+(?:\.[0-9]{1,2})?)/i,
+      /(?:New\s+Balance|Statement\s+Balance|Total\s+Balance|結欠總額|本期應還|本期应还款额)[：:\s|]*(\(?\s*[+-]?\s*(?:HK\$|US\$|HKD|USD|RMB|CNY|[¥￥$])?\s*[+-]?[0-9,]+(?:\.[0-9]{1,2})?\s*\)?(?:\s*(?:\(CR\)|CR\b))?)/i,
     )
     if (billAmount === undefined) return null
 

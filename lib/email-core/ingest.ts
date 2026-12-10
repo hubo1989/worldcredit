@@ -201,8 +201,8 @@ async function parkEmailDrafts(input: DraftInput): Promise<string[]> {
 function mayAutoCommit(statement: ParsedStatementItem, attribution: AttributionResolution): string | null {
   if (!statement.is_bill || statement.email_kind !== 'statement') return '未识别为正式月结单'
   if ((statement.confidence ?? 0) < 0.85) return '识别置信度不足，请核对'
-  if (!Number.isFinite(statement.bill_amount) || !/^\d{4}-(0[1-9]|1[0-2])$/.test(statement.bill_month ?? '') ||
-      (statement.bill_amount !== 0 && (statement.due_date_status !== 'exact' || !isExactDueDate(statement.due_date)))) {
+  if (statement.bill_amount == null || !Number.isFinite(statement.bill_amount) || !/^\d{4}-(0[1-9]|1[0-2])$/.test(statement.bill_month ?? '') ||
+      (statement.bill_amount > 0 && (statement.due_date_status !== 'exact' || !isExactDueDate(statement.due_date)))) {
     return '缺少应还金额、账期或确切还款日，请补全'
   }
   if (!statement.currency) return '缺少账单币种，请核对'

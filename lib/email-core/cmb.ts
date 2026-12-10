@@ -76,9 +76,14 @@ export function parseCmbStatement(text: string): BillParseResult {
   const limitMatch = text.match(/信用额度\s*(?:Credit Limit)?\s*[¥￥\s|]*([0-9,]+(?:\.[0-9]{2})?)/i)
   const creditLimit = limitMatch ? parseFloat(limitMatch[1].replace(/,/g, '')) : null
 
-  // 4. 本期应还金额（bill_amount）
-  const amountMatch = text.match(/本期应还金额\s*(?:New Balance)?\s*[¥￥\s|]*([0-9,-]+(?:\.[0-9]{2})?)/i)
-  const billAmount = amountMatch ? parseFloat(amountMatch[1].replace(/,/g, '')) : undefined
+  // 4. 本期应还金额（bill_amount），兼容 ¥-88.50 / -¥88.50 等负金额（溢缴款）
+  const amountMatch = text.match(/本期应还金额\s*(?:New Balance)?\s*[\s|]*([+-]?\s*[¥￥]?\s*[+-]?[0-9,]+(?:\.[0-9]{2})?)/i)
+  const billAmount = amountMatch
+    ? (() => {
+        const parsed = parseFloat(amountMatch[1].replace(/[¥￥,\s]/g, ''))
+        return Number.isFinite(parsed) ? (parsed === 0 ? 0 : parsed) : undefined
+      })()
+    : undefined
 
   // 5. 最低还款额（min_payment）
   const minMatch = text.match(/(?:本期)?最低还款额\s*(?:Min\.?\s*Payment)?\s*[¥￥\s|]*([0-9,]+(?:\.[0-9]{2})?)/i)

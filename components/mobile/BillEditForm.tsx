@@ -300,7 +300,6 @@ export function BillEditForm({
             label='账单金额'
             type='number'
             inputMode='decimal'
-            min={0}
             step='0.01'
             value={values.amount}
             onChange={e => setField('amount')(e.target.value)}

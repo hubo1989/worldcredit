@@ -80,14 +80,17 @@ describe('updateBillFields：编辑一律写 override 列', () => {
     )
   })
 
-  it('负金额被拒', async () => {
-    await expect(updateBillFields('b_ed', { amount: -1 })).rejects.toThrow('不小于 0')
+  it('支持负金额账单（溢缴款）且自动结清，负最低还款额仍被拒', async () => {
+    const updated = await updateBillFields('b_ed', { amount: -88.5 })
+    expect(updated.bill_amount).toBe(-88.5)
+    expect(updated.bill_amount_override).toBe(-88.5)
+    expect(updated.status).toBe('paid')
     await expect(updateBillFields('b_ed', { min_payment: -0.01 })).rejects.toThrow('不小于 0')
   })
 
   it('NaN / Infinity 金额被拒', async () => {
-    await expect(updateBillFields('b_ed', { amount: Number.NaN })).rejects.toThrow('不小于 0')
-    await expect(updateBillFields('b_ed', { amount: Infinity })).rejects.toThrow('不小于 0')
+    await expect(updateBillFields('b_ed', { amount: Number.NaN })).rejects.toThrow('有效数字')
+    await expect(updateBillFields('b_ed', { amount: Infinity })).rejects.toThrow('有效数字')
   })
 
   it('白名单外字段被拒', async () => {

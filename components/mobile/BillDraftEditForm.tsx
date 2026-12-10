@@ -67,7 +67,9 @@ export function validateDraftFields(values: BillDraftFieldValues): Errors {
     errors.bill_month = '月份格式应为 YYYY-MM'
   }
 
-  const dueError = validateDateText(values.due_date, true)
+  const parsedAmount = Number(values.bill_amount.trim())
+  const dueRequired = !values.bill_amount.trim() || !Number.isFinite(parsedAmount) || parsedAmount > 0
+  const dueError = validateDateText(values.due_date, dueRequired)
   if (dueError) errors.due_date = dueError
   const statementError = validateDateText(values.statement_date)
   if (statementError) errors.statement_date = statementError
@@ -228,7 +230,6 @@ export function BillDraftEditForm({ open, draft, cards, onClose, onSaved, onSubm
           label='账单金额'
           required
           type='number'
-          min={0}
           step={0.01}
           value={values.bill_amount}
           onChange={set('bill_amount')}

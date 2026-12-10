@@ -396,8 +396,8 @@ struct BillEditSheetView: View {
         errorMessage = nil
 
         let trimmedAmount = amountText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let parsedAmount = Double(trimmedAmount), parsedAmount.isFinite, parsedAmount >= 0 else {
-            errorMessage = "账单金额必须是不小于 0 的数字"
+        guard let parsedAmount = Double(trimmedAmount), parsedAmount.isFinite else {
+            errorMessage = "账单金额必须是有效数字"
             errorTrigger += 1
             return
         }

@@ -51,8 +51,8 @@ export type ParsedBillDueDateEvaluation =
  * 入库前校验解析结果中的账单基础字段与确切还款日。
  *
  * - 非账单或缺 bill_month / bill_amount：返回 kind='not_a_bill'（保持既有「非账单或缺少必填字段」文案兼容）。
- * - 0 元账单（应还 0 元无需还款）：due_date 若确切则采用，否则返回 dueDate=null。
- * - 非 0 元账单：必须具备确切 YYYY-MM-DD 还款日；否则精确区分
+ * - 0 元或负金额（溢缴款）账单（无需还款）：due_date 若确切则采用，否则返回 dueDate=null。
+ * - 正数应还账单：必须具备确切 YYYY-MM-DD 还款日；否则精确区分
  *   `ambiguous_or_grace_only`（日期模糊/只有宽限期）与 `missing_in_email`（邮件未提供）。
  */
 export function evaluateParsedBillDueDate(parsed: BillParseResult): ParsedBillDueDateEvaluation {
@@ -65,7 +65,7 @@ export function evaluateParsedBillDueDate(parsed: BillParseResult): ParsedBillDu
     return { ok: false, kind: 'not_a_bill', reason: '非账单或缺少必填字段' }
   }
 
-  const zeroBill = Number(parsed.bill_amount) === 0
+  const zeroBill = Number(parsed.bill_amount) <= 0
   const rawDue = typeof parsed.due_date === 'string' ? parsed.due_date.trim() : ''
   const hasValidDate = isExactDueDate(rawDue)
 

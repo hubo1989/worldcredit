@@ -143,7 +143,7 @@ export function BillForm({ open, onClose, onSuccess, existingBill }: Props) {
     const trimmedStatementDate = form.statement_date.trim()
     const trimmedDueDate = form.due_date.trim()
 
-    if (!Number.isFinite(billAmt) || billAmt < 0) {
+    if (!Number.isFinite(billAmt)) {
       setError('账单金额必须是有效数字')
       return
     }
@@ -193,7 +193,7 @@ export function BillForm({ open, onClose, onSuccess, existingBill }: Props) {
           bill_amount: billAmt,
           min_payment: minPay,
           due_date: trimmedDueDate,
-          status: 'unpaid',
+          status: billAmt <= 0 ? 'paid' : 'unpaid',
         })
       }
 
@@ -271,7 +271,6 @@ export function BillForm({ open, onClose, onSuccess, existingBill }: Props) {
           label="账单金额"
           required
           type="number"
-          min={0}
           step={0.01}
           value={form.bill_amount}
           onChange={set('bill_amount')}

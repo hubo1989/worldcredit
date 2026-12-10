@@ -465,8 +465,8 @@ struct BillCreateSheetView: View {
             return
         }
         let trimmedAmount = billAmountText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let billAmount = Double(trimmedAmount), billAmount.isFinite, billAmount >= 0 else {
-            errorMessage = "账单金额必须是不小于 0 的数字"
+        guard let billAmount = Double(trimmedAmount), billAmount.isFinite else {
+            errorMessage = "账单金额必须是有效数字"
             errorFeedbackTrigger += 1
             return
         }
@@ -489,13 +489,13 @@ struct BillCreateSheetView: View {
         defer { isSubmitting = false }
 
         do {
-            if isSupplementMode || billAmount == 0 || markAsPaid {
+            if isSupplementMode || billAmount <= 0 || markAsPaid {
                 _ = try await appState.supplementMissingBill(
                     input: ApiClient.SupplementMissingBillInput(
                         cardId: selectedCardId,
                         billMonth: billMonthString,
                         billAmount: billAmount,
-                        minPayment: parsedMinPayment ?? (billAmount == 0 ? 0 : nil),
+                        minPayment: parsedMinPayment ?? (billAmount <= 0 ? 0 : nil),
                         dueDate: dueDateStr,
                         statementDate: statementDateStr,
                         statementStart: bounds.start,

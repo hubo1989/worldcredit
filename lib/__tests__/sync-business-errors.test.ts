@@ -125,7 +125,6 @@ describe("explicit bill business errors on the RPC and sync surfaces", () => {
   });
 
   it.each([
-    { args: ["bill", -1], status: 400, code: "VALIDATION_FAILED" },
     { args: ["bill", "100"], status: 400, code: "VALIDATION_FAILED" },
     { args: ["bill"], status: 400, code: "VALIDATION_FAILED" },
     { args: ["", 100], status: 400, code: "VALIDATION_FAILED" },
@@ -139,7 +138,11 @@ describe("explicit bill business errors on the RPC and sync surfaces", () => {
     });
   });
 
-  it("keeps zero and null valid for the existing amount override API", async () => {
+  it("keeps negative (overpayment), zero, and null valid for the existing amount override API", async () => {
+    expect((await rpc("setBillAmountOverride", ["bill", -88.5])).status).toBe(200);
+    expect(db.raw.prepare("SELECT bill_amount_override FROM bills WHERE id='bill'").get()).toEqual({
+      bill_amount_override: -88.5,
+    });
     expect((await rpc("setBillAmountOverride", ["bill", 0])).status).toBe(200);
     expect(db.raw.prepare("SELECT bill_amount_override FROM bills WHERE id='bill'").get()).toEqual({
       bill_amount_override: 0,

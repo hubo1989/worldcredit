@@ -16,12 +16,12 @@ export function isPresent(value: unknown): boolean {
   return value !== null && value !== undefined
 }
 
-/** 金额校验（required 时为空报错）；返回错误文案或 undefined。 */
+/** 金额校验（required 时为空报错；允许负数表示溢缴款）；返回错误文案或 undefined。 */
 export function validateAmountText(raw: string, required = true): string | undefined {
   const v = raw.trim()
   if (!v) return required ? '请填写账单金额' : undefined
   const n = Number(v)
-  if (!Number.isFinite(n) || n < 0) return '金额必须是不小于 0 的数字'
+  if (!Number.isFinite(n)) return '请输入有效的数字金额'
   return undefined
 }
 

@@ -82,7 +82,7 @@ public final class BillEditService: Sendable {
     @discardableResult
     public func setBillAmountOverride(billId: String, amount: Double?) async throws -> Bill {
         if let amount {
-            guard amount.isFinite, amount >= 0 else {
+            guard amount.isFinite else {
                 throw BillEditError.invalidAmount(amount)
             }
         }
@@ -132,7 +132,7 @@ public final class BillEditService: Sendable {
         today: Date = Date()
     ) async throws -> Bill {
         if let billAmount = input.billAmount {
-            guard billAmount.isFinite, billAmount >= 0 else {
+            guard billAmount.isFinite else {
                 throw BillEditError.invalidAmount(billAmount)
             }
         }

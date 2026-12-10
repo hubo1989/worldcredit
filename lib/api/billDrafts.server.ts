@@ -1598,18 +1598,22 @@ export async function confirmBillImportDraft(
   if (payload?.is_bill === false) {
     throw new RpcDomainError('VALIDATION_FAILED', '该草稿不是可入账的账单，请先补全信息')
   }
-  if (!payload?.bill_amount || payload.bill_amount <= 0) {
+  if (payload?.bill_amount == null || !Number.isFinite(Number(payload.bill_amount))) {
     throw new RpcDomainError('VALIDATION_FAILED', '账单金额缺失，请补全后再确认入账')
   }
+  const billAmount = Number(payload.bill_amount)
+  const noPaymentBill = billAmount <= 0
   if (!payload.bill_month) {
     throw new RpcDomainError('VALIDATION_FAILED', '账单月份缺失，请补全后再确认入账')
   }
-  if (!payload.due_date || !isExactDueDate(payload.due_date)) {
+  const rawDueDate = typeof payload.due_date === 'string' ? payload.due_date.trim() : ''
+  if ((!noPaymentBill && (!rawDueDate || !isExactDueDate(rawDueDate))) || (rawDueDate && !isExactDueDate(rawDueDate))) {
     throw new RpcDomainError(
       'VALIDATION_FAILED',
       '还款日缺失或不精确，请补全确切的还款截止日后再确认入账',
     )
   }
+  const resolvedDueDate = rawDueDate || payload.statement_date || `${payload.bill_month}-28`
 
   let cardId = patch?.card_id !== undefined ? patch.card_id : draft.card_id
   if (opts?.quick_create_card) {
@@ -1652,9 +1656,9 @@ export async function confirmBillImportDraft(
         existing_bill: existing,
         draft_bill: {
           bill_month: payload.bill_month,
-          bill_amount: payload.bill_amount,
+          bill_amount: billAmount,
           min_payment: payload.min_payment ?? 0,
-          due_date: payload.due_date,
+          due_date: resolvedDueDate,
           statement_date: payload.statement_date ?? null,
         },
       },
@@ -1687,9 +1691,9 @@ export async function confirmBillImportDraft(
           payload.statement_start || null,
           payload.statement_end || null,
           payload.statement_date || null,
-          payload.bill_amount,
+          billAmount,
           payload.min_payment ?? 0,
-          payload.due_date,
+          resolvedDueDate,
           existing.bill_id,
         ],
       },
@@ -1748,10 +1752,10 @@ export async function confirmBillImportDraft(
       statement_start: payload.statement_start,
       statement_end: payload.statement_end,
       statement_date: payload.statement_date,
-      bill_amount: payload.bill_amount,
+      bill_amount: billAmount,
       min_payment: payload.min_payment || 0,
-      due_date: payload.due_date,
-      status: 'unpaid',
+      due_date: resolvedDueDate,
+      status: noPaymentBill ? 'paid' : 'unpaid',
       items,
     })
     billId = bill.id
