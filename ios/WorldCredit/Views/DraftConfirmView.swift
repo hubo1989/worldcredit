@@ -261,7 +261,7 @@ struct DraftConfirmView: View {
                 Spacer()
                 TextField("0.00", text: $billAmountText)
                     .multilineTextAlignment(.trailing)
-                    .keyboardType(.decimalPad)
+                    .keyboardType(.numbersAndPunctuation)
                     .accessibilityIdentifier("draft.confirm.amount")
             }
 

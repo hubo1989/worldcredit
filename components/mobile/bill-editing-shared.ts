@@ -55,7 +55,8 @@ export type FieldErrors = Partial<Record<keyof EditableFieldValues, string>>
 
 /**
  * 编辑表单校验。返回 errors，空对象即通过。
- * 金额 ≥ 0；最低还款额可空；还款到期日必填；其余日期可空但填了必须是真实日历日。
+ * 金额允许负数（溢缴款）；最低还款额可空（非负）；还款到期日必填（bills 表与手动编辑/补录接口均要求有效到期日，
+ * 与导入草稿链路在 amount ≤ 0 时由服务端兜底推导到期日的规则区分）；其余日期可空但填了必须是真实日历日。
  */
 export function validateEditableFields(values: EditableFieldValues): FieldErrors {
   const errors: FieldErrors = {}
@@ -104,8 +105,8 @@ export function previewAfterPayments(
   )
   const remaining = Math.max(0, effectiveAmount - totalPaid)
   // spec §6.3：已还 ≥ 生效金额 − 0.01 即 paid（允许回退），与服务端重算口径一致。
-  // 注意：此处无 overdue 分支——编辑态金额必须 > 0，totalPaid == 0 且未结清
-  // 的账单不会走到这里，不要把它当成完整状态口径复用。
+  // 注意：此处无 overdue 分支——仅用于还款记录编辑的即时预览，未覆盖全部状态口径，
+  // 不要把它当成完整状态口径复用。
   let status: BillStatus
   if (effectiveAmount <= 0 || totalPaid >= effectiveAmount - 0.01) {
     status = 'paid'
@@ -115,6 +116,16 @@ export function previewAfterPayments(
     status = 'unpaid'
   }
   return { totalPaid, remaining, status }
+}
+
+/** 金额展示：负数（溢缴款）时负号放在货币符号前；空值或非有限数显示占位符。 */
+export function formatSignedAmount(value: number | null | undefined, sym: string): string {
+  if (value == null || !Number.isFinite(value)) return '—'
+  const sign = value < 0 ? '-' : ''
+  return `${sign}${sym}${Math.abs(value).toLocaleString('zh-CN', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
+  })}`
 }
 
 export const STATUS_LABELS: Record<BillStatus, string> = {

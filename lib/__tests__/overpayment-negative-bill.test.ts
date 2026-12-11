@@ -10,11 +10,14 @@ import { confirmBillImportDraft, createBillImportDraft } from '@/lib/api/billDra
 import {
   supplementMissingBill,
   updateBillFields,
+  setCardManualBillAmount,
+  setBillAmountOverride,
   getBillById,
 } from '@/lib/api/bills.server'
-import { computePaymentDrivenStatus } from '@/lib/utils'
+import { computePaymentDrivenStatus, deriveInitialBillStatus } from '@/lib/utils'
 import { formatMoney } from '@/lib/dashboard-metrics'
 import { formatDraftAmount } from '@/components/mobile/omnibusApi'
+import { formatSignedAmount } from '@/components/mobile/bill-editing-shared'
 import { validateBillDraft } from '@/lib/billRecognizer'
 
 describe('溢缴款兼容：负金额账单端到端处理', () => {
@@ -36,6 +39,16 @@ describe('溢缴款兼容：负金额账单端到端处理', () => {
         '招商银行信用卡2026年08月电子账单 账单日 2026/08/10 本期应还金额 -¥88.50 尾号1234',
       )
       expect(cmb?.bill_amount).toBe(-88.5)
+
+      const cmbTablePos = parseCmbStatement(
+        '招商银行信用卡2026年08月电子账单 账单日 2026/08/10 本期应还金额 New Balance | ¥ | 18,888.88 尾号1234',
+      )
+      expect(cmbTablePos?.bill_amount).toBe(18888.88)
+
+      const cmbTableNeg = parseCmbStatement(
+        '招商银行信用卡2026年08月电子账单 账单日 2026/08/10 本期应还金额 New Balance | ¥ | -88.50 尾号1234',
+      )
+      expect(cmbTableNeg?.bill_amount).toBe(-88.5)
 
       const chase = runDeterministicParsers({
         fromEmail: 'no-reply@chase.com',
@@ -78,11 +91,17 @@ describe('溢缴款兼容：负金额账单端到端处理', () => {
       ).toBe('paid')
     })
 
-    it('formatMoney 与 formatDraftAmount 将负号放在币种符号前', () => {
+    it('formatMoney、formatDraftAmount 与 formatSignedAmount 将负号放在币种符号前', () => {
       expect(formatMoney(-88.5, 'CNY')).toBe('-¥88.5')
       expect(formatMoney(-120.25, 'USD')).toBe('-US$120.25')
       expect(formatDraftAmount(-88.5, 'CNY')).toBe('-¥88.5')
       expect(formatDraftAmount(-210.5, 'HKD')).toBe('-HK$210.5')
+      expect(formatSignedAmount(null, '¥')).toBe('—')
+      expect(formatSignedAmount(-88.5, '¥')).toBe('-¥88.5')
+      expect(formatSignedAmount(1234.5, '¥')).toBe('¥1,234.5')
+      expect(deriveInitialBillStatus(0)).toBe('paid')
+      expect(deriveInitialBillStatus(-10)).toBe('paid')
+      expect(deriveInitialBillStatus(100)).toBe('unpaid')
     })
 
     it('validateBillDraft 接受负金额且不因无还款日报错', () => {
@@ -177,6 +196,23 @@ describe('溢缴款兼容：负金额账单端到端处理', () => {
       expect(updated.bill_amount).toBe(-32.1)
       expect(updated.bill_amount_override).toBe(-32.1)
       expect(updated.status).toBe('paid')
+    })
+
+    it('setCardManualBillAmount 与 setBillAmountOverride 在 0 → 500 → -80 变更时原子重算状态', async () => {
+      const createdZero = await setCardManualBillAmount('c1', 0)
+      expect(createdZero.bill_amount).toBe(0)
+      expect(createdZero.bill_amount_override).toBe(0)
+      expect(createdZero.status).toBe('paid')
+
+      const raised = await setCardManualBillAmount('c1', 500)
+      expect(raised.id).toBe(createdZero.id)
+      expect(raised.bill_amount).toBe(500)
+      expect(raised.bill_amount_override).toBe(500)
+      expect(raised.status).not.toBe('paid')
+
+      const overpaid = await setBillAmountOverride(createdZero.id, -80)
+      expect(overpaid.bill_amount).toBe(-80)
+      expect(overpaid.status).toBe('paid')
     })
   })
 })

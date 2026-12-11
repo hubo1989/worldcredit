@@ -47,10 +47,18 @@ function toInputValues(
   }
 }
 
+/** 金额为空、非有效数字或大于 0 时还款到期日必填；金额 ≤ 0（零账单/溢缴款）时免填。 */
+function isDraftDueDateRequired(billAmountText: string): boolean {
+  const trimmed = billAmountText.trim()
+  if (!trimmed) return true
+  const parsed = Number(trimmed)
+  return !Number.isFinite(parsed) || parsed > 0
+}
+
 /**
  * 表单校验。返回 errors，空对象即通过。
- * 必填项：bill_amount / bill_month / due_date —— 与 confirmBillImportDraft
- * 的「账单缺少必要字段」判定保持一致，避免改完仍不能确认。
+ * 必填项：bill_amount / bill_month（金额 ≤ 0 溢缴款时 due_date 可免填）——
+ * 与 confirmBillImportDraft 的「账单缺少必要字段」判定保持一致，避免改完仍不能确认。
  */
 export function validateDraftFields(values: BillDraftFieldValues): Errors {
   const errors: Errors = {}
@@ -67,8 +75,7 @@ export function validateDraftFields(values: BillDraftFieldValues): Errors {
     errors.bill_month = '月份格式应为 YYYY-MM'
   }
 
-  const parsedAmount = Number(values.bill_amount.trim())
-  const dueRequired = !values.bill_amount.trim() || !Number.isFinite(parsedAmount) || parsedAmount > 0
+  const dueRequired = isDraftDueDateRequired(values.bill_amount)
   const dueError = validateDateText(values.due_date, dueRequired)
   if (dueError) errors.due_date = dueError
   const statementError = validateDateText(values.statement_date)
@@ -257,8 +264,8 @@ export function BillDraftEditForm({ open, draft, cards, onClose, onSaved, onSubm
           helperText={errors.statement_date}
         />
         <TextField
-          label='还款到期日'
-          required
+          label={isDraftDueDateRequired(values.bill_amount) ? '还款到期日' : '还款到期日（选填）'}
+          required={isDraftDueDateRequired(values.bill_amount)}
           type='date'
           value={values.due_date}
           onChange={set('due_date')}

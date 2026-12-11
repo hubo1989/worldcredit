@@ -6,6 +6,7 @@ import { format } from 'date-fns'
 import { updateBillStatus, getBillDetail, getPaymentTotal } from '@/lib/api/bills'
 import { PaymentForm } from '@/components/mobile/PaymentForm'
 import { BillEditForm } from '@/components/mobile/BillEditForm'
+import { formatSignedAmount } from '@/components/mobile/bill-editing-shared'
 import { BillPaymentsManage } from '@/components/mobile/BillPaymentsManage'
 import { BillItemsSection } from '@/components/mobile/BillItemsSection'
 import { BillRepaymentHealthCard } from '@/components/mobile/BillRepaymentHealthCard'
@@ -301,7 +302,7 @@ export default function BillDetailPage({ params }: { params: Promise<{ id: strin
           </div>
         </div>
         <p className='num-tabular mt-2 text-[28px] font-bold leading-none text-d-text'>
-          {billAmount < 0 ? `-${sym}${Math.abs(billAmount).toLocaleString()}` : `${sym}${billAmount.toLocaleString()}`}
+          {formatSignedAmount(billAmount, sym)}
         </p>
         <button
           type='button'
@@ -619,11 +620,7 @@ function Grid4({ currencySym, items }: { currencySym: string; items: { label: st
         <div key={it.label} className='text-center'>
           <p className='mb-0.5 text-[12px] leading-4 text-d-muted'>{it.label}</p>
           <p className={'num-tabular text-[15px] font-bold ' + it.cls}>
-            {it.value != null
-              ? Number(it.value) < 0
-                ? `-${currencySym}${Math.abs(Number(it.value)).toLocaleString()}`
-                : currencySym + Number(it.value).toLocaleString()
-              : '—'}
+            {formatSignedAmount(it.value != null ? Number(it.value) : null, currencySym)}
           </p>
         </div>
       ))}

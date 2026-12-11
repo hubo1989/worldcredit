@@ -221,7 +221,7 @@ struct BillCreateSheetView: View {
                             Text("账单金额 (\(currencySymbol))")
                             Spacer()
                             TextField("0.00", text: $billAmountText)
-                                .keyboardType(.decimalPad)
+                                .keyboardType(.numbersAndPunctuation)
                                 .multilineTextAlignment(.trailing)
                                 .accessibilityIdentifier("bill.create.amount")
                         }

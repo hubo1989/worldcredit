@@ -149,7 +149,7 @@ struct BillEditSheetView: View {
                             }
                         }
                         TextField("0.00", text: $amountText)
-                            .keyboardType(.decimalPad)
+                            .keyboardType(.numbersAndPunctuation)
                             .accessibilityIdentifier("bill.edit.amount")
                         if currentBill.billAmountOverride != nil {
                             Text("原始导入金额：\(DashboardMoney.format(currentBill.billAmount, currency: item.currency))")

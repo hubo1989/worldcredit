@@ -9,6 +9,7 @@ import {
   billEffectiveDueDate,
   billEffectiveStatementDate,
   billStatusRecalcStatement,
+  deriveInitialBillStatus,
   nextBillingDateOf,
   isValidCalendarDate,
   isBillUnissued,
@@ -790,7 +791,7 @@ export async function createBill(
       params: [
         id, accountId, anchorCardId, billRow.bill_month, billRow.statement_start || null,
         billRow.statement_end || null, billRow.statement_date || null, billRow.bill_amount,
-        billRow.min_payment || 0, billRow.due_date, billRow.status || (Number(billRow.bill_amount) <= 0 ? "paid" : "unpaid"),
+        billRow.min_payment || 0, billRow.due_date, billRow.status || deriveInitialBillStatus(Number(billRow.bill_amount)),
       ],
     },
     ...(subtotals ?? []).map(sub => ({
@@ -1230,9 +1231,13 @@ export async function setBillAmountOverride(billId: string, amount: number | nul
       throw new RpcDomainError("VALIDATION_FAILED", "账单金额必须是有效数字");
     }
   }
-  const { error } = await execute("UPDATE bills SET bill_amount_override = ? WHERE id = ?", [
-    amount,
-    billId,
+  // 金额覆盖改变后需在同一事务内重算状态（例如 0 -> 500 必须从 paid 回退到 unpaid/overdue）。
+  const { error } = await batch([
+    {
+      sql: "UPDATE bills SET bill_amount_override = ? WHERE id = ?",
+      params: [amount, billId],
+    },
+    buildAtomicBillStatusRecalcStatement(billId),
   ]);
   if (error) throw new Error(error.message);
   const updated = await getBillById(billId);
@@ -1300,7 +1305,7 @@ export async function setCardManualBillAmount(cardId: string, amount: number): P
       "yyyy-MM-dd",
     );
     billId = uuid();
-    const initialStatus = amount <= 0 ? "paid" : "unpaid";
+    const initialStatus = deriveInitialBillStatus(amount);
     const { error: insertError } = await execute(
       `INSERT INTO bills (id, card_id, bill_month, bill_amount, due_date, status)
        VALUES (?, ?, ?, 0, ?, ?)`,

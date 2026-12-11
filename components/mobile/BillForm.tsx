@@ -18,6 +18,7 @@ import {
   billEffectiveMinPayment,
   billEffectiveStatementDate,
   billEffectiveDueDate,
+  deriveInitialBillStatus,
   isValidCalendarDate,
 } from '@/lib/utils'
 import { isPresent } from './bill-editing-shared'
@@ -193,7 +194,7 @@ export function BillForm({ open, onClose, onSuccess, existingBill }: Props) {
           bill_amount: billAmt,
           min_payment: minPay,
           due_date: trimmedDueDate,
-          status: billAmt <= 0 ? 'paid' : 'unpaid',
+          status: deriveInitialBillStatus(billAmt),
         })
       }
 

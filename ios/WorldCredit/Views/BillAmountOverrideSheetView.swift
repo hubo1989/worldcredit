@@ -35,7 +35,7 @@ struct BillAmountOverrideSheetView: View {
                         Text("调整为 (\(DashboardMoney.currencySymbol(item.currency)))")
                         Spacer()
                         TextField("输入调整金额", text: $amountText)
-                            .keyboardType(.decimalPad)
+                            .keyboardType(.numbersAndPunctuation)
                             .multilineTextAlignment(.trailing)
                             .accessibilityIdentifier("bill.adjust.amount")
                     }
