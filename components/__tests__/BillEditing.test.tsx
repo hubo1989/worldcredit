@@ -66,9 +66,9 @@ describe('validateEditableFields', () => {
     expect(validateEditableFields(base)).toEqual({})
   })
 
-  it('拒绝空/负数/非数字金额', () => {
+  it('允许负金额（溢缴款），拒绝空与非数字金额', () => {
+    expect(validateEditableFields({ ...base, amount: '-88.5' }).amount).toBeUndefined()
     expect(validateEditableFields({ ...base, amount: '' }).amount).toBeTruthy()
-    expect(validateEditableFields({ ...base, amount: '-1' }).amount).toBeTruthy()
     expect(validateEditableFields({ ...base, amount: 'abc' }).amount).toBeTruthy()
   })
 

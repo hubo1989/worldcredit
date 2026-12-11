@@ -6,6 +6,7 @@ import { format } from 'date-fns'
 import { updateBillStatus, getBillDetail, getPaymentTotal } from '@/lib/api/bills'
 import { PaymentForm } from '@/components/mobile/PaymentForm'
 import { BillEditForm } from '@/components/mobile/BillEditForm'
+import { formatSignedAmount } from '@/components/mobile/bill-editing-shared'
 import { BillPaymentsManage } from '@/components/mobile/BillPaymentsManage'
 import { BillItemsSection } from '@/components/mobile/BillItemsSection'
 import { BillRepaymentHealthCard } from '@/components/mobile/BillRepaymentHealthCard'
@@ -292,11 +293,16 @@ export default function BillDetailPage({ params }: { params: Promise<{ id: strin
                 无尾号自动匹配
               </span>
             )}
+            {billAmount < 0 && (
+              <span className='shrink-0 whitespace-nowrap rounded-full border border-d-success-ink/30 bg-d-success-soft px-2.5 py-0.5 text-[11px] font-semibold text-d-success-ink'>
+                溢缴款
+              </span>
+            )}
             <StatusBadgeDark status={status} />
           </div>
         </div>
         <p className='num-tabular mt-2 text-[28px] font-bold leading-none text-d-text'>
-          {sym}{billAmount.toLocaleString()}
+          {formatSignedAmount(billAmount, sym)}
         </p>
         <button
           type='button'
@@ -614,7 +620,7 @@ function Grid4({ currencySym, items }: { currencySym: string; items: { label: st
         <div key={it.label} className='text-center'>
           <p className='mb-0.5 text-[12px] leading-4 text-d-muted'>{it.label}</p>
           <p className={'num-tabular text-[15px] font-bold ' + it.cls}>
-            {it.value != null ? currencySym + Number(it.value).toLocaleString() : '—'}
+            {formatSignedAmount(it.value, currencySym)}
           </p>
         </div>
       ))}

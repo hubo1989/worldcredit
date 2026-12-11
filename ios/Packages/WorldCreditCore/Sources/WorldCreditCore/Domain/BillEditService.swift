@@ -14,7 +14,7 @@ public enum BillEditError: LocalizedError, Equatable {
         case .billNotFound(let id):
             return "账单未找到: \(id)"
         case .invalidAmount(let amt):
-            return "账单金额必须是不小于 0 的数字: \(amt)"
+            return "金额必须是有效数字: \(amt)"
         case .invalidDate(let field, let value):
             return "\(field)必须是 YYYY-MM-DD 格式的真实日历日: \(value)"
         case .invalidStatementPeriod:
@@ -82,7 +82,7 @@ public final class BillEditService: Sendable {
     @discardableResult
     public func setBillAmountOverride(billId: String, amount: Double?) async throws -> Bill {
         if let amount {
-            guard amount.isFinite, amount >= 0 else {
+            guard amount.isFinite else {
                 throw BillEditError.invalidAmount(amount)
             }
         }
@@ -132,7 +132,7 @@ public final class BillEditService: Sendable {
         today: Date = Date()
     ) async throws -> Bill {
         if let billAmount = input.billAmount {
-            guard billAmount.isFinite, billAmount >= 0 else {
+            guard billAmount.isFinite else {
                 throw BillEditError.invalidAmount(billAmount)
             }
         }

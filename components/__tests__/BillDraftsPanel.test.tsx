@@ -88,8 +88,9 @@ describe("validateDraftFields", () => {
     expect(validateDraftFields(base)).toEqual({});
   });
 
-  it("拒绝负数、非数字与空金额", () => {
-    expect(validateDraftFields({ ...base, bill_amount: "-1" }).bill_amount).toBeTruthy();
+  it("允许负金额（溢缴款），拒绝非数字与空金额", () => {
+    expect(validateDraftFields({ ...base, bill_amount: "-88.5" })).toEqual({});
+    expect(validateDraftFields({ ...base, bill_amount: "-88.5", due_date: "" })).toEqual({});
     expect(validateDraftFields({ ...base, bill_amount: "abc" }).bill_amount).toBeTruthy();
     expect(validateDraftFields({ ...base, bill_amount: "" }).bill_amount).toBeTruthy();
   });

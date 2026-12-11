@@ -36,8 +36,8 @@ function validateDeterministicItem(item: ParsedStatementItem): string | null {
   if (typeof item.bill_amount !== 'number' || !Number.isFinite(item.bill_amount)) return '缺少或无效的应还金额'
   if (!item.currency || !CURRENCY_RE.test(item.currency)) return '缺少或无效的币种'
 
-  if (item.bill_amount !== 0 && (item.due_date_status !== 'exact' || !isExactDueDate(item.due_date))) {
-    return '非零账单缺少确切还款日'
+  if (item.bill_amount > 0 && (item.due_date_status !== 'exact' || !isExactDueDate(item.due_date))) {
+    return '正数应还账单缺少确切还款日'
   }
   if (
     item.min_payment != null &&

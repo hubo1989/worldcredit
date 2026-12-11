@@ -9,6 +9,7 @@ import {
   billEffectiveDueDate,
   billEffectiveStatementDate,
   billStatusRecalcStatement,
+  deriveInitialBillStatus,
   nextBillingDateOf,
   isValidCalendarDate,
   isBillUnissued,
@@ -790,7 +791,7 @@ export async function createBill(
       params: [
         id, accountId, anchorCardId, billRow.bill_month, billRow.statement_start || null,
         billRow.statement_end || null, billRow.statement_date || null, billRow.bill_amount,
-        billRow.min_payment || 0, billRow.due_date, billRow.status || "unpaid",
+        billRow.min_payment || 0, billRow.due_date, billRow.status || deriveInitialBillStatus(Number(billRow.bill_amount)),
       ],
     },
     ...(subtotals ?? []).map(sub => ({
@@ -1226,13 +1227,17 @@ export async function setBillAmountOverride(billId: string, amount: number | nul
     throw new RpcDomainError("VALIDATION_FAILED", "缺少合法的账单 ID");
   }
   if (amount !== null) {
-    if (!Number.isFinite(amount) || amount < 0) {
-      throw new RpcDomainError("VALIDATION_FAILED", "账单金额必须是不小于 0 的数字");
+    if (!Number.isFinite(amount)) {
+      throw new RpcDomainError("VALIDATION_FAILED", "账单金额必须是有效数字");
     }
   }
-  const { error } = await execute("UPDATE bills SET bill_amount_override = ? WHERE id = ?", [
-    amount,
-    billId,
+  // 金额覆盖改变后需在同一事务内重算状态（例如 0 -> 500 必须从 paid 回退到 unpaid/overdue）。
+  const { error } = await batch([
+    {
+      sql: "UPDATE bills SET bill_amount_override = ? WHERE id = ?",
+      params: [amount, billId],
+    },
+    buildAtomicBillStatusRecalcStatement(billId),
   ]);
   if (error) throw new Error(error.message);
   const updated = await getBillById(billId);
@@ -1247,8 +1252,8 @@ export async function setBillAmountOverride(billId: string, amount: number | nul
  * 可以改，所以这里需要 upsert。账期由卡的生效账单日推算，与账单页排序同一口径。
  */
 export async function setCardManualBillAmount(cardId: string, amount: number): Promise<Bill> {
-  if (!Number.isFinite(amount) || amount < 0) {
-    throw new Error("账单金额必须是不小于 0 的数字");
+  if (!Number.isFinite(amount)) {
+    throw new Error("账单金额必须是有效数字");
   }
 
   const { data: row, error } = await queryOne<{
@@ -1300,10 +1305,11 @@ export async function setCardManualBillAmount(cardId: string, amount: number): P
       "yyyy-MM-dd",
     );
     billId = uuid();
+    const initialStatus = deriveInitialBillStatus(amount);
     const { error: insertError } = await execute(
       `INSERT INTO bills (id, card_id, bill_month, bill_amount, due_date, status)
-       VALUES (?, ?, ?, 0, ?, 'unpaid')`,
-      [billId, cardId, billMonth, dueDate],
+       VALUES (?, ?, ?, 0, ?, ?)`,
+      [billId, cardId, billMonth, dueDate, initialStatus],
     );
     if (insertError) throw new Error(insertError.message);
   }
@@ -1773,10 +1779,21 @@ function assertOptionalDate(
   }
 }
 
-function assertOptionalAmount(value: unknown, field: string): void {
+function assertOptionalAmount(
+  value: unknown,
+  field: string,
+  options?: { allowNegative?: boolean },
+): void {
   if (value === undefined) return;
-  if (!Number.isFinite(value) || (value as number) < 0) {
-    throw new RpcDomainError("VALIDATION_FAILED", `${field}必须是不小于 0 的数字`);
+  if (
+    typeof value !== "number" ||
+    !Number.isFinite(value) ||
+    (!options?.allowNegative && value < 0)
+  ) {
+    throw new RpcDomainError(
+      "VALIDATION_FAILED",
+      options?.allowNegative ? `${field}必须是有效数字` : `${field}必须是不小于 0 的数字`,
+    );
   }
 }
 
@@ -1805,7 +1822,7 @@ export async function updateBillFields(billId: string, patch: BillFieldPatch): P
   if (unknownKey) {
     throw new RpcDomainError("VALIDATION_FAILED", `不支持编辑字段 ${unknownKey}`);
   }
-  assertOptionalAmount(patch.amount, "账单金额");
+  assertOptionalAmount(patch.amount, "账单金额", { allowNegative: true });
   assertOptionalAmount(patch.min_payment ?? undefined, "最低还款额");
   assertOptionalDate(patch.due_date, "到期日");
   assertOptionalDate(patch.statement_date, "账单日", { allowNull: true });
@@ -2038,8 +2055,8 @@ export async function supplementMissingBill(
   }
   const billMonth = input.bill_month.trim();
 
-  if (typeof input.bill_amount !== "number" || !Number.isFinite(input.bill_amount) || input.bill_amount < 0) {
-    throw new RpcDomainError("VALIDATION_FAILED", "账单金额必须是不小于 0 的数字");
+  if (typeof input.bill_amount !== "number" || !Number.isFinite(input.bill_amount)) {
+    throw new RpcDomainError("VALIDATION_FAILED", "账单金额必须是有效数字");
   }
   if (
     input.min_payment !== undefined &&
@@ -2270,10 +2287,13 @@ export async function supplementMissingBill(
   }
 
   const id = clientId ?? uuid();
+  // is_zero_bill 仅标识 0 元零账单（供客户端展示零账单文案兼容）；
+  // noPaymentNeeded 覆盖 0 元与负金额溢缴款，统一跳过生成还款记录并直接置为 paid。
   const isZeroBill = input.bill_amount === 0;
-  const markAsPaid = Boolean(input.mark_as_paid) && !isZeroBill;
-  const minPaymentBase = isZeroBill ? 0 : (input.min_payment ?? 0);
-  const initialStatus: Bill["status"] = isZeroBill ? "paid" : "unpaid";
+  const noPaymentNeeded = input.bill_amount <= 0;
+  const markAsPaid = Boolean(input.mark_as_paid) && !noPaymentNeeded;
+  const minPaymentBase = noPaymentNeeded ? 0 : (input.min_payment ?? 0);
+  const initialStatus: Bill["status"] = noPaymentNeeded ? "paid" : "unpaid";
 
   const stmts: { sql: string; params: unknown[] }[] = [
     {
@@ -2321,7 +2341,7 @@ export async function supplementMissingBill(
     });
   }
 
-  if (!isZeroBill) {
+  if (!noPaymentNeeded) {
     stmts.push(buildAtomicBillStatusRecalcStatement(id));
   }
 

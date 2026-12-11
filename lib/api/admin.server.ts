@@ -189,16 +189,16 @@ export async function createCardFromEmailParseLog(
   if (!/^[A-Z]{2}$/.test(country)) throw new Error('国家/地区必须是 2 位字母（如 CN）')
   if (!/^\d{4,6}$/.test(tail)) throw new Error('AI 解析结果缺少 4-6 位卡尾号')
   if (!/^\d{4}-\d{2}$/.test(billMonth)) throw new Error('AI 解析结果缺少合法账单月')
-  if (parsed.bill_amount == null || !Number.isFinite(amount) || amount < 0) {
+  if (parsed.bill_amount == null || !Number.isFinite(amount)) {
     throw new Error('AI 解析结果缺少合法账单金额')
   }
-  const zeroBill = amount === 0
+  const noPaymentNeeded = amount <= 0
   const rawDue = typeof parsed.due_date === 'string' ? parsed.due_date.trim() : ''
   const exactDue =
     isExactDueDate(rawDue) && parsed.due_date_status !== 'ambiguous_or_grace_only'
       ? rawDue
       : null
-  if (!zeroBill && !exactDue) {
+  if (!noPaymentNeeded && !exactDue) {
     if (parsed.due_date_status === 'ambiguous_or_grace_only' || rawDue.length > 0) {
       throw new Error('邮件还款日模糊或仅有宽限期，禁止编造还款日入库')
     }
@@ -299,7 +299,7 @@ export async function createCardFromEmailParseLog(
         minPayment,
         dueDate,
         parsed.statement_date ?? null,
-        nextStatus(existingBill?.status, zeroBill),
+        nextStatus(existingBill?.status, noPaymentNeeded),
         billId,
       ],
     )
@@ -318,7 +318,7 @@ export async function createCardFromEmailParseLog(
         minPayment,
         dueDate,
         parsed.statement_date ?? null,
-        zeroBill ? 'paid' : 'unpaid',
+        noPaymentNeeded ? 'paid' : 'unpaid',
       ],
     )
     if (insertBillError) throw new Error(insertBillError.message)

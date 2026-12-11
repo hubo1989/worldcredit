@@ -35,7 +35,7 @@ struct BillAmountOverrideSheetView: View {
                         Text("调整为 (\(DashboardMoney.currencySymbol(item.currency)))")
                         Spacer()
                         TextField("输入调整金额", text: $amountText)
-                            .keyboardType(.decimalPad)
+                            .keyboardType(.numbersAndPunctuation)
                             .multilineTextAlignment(.trailing)
                             .accessibilityIdentifier("bill.adjust.amount")
                     }
@@ -65,8 +65,8 @@ struct BillAmountOverrideSheetView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
-                        guard let amt = Double(amountText), amt.isFinite, amt >= 0 else {
-                            errorMessage = "请输入有效的非负金额"
+                        guard let amt = Double(amountText), amt.isFinite else {
+                            errorMessage = "请输入有效的数字金额"
                             return
                         }
                         submit(amt)

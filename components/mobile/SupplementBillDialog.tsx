@@ -349,8 +349,8 @@ export function SupplementBillDialog({
         return
       }
       const amtNum = Number(trimmedAmt)
-      if (!Number.isFinite(amtNum) || amtNum < 0) {
-        setError('应还金额必须是大于等于 0 的有效数字')
+      if (!Number.isFinite(amtNum)) {
+        setError('应还金额必须是有效数字')
         return
       }
       finalAmount = amtNum
@@ -581,7 +581,6 @@ export function SupplementBillDialog({
           required
           type='number'
           inputMode='decimal'
-          min={0}
           step='0.01'
           placeholder='0.00'
           value={billAmount}

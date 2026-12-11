@@ -785,16 +785,23 @@ describe('主动通知增强 + 通知中心 + 全部通知项开关', () => {
       expect(built.candidates).toHaveLength(0)
 
       // 写入合法今日待还账单后，getUnreadNotificationCount(userId, false) 不触发 syncToday 写入
-      await db
-        .prepare(
-          `INSERT INTO bills (id, card_id, bill_month, bill_amount, due_date, status)
-           VALUES ('bill-good', 'card-bad', '2026-06', 250, '2026-05-10', 'unpaid')`
-        )
-        .run()
-      const countWithoutSync = await getUnreadNotificationCount('user-a', false)
-      expect(countWithoutSync).toBe(0)
-      const countWithSync = await getUnreadNotificationCount('user-a')
-      expect(countWithSync).toBe(1)
+      // 固定系统时间到 2026-05-10，避免每月 11 日（billing_day=10 次日）触发最长免息期提醒导致计数波动
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date('2026-05-10T02:00:00Z'))
+      try {
+        await db
+          .prepare(
+            `INSERT INTO bills (id, card_id, bill_month, bill_amount, due_date, status)
+             VALUES ('bill-good', 'card-bad', '2026-06', 250, '2026-05-10', 'unpaid')`
+          )
+          .run()
+        const countWithoutSync = await getUnreadNotificationCount('user-a', false)
+        expect(countWithoutSync).toBe(0)
+        const countWithSync = await getUnreadNotificationCount('user-a')
+        expect(countWithSync).toBe(1)
+      } finally {
+        vi.useRealTimers()
+      }
 
       // syncItemSwitchesWithOpportunities: incoming.items 优先覆盖 incoming.opportunities
       const synced = syncItemSwitchesWithOpportunities(

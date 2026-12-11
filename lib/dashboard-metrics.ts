@@ -27,7 +27,10 @@ export const FUTURE_RANGES: FutureRange[] = [7, 14, 30]
  * 账单显示成人民币。
  */
 export function formatMoney(n: number, currency: string): string {
-  return `${currencySymbol(currency)}${(n || 0).toLocaleString('zh-CN', { maximumFractionDigits: 2 })}`
+  const val = n || 0
+  const rounded = Math.round(val * 100) / 100
+  const sign = rounded < 0 ? '-' : ''
+  return `${sign}${currencySymbol(currency)}${Math.abs(rounded).toLocaleString('zh-CN', { maximumFractionDigits: 2 })}`
 }
 
 /** 账单所在币种：卡产品的币种就是账单币种。 */

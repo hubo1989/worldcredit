@@ -274,6 +274,11 @@ export function computePaymentDrivenStatus(
   return diffInCalendarDays(billEffectiveDueDate(bill)) < 0 ? "overdue" : "unpaid";
 }
 
+/** 账单初始状态推导：金额 ≤ 0（零账单/溢缴款）无需还款直接判 paid，否则 unpaid。 */
+export function deriveInitialBillStatus(billAmount: number): "paid" | "unpaid" {
+  return billAmount <= 0 ? "paid" : "unpaid";
+}
+
 /**
  * 账单状态重算的 SQL 片段：与 computePaymentDrivenStatus 同一口径
  * （paid → partial → overdue → unpaid），参数顺序 [billId, billId, 今天, billId]。

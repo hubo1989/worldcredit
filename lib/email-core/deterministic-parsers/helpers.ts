@@ -95,17 +95,32 @@ export function parseEnglishDate(
   return null
 }
 
-/** 提取数字金额（支持 ¥ / ￥ / $ / HK$ / US$ / RMB / CNY / USD / HKD / 千分位逗号 / 负号） */
+/** 提取数字金额（支持 ¥ / ￥ / $ / HK$ / US$ / RMB / CNY / USD / HKD / 千分位逗号 / 负号 / 括号负数 / CR 贷方余额） */
 export function parseAmountValue(raw: string | null | undefined): number | undefined {
   if (!raw) return undefined
-  const cleaned = raw
+  let working = raw.trim()
+  let isCredit = false
+
+  if (/\(CR\)|(?<=[\d\s])(?:CR|CREDIT)\b/i.test(working)) {
+    isCredit = true
+    working = working.replace(/\(CR\)|(?<=[\d\s])(?:CR|CREDIT)\b/gi, ' ')
+  }
+  const parenMatch = working.trim().match(/^\(([^()]+)\)$/)
+  if (parenMatch) {
+    isCredit = true
+    working = parenMatch[1]
+  }
+
+  const cleaned = working
     .replace(/(?:RMB|CNY|USD|HKD|HK\$|US\$|[¥￥$€£])/gi, ' ')
     .replace(/\s+/g, '')
     .replace(/,/g, '')
   const m = cleaned.match(/^([+-]?\d+(?:\.\d{1,2})?)$/)
   if (!m) return undefined
-  const num = Number(m[1])
-  return Number.isFinite(num) ? num : undefined
+  let num = Number(m[1])
+  if (!Number.isFinite(num)) return undefined
+  if (isCredit && num > 0) num = -num
+  return num === 0 ? 0 : num
 }
 
 /** 从标签后提取金额（支持中间有冒号、空格、竖线、换行、货币符） */

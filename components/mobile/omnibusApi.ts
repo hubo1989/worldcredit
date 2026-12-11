@@ -4,6 +4,7 @@
 import { callRpc, RpcError } from '@/lib/api/rpc-client'
 import type { Bill } from '@/lib/types'
 import type { BillImportDraft as BaseBillImportDraft } from '@/lib/api/billDrafts'
+import { formatSignedAmount } from './bill-editing-shared'
 import { currencySymbol, normalizeCurrencyOrDefault } from '@/lib/fx'
 
 export type DraftParseStatus = 'parsing' | 'needs_password' | 'parse_failed' | 'ready'
@@ -428,12 +429,8 @@ export function migrateLegacyLedgerToDrafts(): Promise<{ migrated_count: number 
 }
 
 export function formatDraftAmount(amount: number | null | undefined, currency?: string | null): string {
-  if (amount == null || !Number.isFinite(amount)) return '—'
   const code = normalizeCurrencyOrDefault(currency, 'CNY')
-  return `${currencySymbol(code)}${amount.toLocaleString('zh-CN', {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 2,
-  })}`
+  return formatSignedAmount(amount, currencySymbol(code))
 }
 
 export function getDraftCurrencySymbol(currency?: string | null): string {

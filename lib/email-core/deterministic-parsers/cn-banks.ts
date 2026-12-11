@@ -106,15 +106,15 @@ function extractDualCurrencyRows(text: string): CurrencyLineMatch[] {
   const rowPatterns: Array<{ currency: string; re: RegExp }> = [
     {
       currency: 'CNY',
-      re: /(?:人民币(?:\s*\(?RMB\)?)?|\bCNY\b|\bRMB\b)\s*[|｜:\s]+(?:RMB|CNY|[¥￥])?\s*([+-]?[0-9,]+(?:\.[0-9]{1,2})?)\s*[|｜\s]+(?:RMB|CNY|[¥￥])?\s*([0-9,]+(?:\.[0-9]{1,2})?)/gi,
+      re: /(?:人民币(?:\s*\(?RMB\)?)?|\bCNY\b|\bRMB\b)\s*[|｜:\s]+(\(?\s*[+-]?\s*(?:RMB|CNY|[¥￥])?\s*[+-]?[0-9,]+(?:\.[0-9]{1,2})?\s*\)?(?:\s*(?:\(CR\)|CR\b))?)\s*[|｜\s]+(?:RMB|CNY|[¥￥])?\s*([0-9,]+(?:\.[0-9]{1,2})?)/gi,
     },
     {
       currency: 'USD',
-      re: /(?:美元(?:\s*\(?USD\)?)?|\bUSD\b)\s*[|｜:\s]+(?:USD|US\$|\$)?\s*([+-]?[0-9,]+(?:\.[0-9]{1,2})?)\s*[|｜\s]+(?:USD|US\$|\$)?\s*([0-9,]+(?:\.[0-9]{1,2})?)/gi,
+      re: /(?:美元(?:\s*\(?USD\)?)?|\bUSD\b)\s*[|｜:\s]+(\(?\s*[+-]?\s*(?:USD|US\$|\$)?\s*[+-]?[0-9,]+(?:\.[0-9]{1,2})?\s*\)?(?:\s*(?:\(CR\)|CR\b))?)\s*[|｜\s]+(?:USD|US\$|\$)?\s*([0-9,]+(?:\.[0-9]{1,2})?)/gi,
     },
     {
       currency: 'HKD',
-      re: /(?:港币|港元|\bHKD\b)\s*[|｜:\s]+(?:HKD|HK\$|\$)?\s*([+-]?[0-9,]+(?:\.[0-9]{1,2})?)\s*[|｜\s]+(?:HKD|HK\$|\$)?\s*([0-9,]+(?:\.[0-9]{1,2})?)/gi,
+      re: /(?:港币|港元|\bHKD\b)\s*[|｜:\s]+(\(?\s*[+-]?\s*(?:HKD|HK\$|\$)?\s*[+-]?[0-9,]+(?:\.[0-9]{1,2})?\s*\)?(?:\s*(?:\(CR\)|CR\b))?)\s*[|｜\s]+(?:HKD|HK\$|\$)?\s*([0-9,]+(?:\.[0-9]{1,2})?)/gi,
     },
   ]
 
@@ -196,7 +196,7 @@ function parseChineseBankStatement(spec: ChineseBankSpec, ctx: DeterministicPars
 
   const billAmount = extractLabeledAmount(
     ctx.text,
-    /(?:本期应还款总额|本期应还款额|本期应还金额|本期应还|应还款总额|应还款额|New\s*Balance)[：:\s|]*(?:RMB|CNY|[¥￥])?\s*([+-]?[0-9,]+(?:\.[0-9]{1,2})?)/i,
+    /(?:本期应还款总额|本期应还款额|本期应还金额|本期应还|应还款总额|应还款额|New\s*Balance)[：:\s|]*(\(?\s*[+-]?\s*(?:RMB|CNY|[¥￥])?\s*[+-]?[0-9,]+(?:\.[0-9]{1,2})?\s*\)?(?:\s*(?:\(CR\)|CR\b))?)/i,
   )
   if (billAmount === undefined) return null
 

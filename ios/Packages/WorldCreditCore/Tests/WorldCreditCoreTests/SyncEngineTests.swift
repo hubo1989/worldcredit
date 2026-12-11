@@ -498,15 +498,16 @@ struct SyncEngineTests {
         #expect(resetBill.effectiveAmount == 1000.0)
         #expect(resetBill.status == "partial")
 
-        // 4. Negative amount rejected
-        await #expect(throws: BillEditError.invalidAmount(-10.0)) {
-            try await billEditService.setBillAmountOverride(billId: "b-100", amount: -10.0)
-        }
+        // 4. Negative amount (overpayment) accepted and marks bill as paid
+        let overpaymentBill = try await billEditService.setBillAmountOverride(billId: "b-100", amount: -10.0)
+        #expect(overpaymentBill.billAmountOverride == -10.0)
+        #expect(overpaymentBill.effectiveAmount == -10.0)
+        #expect(overpaymentBill.status == "paid")
 
         // 5. Verify outbox contains bills.setBillAmountOverride
         try await dbManager.dbWriter.read { db in
             let outbox = try MutationOutbox.filter(Column("name") == "bills.setBillAmountOverride").fetchAll(db)
-            #expect(outbox.count == 2)
+            #expect(outbox.count == 3)
         }
     }
 
