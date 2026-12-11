@@ -178,6 +178,7 @@ export function BillDraftEditForm({ open, draft, cards, onClose, onSaved, onSubm
   const effectiveCurrency = values.currency || 'CNY'
   const currencySym = getDraftCurrencySymbol(effectiveCurrency)
   const subtotals = (draft.parsed_payload as BillDraftPayload).card_subtotals
+  const dueDateRequired = isDraftDueDateRequired(values.bill_amount)
 
   return (
     <Modal
@@ -264,8 +265,8 @@ export function BillDraftEditForm({ open, draft, cards, onClose, onSaved, onSubm
           helperText={errors.statement_date}
         />
         <TextField
-          label={isDraftDueDateRequired(values.bill_amount) ? '还款到期日' : '还款到期日（选填）'}
-          required={isDraftDueDateRequired(values.bill_amount)}
+          label={dueDateRequired ? '还款到期日' : '还款到期日（选填）'}
+          required={dueDateRequired}
           type='date'
           value={values.due_date}
           onChange={set('due_date')}

@@ -65,11 +65,11 @@ export function evaluateParsedBillDueDate(parsed: BillParseResult): ParsedBillDu
     return { ok: false, kind: 'not_a_bill', reason: '非账单或缺少必填字段' }
   }
 
-  const zeroBill = Number(parsed.bill_amount) <= 0
+  const noPaymentNeeded = Number(parsed.bill_amount) <= 0
   const rawDue = typeof parsed.due_date === 'string' ? parsed.due_date.trim() : ''
   const hasValidDate = isExactDueDate(rawDue)
 
-  if (zeroBill) {
+  if (noPaymentNeeded) {
     return {
       ok: true,
       dueDate: hasValidDate && parsed.due_date_status !== 'ambiguous_or_grace_only' ? rawDue : null,

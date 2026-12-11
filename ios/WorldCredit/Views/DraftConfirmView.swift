@@ -339,7 +339,7 @@ struct DraftConfirmView: View {
     private func actionsSection(_ draft: BillImportDraftDTO) -> some View {
         let canConfirm = !selectedCardId.isEmpty
             && !billMonth.trimmingCharacters(in: .whitespaces).isEmpty
-            && Double(billAmountText.trimmingCharacters(in: .whitespaces)) != nil
+            && (Double(billAmountText.trimmingCharacters(in: .whitespaces))?.isFinite == true)
             && !dueDateText.trimmingCharacters(in: .whitespaces).isEmpty
 
         Section {

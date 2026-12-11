@@ -620,7 +620,7 @@ function Grid4({ currencySym, items }: { currencySym: string; items: { label: st
         <div key={it.label} className='text-center'>
           <p className='mb-0.5 text-[12px] leading-4 text-d-muted'>{it.label}</p>
           <p className={'num-tabular text-[15px] font-bold ' + it.cls}>
-            {formatSignedAmount(it.value != null ? Number(it.value) : null, currencySym)}
+            {formatSignedAmount(it.value, currencySym)}
           </p>
         </div>
       ))}

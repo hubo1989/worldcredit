@@ -1785,14 +1785,15 @@ function assertOptionalAmount(
   options?: { allowNegative?: boolean },
 ): void {
   if (value === undefined) return;
-  if (typeof value !== "number" || !Number.isFinite(value)) {
+  if (
+    typeof value !== "number" ||
+    !Number.isFinite(value) ||
+    (!options?.allowNegative && value < 0)
+  ) {
     throw new RpcDomainError(
       "VALIDATION_FAILED",
       options?.allowNegative ? `${field}必须是有效数字` : `${field}必须是不小于 0 的数字`,
     );
-  }
-  if (!options?.allowNegative && value < 0) {
-    throw new RpcDomainError("VALIDATION_FAILED", `${field}必须是不小于 0 的数字`);
   }
 }
 
@@ -2286,6 +2287,8 @@ export async function supplementMissingBill(
   }
 
   const id = clientId ?? uuid();
+  // is_zero_bill 仅标识 0 元零账单（供客户端展示零账单文案兼容）；
+  // noPaymentNeeded 覆盖 0 元与负金额溢缴款，统一跳过生成还款记录并直接置为 paid。
   const isZeroBill = input.bill_amount === 0;
   const noPaymentNeeded = input.bill_amount <= 0;
   const markAsPaid = Boolean(input.mark_as_paid) && !noPaymentNeeded;

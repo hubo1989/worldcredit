@@ -12,7 +12,7 @@ export function isValidBillMonth(value: string): boolean {
 }
 
 /** 值是否存在（null / undefined 都算空）。 */
-export function isPresent(value: unknown): boolean {
+export function isPresent<T>(value: T): value is NonNullable<T> {
   return value !== null && value !== undefined
 }
 
@@ -120,9 +120,10 @@ export function previewAfterPayments(
 
 /** 金额展示：负数（溢缴款）时负号放在货币符号前；空值或非有限数显示占位符。 */
 export function formatSignedAmount(value: number | null | undefined, sym: string): string {
-  if (value == null || !Number.isFinite(value)) return '—'
-  const sign = value < 0 ? '-' : ''
-  return `${sign}${sym}${Math.abs(value).toLocaleString('zh-CN', {
+  if (!isPresent(value) || !Number.isFinite(value)) return '—'
+  const rounded = Math.round(value * 100) / 100
+  const sign = rounded < 0 ? '-' : ''
+  return `${sign}${sym}${Math.abs(rounded).toLocaleString('zh-CN', {
     minimumFractionDigits: 0,
     maximumFractionDigits: 2,
   })}`

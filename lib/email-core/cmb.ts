@@ -1,5 +1,6 @@
 // lib/email-core/cmb.ts — 招商银行信用卡电子账单识别与专用解析器
 
+import { parseAmountValue } from './deterministic-parsers/helpers'
 import type { BillParseResult } from './types'
 
 export interface CmbRecognitionParams {
@@ -78,12 +79,7 @@ export function parseCmbStatement(text: string): BillParseResult {
 
   // 4. 本期应还金额（bill_amount），兼容 ¥-88.50 / -¥88.50 以及表格竖线分隔（如 | ¥ | 18,888.88）
   const amountMatch = text.match(/本期应还金额\s*(?:New Balance)?\s*[\s|]*([+-]?[\s|]*[¥￥]?[\s|]*[+-]?[0-9,]+(?:\.[0-9]{2})?)/i)
-  const billAmount = amountMatch
-    ? (() => {
-        const parsed = parseFloat(amountMatch[1].replace(/[¥￥,\s|]/g, ''))
-        return Number.isFinite(parsed) ? (parsed === 0 ? 0 : parsed) : undefined
-      })()
-    : undefined
+  const billAmount = amountMatch ? parseAmountValue(amountMatch[1].replace(/\|/g, '')) : undefined
 
   // 5. 最低还款额（min_payment）
   const minMatch = text.match(/(?:本期)?最低还款额\s*(?:Min\.?\s*Payment)?\s*[¥￥\s|]*([0-9,]+(?:\.[0-9]{2})?)/i)

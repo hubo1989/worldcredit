@@ -453,16 +453,16 @@ export async function upsertBillForCard(
   const statementDate = parsed.statement_date ?? null
   // 正数应还账单必须具备确切 YYYY-MM-DD 还款日，禁止 fallback 到 statementDate 或月末 -28 编造日期；
   // 0 元或负金额（溢缴款）账单无需还款（status=paid），在邮件未给还款日时满足 bills.due_date NOT NULL 存储约束。
-  const zeroBill = amount <= 0
+  const noPaymentNeeded = amount <= 0
   const exactDue = isExactDueDate(parsed.due_date) && parsed.due_date_status !== 'ambiguous_or_grace_only'
     ? parsed.due_date.trim()
     : null
-  if (!zeroBill && !exactDue) {
+  if (!noPaymentNeeded && !exactDue) {
     const evalDue = evaluateParsedBillDueDate(parsed)
     throw new Error(!evalDue.ok ? evalDue.reason : '缺少确切还款日（YYYY-MM-DD），禁止编造还款日')
   }
   const dueDate = exactDue ?? statementDate ?? (billMonth + '-28')
-  const initialStatus = zeroBill ? 'paid' : 'unpaid'
+  const initialStatus = noPaymentNeeded ? 'paid' : 'unpaid'
 
   // 解析归属账户与锚点卡
   let accountId: string | null = null

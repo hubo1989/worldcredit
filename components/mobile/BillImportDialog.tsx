@@ -470,7 +470,11 @@ export function BillImportDialog({
     if (currentDraft.parse_status && currentDraft.parse_status !== 'ready') return false
     if (!currentDraft.card_id) return false
     const p = currentDraft.parsed_payload
-    if (p.bill_amount == null || !Number.isFinite(Number(p.bill_amount))) {
+    if (
+      p.bill_amount === null ||
+      p.bill_amount === undefined ||
+      !Number.isFinite(Number(p.bill_amount))
+    ) {
       return false
     }
     if (!p.bill_month || !/^\d{4}-(0[1-9]|1[0-2])$/.test(p.bill_month)) return false

@@ -214,5 +214,49 @@ describe('溢缴款兼容：负金额账单端到端处理', () => {
       expect(overpaid.bill_amount).toBe(-80)
       expect(overpaid.status).toBe('paid')
     })
+
+    it('confirmBillImportDraft 拒绝空字符串金额与非法账期，且负金额草稿将最低还款额归零', async () => {
+      const emptyAmtDraft = await createBillImportDraft({
+        created_by: 'u1',
+        card_id: 'c1',
+        source_type: 'email',
+        parsed_payload: {
+          bill_month: '2026-12',
+          bill_amount: '' as unknown as number,
+          currency: 'CNY',
+        },
+      })
+      await expect(confirmBillImportDraft(emptyAmtDraft.id)).rejects.toThrow('账单金额缺失')
+
+      const badMonthDraft = await createBillImportDraft({
+        created_by: 'u1',
+        card_id: 'c1',
+        source_type: 'email',
+        parsed_payload: {
+          bill_month: '2026/12',
+          bill_amount: -10,
+          currency: 'CNY',
+        },
+      })
+      await expect(confirmBillImportDraft(badMonthDraft.id)).rejects.toThrow('账单月份')
+
+      const creditDraft = await createBillImportDraft({
+        created_by: 'u1',
+        card_id: 'c1',
+        source_type: 'email',
+        parsed_payload: {
+          bill_month: '2026-12',
+          bill_amount: -55,
+          min_payment: 20,
+          currency: 'CNY',
+        },
+      })
+      const confirmed = await confirmBillImportDraft(creditDraft.id)
+      const bill = await getBillById(confirmed.id)
+      expect(bill?.min_payment).toBe(0)
+      expect(bill?.status).toBe('paid')
+      expect(formatMoney(-0.001, 'CNY')).toBe('¥0')
+      expect(formatSignedAmount(-0.001, '¥')).toBe('¥0')
+    })
   })
 })

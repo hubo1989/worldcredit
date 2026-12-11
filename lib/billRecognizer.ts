@@ -49,6 +49,7 @@ export function recognizeBillFromText(text: string): BillDraftPayload {
   if (amountMatch) {
     const parsedAmt = parseFloat(amountMatch[1].replace(/[¥￥,\s]/g, ''))
     if (Number.isFinite(parsedAmt)) {
+      // 归一化 -0 为 0，避免 parseFloat('-0.00') 产生负零
       draft.bill_amount = parsedAmt === 0 ? 0 : parsedAmt
     }
   }
@@ -147,13 +148,17 @@ export function validateBillDraft(draft: BillDraftPayload): ValidationResult {
   let confidence = 0
 
   // Check required fields
-  if (draft.bill_amount == null || !Number.isFinite(draft.bill_amount)) {
+  const hasAmount =
+    draft.bill_amount !== null &&
+    draft.bill_amount !== undefined &&
+    Number.isFinite(draft.bill_amount)
+  if (!hasAmount) {
     errors.push('缺少账单金额')
   } else {
     confidence += 0.25
   }
 
-  if (!draft.due_date && (draft.bill_amount == null || draft.bill_amount > 0)) {
+  if (!draft.due_date && (!hasAmount || (draft.bill_amount as number) > 0)) {
     errors.push('缺少还款截止日')
   } else if (draft.due_date) {
     confidence += 0.2
