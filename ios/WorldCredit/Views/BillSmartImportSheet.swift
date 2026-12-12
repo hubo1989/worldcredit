@@ -18,6 +18,8 @@ struct BillSmartImportSheet: View {
     let initialCardId: String?
 
     @State private var mode: ImportMode = .text
+    @State private var selectedHolderId = ""
+    @State private var selectedBankName = ""
     @State private var selectedCardId: String
     @State private var rawText = ""
 
@@ -78,12 +80,93 @@ struct BillSmartImportSheet: View {
                     }
 
                     Section("预选信用卡（选填）") {
-                        Picker("关联卡片", selection: $selectedCardId) {
-                            Text("自动识别匹配（推荐）").tag("")
-                            ForEach(appState.cards) { card in
-                                let tail = card.last4.isEmpty ? "" : " (\(card.last4))"
-                                Text("\(card.bankName) · \(card.displayName)\(tail)").tag(card.id)
+                        let holderOptions = DraftCardCascadeHelper.holderOptions(cards: appState.cards)
+                        let bankOptions = DraftCardCascadeHelper.bankOptions(
+                            cards: appState.cards,
+                            selectedHolderId: selectedHolderId
+                        )
+                        let filteredCards = DraftCardCascadeHelper.filteredCards(
+                            cards: appState.cards,
+                            selectedHolderId: selectedHolderId,
+                            selectedBankName: selectedBankName
+                        )
+
+                        Picker("持卡人", selection: Binding(
+                            get: { selectedHolderId },
+                            set: { nextHolder in
+                                selectedHolderId = nextHolder
+                                selectedBankName = DraftCardCascadeHelper.nextBankAfterHolderChange(
+                                    cards: appState.cards,
+                                    nextHolderId: nextHolder,
+                                    currentBankName: selectedBankName
+                                )
+                                let nextCards = DraftCardCascadeHelper.filteredCards(
+                                    cards: appState.cards,
+                                    selectedHolderId: nextHolder,
+                                    selectedBankName: selectedBankName
+                                )
+                                if !selectedCardId.isEmpty && !nextCards.contains(where: { $0.id == selectedCardId }) {
+                                    selectedCardId = ""
+                                }
                             }
+                        )) {
+                            Text("全部持卡人 (\(holderOptions.count))").tag("")
+                            ForEach(holderOptions) { holder in
+                                Text("\(holder.name) (\(holder.count))").tag(holder.id)
+                            }
+                        }
+
+                        Picker("银行", selection: Binding(
+                            get: { selectedBankName },
+                            set: { nextBank in
+                                selectedBankName = nextBank
+                                let nextCards = DraftCardCascadeHelper.filteredCards(
+                                    cards: appState.cards,
+                                    selectedHolderId: selectedHolderId,
+                                    selectedBankName: nextBank
+                                )
+                                if !selectedCardId.isEmpty && !nextCards.contains(where: { $0.id == selectedCardId }) {
+                                    selectedCardId = ""
+                                }
+                            }
+                        )) {
+                            Text("全部银行 (\(bankOptions.count))").tag("")
+                            ForEach(bankOptions) { bank in
+                                Text("\(bank.name) (\(bank.count))").tag(bank.name)
+                            }
+                        }
+
+                        Picker("关联卡片", selection: Binding(
+                            get: {
+                                filteredCards.contains(where: { $0.id == selectedCardId }) ? selectedCardId : ""
+                            },
+                            set: { nextCardId in
+                                selectedCardId = nextCardId
+                                if let picked = appState.cards.first(where: { $0.id == nextCardId }) {
+                                    selectedHolderId = DraftCardCascadeHelper.resolveHolderId(picked)
+                                    selectedBankName = DraftCardCascadeHelper.resolveBankName(picked)
+                                }
+                            }
+                        )) {
+                            Text("自动识别匹配（推荐）").tag("")
+                            ForEach(filteredCards) { card in
+                                Text(
+                                    DraftCardCascadeHelper.formatCardLabel(
+                                        card,
+                                        isCandidate: false,
+                                        holderSelected: !selectedHolderId.isEmpty,
+                                        bankSelected: !selectedBankName.isEmpty
+                                    )
+                                )
+                                .tag(card.id)
+                            }
+                        }
+                    }
+                    .onAppear {
+                        if !selectedCardId.isEmpty,
+                           let matched = appState.cards.first(where: { $0.id == selectedCardId }) {
+                            selectedHolderId = DraftCardCascadeHelper.resolveHolderId(matched)
+                            selectedBankName = DraftCardCascadeHelper.resolveBankName(matched)
                         }
                     }
 

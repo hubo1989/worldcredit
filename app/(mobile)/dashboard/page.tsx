@@ -409,12 +409,22 @@ export default function DashboardPage() {
 
   const importCardOptions: CardOption[] = useMemo(
     () =>
-      cardsWithMissing.map((c) => ({
-        id: c.card.id,
-        label: `${c.card.card_product?.bank_name ?? ""} ${getEffectiveCardName(c.card, c.card.card_product)} ${formatCardTail(c.card.card_number_last4)}`.trim(),
-        card: c.card,
-      })),
-    [cardsWithMissing],
+      cardsWithMissing.map((c) => {
+        const bankName = c.card.card_product?.bank_name ?? "";
+        const cardName = getEffectiveCardName(c.card, c.card.card_product);
+        const holderId = c.holder_id || c.card.holder_id;
+        return {
+          id: c.card.id,
+          holderId,
+          holderName: holderMap[holderId] ?? "",
+          bankName,
+          cardName,
+          last4: c.card.card_number_last4 ?? "",
+          label: `${bankName} ${cardName} ${formatCardTail(c.card.card_number_last4)}`.trim(),
+          card: c.card,
+        };
+      }),
+    [cardsWithMissing, holderMap],
   );
 
   // 隐私脱敏：金额整体模糊

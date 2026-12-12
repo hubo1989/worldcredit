@@ -4,7 +4,7 @@
 // 3. 取消不发送请求
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 // jest-dom 扩展 toBeInTheDocument 等 chai 匹配器（vitest 环境下走 @vitest/expect 桥）
 import "@testing-library/jest-dom/vitest";
@@ -22,6 +22,13 @@ vi.mock("@/lib/api/billDrafts", () => ({
 vi.mock("@/lib/api/bills", () => ({
   getCardsWithBillsSummary: vi.fn().mockResolvedValue([]),
 }));
+
+vi.mock("@/lib/api/holders", () => ({
+  getHolders: vi.fn().mockResolvedValue([]),
+}));
+
+import { getCardsWithBillsSummary } from "@/lib/api/bills";
+import { getHolders } from "@/lib/api/holders";
 
 import { getBillImportDrafts, updateBillImportDraft } from "@/lib/api/billDrafts";
 import {
@@ -47,6 +54,8 @@ const mockedUpdate = vi.mocked(updateBillImportDraft);
 const mockedBatchDiscard = vi.mocked(batchDiscardBillDrafts);
 const mockedBatchRetry = vi.mocked(batchRetryParseDrafts);
 const mockedForceClear = vi.mocked(forceClearBillDrafts);
+const mockedGetCards = vi.mocked(getCardsWithBillsSummary);
+const mockedGetHolders = vi.mocked(getHolders);
 
 function makeDraft(overrides: Partial<BillImportDraft> = {}): BillImportDraft {
   return {
@@ -385,5 +394,72 @@ describe("BillDraftsPanel 强制清除草稿（强二次确认）", () => {
     expect(mockedForceClear).toHaveBeenLastCalledWith({ scope: "all" });
     expect(await screen.findByText("已强制清除 1 条草稿")).toBeInTheDocument();
     expect(mockedGetDrafts).toHaveBeenCalledTimes(3);
+  });
+
+  it("支持按持卡人、银行、卡片三级选择并回写草稿 card_id", async () => {
+    const user = userEvent.setup();
+    const draft = makeDraft({ id: "draft-cascade", card_id: null });
+    mockedGetDrafts
+      .mockResolvedValueOnce([draft])
+      .mockResolvedValueOnce([{ ...draft, card_id: "card-li-hsbc" }]);
+    mockedUpdate.mockResolvedValueOnce({ ...draft, card_id: "card-li-hsbc" });
+    mockedGetHolders.mockResolvedValueOnce([
+      { id: "h-zhang", name: "张三" },
+      { id: "h-li", name: "李四" },
+    ] as never);
+    mockedGetCards.mockResolvedValueOnce([
+      {
+        holder_id: "h-zhang",
+        card: {
+          id: "card-z-cmb",
+          holder_id: "h-zhang",
+          card_number_last4: "1111",
+          card_product: { bank_name: "招商银行", card_name: "经典白", currency: "CNY" },
+        },
+      },
+      {
+        holder_id: "h-li",
+        card: {
+          id: "card-li-hsbc",
+          holder_id: "h-li",
+          card_number_last4: "4444",
+          card_product: { bank_name: "汇丰银行", card_name: "Red", currency: "HKD" },
+        },
+      },
+      {
+        holder_id: "h-li",
+        card: {
+          id: "card-li-icbc",
+          holder_id: "h-li",
+          card_number_last4: "5555",
+          card_product: { bank_name: "工商银行", card_name: "牡丹卡", currency: "CNY" },
+        },
+      },
+    ] as never);
+
+    render(<BillDraftsPanel />);
+    await screen.findByText(/待确认导入草稿 1/);
+
+    const holderSelect = screen.getByRole("combobox", { name: "持卡人" });
+    const bankSelect = screen.getByRole("combobox", { name: "银行" });
+    const cardSelect = screen.getByRole("combobox", { name: "卡片" });
+
+    // 等卡片与持卡人异步加载完成
+    await waitFor(() => {
+      expect(within(holderSelect).getAllByRole("option").length).toBe(3);
+    });
+
+    await user.selectOptions(holderSelect, "h-li");
+    expect(mockedUpdate).not.toHaveBeenCalled();
+    expect(within(bankSelect).getAllByRole("option").length).toBe(3); // 全部银行 + 汇丰 + 工行
+
+    await user.selectOptions(bankSelect, "汇丰银行");
+    expect(mockedUpdate).not.toHaveBeenCalled();
+    expect(within(cardSelect).getAllByRole("option").length).toBe(2); // placeholder + Red
+
+    await user.selectOptions(cardSelect, "card-li-hsbc");
+    await waitFor(() => {
+      expect(mockedUpdate).toHaveBeenCalledWith("draft-cascade", { card_id: "card-li-hsbc" });
+    });
   });
 });
