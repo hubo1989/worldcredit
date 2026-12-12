@@ -11,11 +11,13 @@ import {
 } from '@/lib/api/billDrafts'
 import { isPresent } from './bill-editing-shared'
 import { getCardsWithBillsSummary } from '@/lib/api/bills'
-import { formatCardTail } from '@/lib/utils'
+import { getHolders } from '@/lib/api/holders'
+import { formatCardTail, getEffectiveCardName } from '@/lib/utils'
 import { ConfirmDialog, Modal } from '@/components/obsidian/overlays'
 import { Button, CheckRow } from '@/components/obsidian/controls'
 import { TextField } from '@/components/obsidian/fields'
 import { BillDraftEditForm, mergeDraftPayload, type BillDraftFieldValues } from './BillDraftEditForm'
+import { DraftCardCascadeSelector, type CascadeCardOption } from './DraftCardCascadeSelector'
 import {
   batchDiscardBillDrafts,
   batchRetryParseDrafts,
@@ -45,11 +47,7 @@ const FORCE_CLEAR_SCOPE_LABELS: Record<ForceClearDraftsScope, string> = {
   legacy_ledger: '仅清除「历史账本迁入」草稿',
 }
 
-interface CardSelectOption {
-  id: string
-  label: string
-  currency?: string
-}
+type CardSelectOption = CascadeCardOption
 
 function isCompleteDraft(p: BillDraftPayload, parseStatus?: string) {
   if (parseStatus && parseStatus !== 'ready') return false
@@ -168,16 +166,35 @@ export function BillDraftsPanel({
 
   useEffect(() => {
     void reload()
-    void getCardsWithBillsSummary()
-      .then(list =>
+    void Promise.all([
+      getCardsWithBillsSummary(),
+      Promise.resolve()
+        .then(() => getHolders())
+        .catch(() => []),
+    ])
+      .then(([list, holders]) => {
+        const holderMap: Record<string, string> = {}
+        for (const h of holders || []) {
+          holderMap[h.id] = h.name
+        }
         setCards(
-          list.map(c => ({
-            id: c.card.id,
-            currency: c.card.card_product?.currency,
-            label: `${c.card.card_product?.bank_name ?? ''} ${formatCardTail(c.card.card_number_last4)}`.trim(),
-          }))
+          list.map(c => {
+            const bankName = c.card.card_product?.bank_name ?? ''
+            const cardName = getEffectiveCardName(c.card, c.card.card_product)
+            const holderId = c.holder_id || c.card.holder_id
+            return {
+              id: c.card.id,
+              currency: c.card.card_product?.currency,
+              holderId,
+              holderName: holderMap[holderId] ?? '',
+              bankName,
+              cardName,
+              last4: c.card.card_number_last4 ?? '',
+              label: `${bankName} ${cardName} ${formatCardTail(c.card.card_number_last4)}`.trim(),
+            }
+          })
         )
-      )
+      })
       .catch(() => {})
   }, [reload, refreshToken])
 
@@ -664,14 +681,6 @@ export function BillDraftsPanel({
           const currency = p.currency || matchedCard?.currency || 'CNY'
           const completable = Boolean(isCompleteDraft(p, parseStatus) && draft.card_id)
           const attributionLabel = formatAttributionLabel(draft.attribution_source)
-          const candidateIds = new Set(p.candidate_card_ids || [])
-          const orderedCards =
-            candidateIds.size > 0
-              ? [
-                  ...cards.filter(c => candidateIds.has(c.id)),
-                  ...cards.filter(c => !candidateIds.has(c.id)),
-                ]
-              : cards
 
           return (
             <div
@@ -758,36 +767,37 @@ export function BillDraftsPanel({
               )}
 
               {parseStatus === 'ready' && (
-                <div className='mt-2 flex items-center gap-2'>
-                  <select
-                    className='h-9 min-w-0 flex-1 rounded-lg border border-d-border bg-transparent px-2 text-d-text'
+                <div className='mt-2'>
+                  <DraftCardCascadeSelector
+                    compact
+                    cards={cards}
                     value={draft.card_id ?? ''}
+                    candidateCardIds={p.candidate_card_ids}
                     disabled={busy}
-                    onChange={e => void patchCard(draft, e.target.value)}
-                  >
-                    <option value=''>选择卡片（必选）</option>
-                    {orderedCards.map(c => (
-                      <option key={c.id} value={c.id}>
-                        {candidateIds.has(c.id) ? `★ ${c.label}` : c.label}
-                      </option>
-                    ))}
-                  </select>
-                  {!draft.card_id && onQuickCreateCard && !draft.suggested_new_card && (p.bank_name || p.card_last4) && (
-                    <button
-                      type='button'
-                      disabled={busy}
-                      onClick={() =>
-                        onQuickCreateCard({
-                          draftId: draft.id,
-                          bankName: p.bank_name,
-                          last4: p.card_last4,
-                        })
-                      }
-                      className='h-9 shrink-0 rounded-lg border border-d-accent/50 bg-d-subtle px-2.5 text-[11px] font-semibold text-d-accent-light'
-                    >
-                      + 新建卡片
-                    </button>
-                  )}
+                    cardPlaceholder='选择卡片（必选）'
+                    onChange={cardId => void patchCard(draft, cardId)}
+                    trailingAction={
+                      !draft.card_id &&
+                      onQuickCreateCard &&
+                      !draft.suggested_new_card &&
+                      (p.bank_name || p.card_last4) ? (
+                        <button
+                          type='button'
+                          disabled={busy}
+                          onClick={() =>
+                            onQuickCreateCard({
+                              draftId: draft.id,
+                              bankName: p.bank_name,
+                              last4: p.card_last4,
+                            })
+                          }
+                          className='h-9 shrink-0 rounded-lg border border-d-accent/50 bg-d-subtle px-2.5 text-[11px] font-semibold text-d-accent-light'
+                        >
+                          + 新建卡片
+                        </button>
+                      ) : undefined
+                    }
+                  />
                 </div>
               )}
 

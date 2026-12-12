@@ -210,7 +210,7 @@ describe('HUB-157 Web omnibus UI & utilities', () => {
     expect(screen.getByText('上传截图')).toBeTruthy()
     expect(screen.getByText('上传 PDF')).toBeTruthy()
 
-    const cardSelect = screen.getByRole('combobox')
+    const cardSelect = screen.getByRole('combobox', { name: '卡片' })
     fireEvent.change(cardSelect, { target: { value: 'card-hk' } })
     const textarea = screen.getByPlaceholderText(/粘贴银行短信或邮件正文/)
     fireEvent.change(textarea, { target: { value: 'HSBC 尾号8848 本期应还 HKD 3,450.25' } })

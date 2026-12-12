@@ -19,7 +19,9 @@ import {
 import { confirmBillImportDraft, discardBillImportDraft, updateBillImportDraft } from '@/lib/api/billDrafts'
 import { deleteRecordAttachment, uploadRecordAttachment, type RecordAttachment } from '@/lib/api/attachments'
 import { normalizeCurrencyOrDefault } from '@/lib/fx'
+import { getEffectiveCardName } from '@/lib/utils'
 import type { CreditCard } from '@/lib/types'
+import { DraftCardCascadeSelector, type CascadeCardOption } from './DraftCardCascadeSelector'
 import {
   importAndParseBill,
   unlockEncryptedDraft,
@@ -39,7 +41,12 @@ import {
 export interface CardOption {
   id: string
   label: string
-  card: CreditCard & { card_product?: { bank_name?: string; currency?: string } }
+  holderId?: string | null
+  holderName?: string | null
+  bankName?: string | null
+  cardName?: string | null
+  last4?: string | null
+  card: CreditCard & { card_product?: { bank_name?: string; card_name?: string; currency?: string } }
 }
 
 type SourceType = 'text' | 'image' | 'pdf'
@@ -209,6 +216,25 @@ export function BillImportDialog({
   }, [open, initialSourceType, initialCardId])
 
   const currentDraft = drafts[activeDraftIdx] ?? null
+
+  const cascadeCards: CascadeCardOption[] = useMemo(
+    () =>
+      cards.map(c => ({
+        id: c.id,
+        label: c.label,
+        holderId: c.holderId ?? c.card.holder_id,
+        holderName: c.holderName ?? '',
+        bankName: c.bankName ?? c.card.card_product?.bank_name ?? '',
+        cardName:
+          c.cardName ??
+          (c.card.card_product?.card_name
+            ? getEffectiveCardName(c.card, { card_name: c.card.card_product.card_name })
+            : (c.card.name_override ?? '')),
+        last4: c.last4 ?? c.card.card_number_last4 ?? '',
+        currency: c.card.card_product?.currency,
+      })),
+    [cards],
+  )
 
   const activeCurrency = useMemo(() => {
     const matchedCard = cards.find(c => c.id === currentDraft?.card_id)
@@ -580,14 +606,12 @@ export function BillImportDialog({
 
   const renderStep0 = () => (
     <div className='flex flex-col gap-3.5 pt-2'>
-      <SelectField
+      <DraftCardCascadeSelector
         label='预选信用卡（选填，不选则由 AI 自动匹配）'
+        cards={cascadeCards}
         value={selectedCardId}
-        onChange={e => setSelectedCardId(e.target.value)}
-        options={[
-          { value: '', label: '自动识别并匹配信用卡（推荐）' },
-          ...cards.map(c => ({ value: c.id, label: c.label })),
-        ]}
+        onChange={cardId => setSelectedCardId(cardId)}
+        cardPlaceholder='自动识别并匹配信用卡（推荐）'
       />
 
       {/* 来源分段切换 */}
@@ -851,15 +875,6 @@ export function BillImportDialog({
       )
     }
 
-    const candidateIds = new Set(p.candidate_card_ids || [])
-    const orderedCards =
-      candidateIds.size > 0
-        ? [
-            ...cards.filter(c => candidateIds.has(c.id)),
-            ...cards.filter(c => !candidateIds.has(c.id)),
-          ]
-        : cards
-
     return (
       <div className='flex flex-col gap-3.5 pt-2'>
         {drafts.length > 1 && (
@@ -920,20 +935,19 @@ export function BillImportDialog({
           </Alert>
         )}
 
-        <SelectField
+        <DraftCardCascadeSelector
           label='归属信用卡'
           required={!confirmAutoCreateCard}
+          cards={cascadeCards}
           value={currentDraft.card_id ?? ''}
-          onChange={e => {
-            const nextId = e.target.value || null
+          candidateCardIds={p.candidate_card_ids}
+          candidatePrefix='★ 候选 · '
+          cardPlaceholder='请选择信用卡'
+          onChange={cardId => {
+            const nextId = cardId || null
             if (nextId) setConfirmAutoCreateCard(false)
             updateCurrentDraft(d => ({ ...d, card_id: nextId }))
           }}
-          placeholder='请选择信用卡'
-          options={orderedCards.map(c => ({
-            value: c.id,
-            label: candidateIds.has(c.id) ? `★ 候选 · ${c.label}` : c.label,
-          }))}
           helperText={
             !currentDraft.card_id && !confirmAutoCreateCard
               ? `识别到 ${p.bank_name || '银行'} ${p.card_last4 ? `尾号 ${p.card_last4}` : ''}，请选择对应信用卡或确认下方自动建卡`

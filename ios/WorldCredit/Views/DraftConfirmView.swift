@@ -21,6 +21,8 @@ struct DraftConfirmView: View {
     @State private var vaultHint = ""
 
     // 编辑字段
+    @State private var selectedHolderId = ""
+    @State private var selectedBankName = ""
     @State private var selectedCardId = ""
     @State private var billMonth = ""
     @State private var currency = "CNY"
@@ -244,18 +246,104 @@ struct DraftConfirmView: View {
     @ViewBuilder
     private func editFieldsSection(_ draft: BillImportDraftDTO) -> some View {
         let candidateIds = Set(draft.parsedPayload.candidateCardIds ?? [])
-        let orderedCards = candidateIds.isEmpty
-            ? appState.cards
-            : appState.cards.filter { candidateIds.contains($0.id) } + appState.cards.filter { !candidateIds.contains($0.id) }
+        let holderOptions = DraftCardCascadeHelper.holderOptions(
+            cards: appState.cards,
+            candidateIds: candidateIds
+        )
+        let bankOptions = DraftCardCascadeHelper.bankOptions(
+            cards: appState.cards,
+            selectedHolderId: selectedHolderId,
+            candidateIds: candidateIds
+        )
+        let filteredCards = DraftCardCascadeHelper.filteredCards(
+            cards: appState.cards,
+            selectedHolderId: selectedHolderId,
+            selectedBankName: selectedBankName,
+            candidateIds: candidateIds
+        )
+
+        let holderBinding = Binding<String>(
+            get: { selectedHolderId },
+            set: { nextHolder in
+                selectedHolderId = nextHolder
+                selectedBankName = DraftCardCascadeHelper.nextBankAfterHolderChange(
+                    cards: appState.cards,
+                    nextHolderId: nextHolder,
+                    currentBankName: selectedBankName,
+                    candidateIds: candidateIds
+                )
+                let nextCards = DraftCardCascadeHelper.filteredCards(
+                    cards: appState.cards,
+                    selectedHolderId: nextHolder,
+                    selectedBankName: selectedBankName,
+                    candidateIds: candidateIds
+                )
+                if !selectedCardId.isEmpty && !nextCards.contains(where: { $0.id == selectedCardId }) {
+                    selectedCardId = ""
+                }
+            }
+        )
+
+        let bankBinding = Binding<String>(
+            get: { selectedBankName },
+            set: { nextBank in
+                selectedBankName = nextBank
+                let nextCards = DraftCardCascadeHelper.filteredCards(
+                    cards: appState.cards,
+                    selectedHolderId: selectedHolderId,
+                    selectedBankName: nextBank,
+                    candidateIds: candidateIds
+                )
+                if !selectedCardId.isEmpty && !nextCards.contains(where: { $0.id == selectedCardId }) {
+                    selectedCardId = ""
+                }
+            }
+        )
+
+        let cardBinding = Binding<String>(
+            get: {
+                filteredCards.contains(where: { $0.id == selectedCardId }) ? selectedCardId : ""
+            },
+            set: { nextCardId in
+                selectedCardId = nextCardId
+                if let picked = appState.cards.first(where: { $0.id == nextCardId }) {
+                    selectedHolderId = DraftCardCascadeHelper.resolveHolderId(picked)
+                    selectedBankName = DraftCardCascadeHelper.resolveBankName(picked)
+                }
+            }
+        )
 
         Section("账单归属与核心字段") {
-            Picker("归属信用卡", selection: $selectedCardId) {
+            Picker("持卡人", selection: holderBinding) {
+                Text("全部持卡人 (\(holderOptions.count))").tag("")
+                ForEach(holderOptions) { holder in
+                    let prefix = holder.hasCandidate ? "★ " : ""
+                    Text("\(prefix)\(holder.name) (\(holder.count))").tag(holder.id)
+                }
+            }
+            .accessibilityIdentifier("draft.confirm.holderPicker")
+
+            Picker("银行", selection: bankBinding) {
+                Text("全部银行 (\(bankOptions.count))").tag("")
+                ForEach(bankOptions) { bank in
+                    let prefix = bank.hasCandidate ? "★ " : ""
+                    Text("\(prefix)\(bank.name) (\(bank.count))").tag(bank.name)
+                }
+            }
+            .accessibilityIdentifier("draft.confirm.bankPicker")
+
+            Picker("归属信用卡", selection: cardBinding) {
                 Text("请选择信用卡").tag("")
-                ForEach(orderedCards) { card in
-                    let prefix = candidateIds.contains(card.id) ? "★ " : ""
-                    let tail = card.last4.isEmpty ? "" : " (\(card.last4))"
-                    Text("\(prefix)\(card.bankName) · \(card.displayName)\(tail) · \(card.holderName)")
-                        .tag(card.id)
+                ForEach(filteredCards) { card in
+                    Text(
+                        DraftCardCascadeHelper.formatCardLabel(
+                            card,
+                            isCandidate: candidateIds.contains(card.id),
+                            holderSelected: !selectedHolderId.isEmpty,
+                            bankSelected: !selectedBankName.isEmpty
+                        )
+                    )
+                    .tag(card.id)
                 }
             }
             .accessibilityIdentifier("draft.confirm.cardPicker")
@@ -485,6 +573,13 @@ struct DraftConfirmView: View {
     private func applyDraft(_ item: BillImportDraftDTO) {
         draft = item
         selectedCardId = item.cardId ?? ""
+        if let matched = appState.cards.first(where: { $0.id == item.cardId }) {
+            selectedHolderId = DraftCardCascadeHelper.resolveHolderId(matched)
+            selectedBankName = DraftCardCascadeHelper.resolveBankName(matched)
+        } else {
+            selectedHolderId = ""
+            selectedBankName = ""
+        }
         billMonth = item.parsedPayload.billMonth ?? ""
         let cardCurrency = appState.cards.first(where: { $0.id == item.cardId })?.product?.currency
         currency = DashboardFx.normalizeCurrencyOrDefault(item.parsedPayload.currency ?? cardCurrency, "CNY")
