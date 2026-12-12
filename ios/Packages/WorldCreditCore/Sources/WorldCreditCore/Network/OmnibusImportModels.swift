@@ -220,6 +220,102 @@ public struct DuplicateBillPreviewDTO: Codable, Sendable, Equatable {
     }
 }
 
+public struct SuggestedNewCardDTO: Codable, Sendable, Equatable {
+    public var bankId: String?
+    public var bankName: String?
+    public var cardProductId: String?
+    public var cardName: String?
+    public var currency: String
+    public var holderId: String?
+    public var holderName: String?
+    public var cardNumberLast4: String?
+    public var billingDay: Int?
+    public var creditLimit: Double?
+    public var readyToCreate: Bool
+    public var missingFields: [String]
+
+    public init(
+        bankId: String? = nil,
+        bankName: String? = nil,
+        cardProductId: String? = nil,
+        cardName: String? = nil,
+        currency: String = "CNY",
+        holderId: String? = nil,
+        holderName: String? = nil,
+        cardNumberLast4: String? = nil,
+        billingDay: Int? = nil,
+        creditLimit: Double? = nil,
+        readyToCreate: Bool = false,
+        missingFields: [String] = []
+    ) {
+        self.bankId = bankId
+        self.bankName = bankName
+        self.cardProductId = cardProductId
+        self.cardName = cardName
+        self.currency = currency
+        self.holderId = holderId
+        self.holderName = holderName
+        self.cardNumberLast4 = cardNumberLast4
+        self.billingDay = billingDay
+        self.creditLimit = creditLimit
+        self.readyToCreate = readyToCreate
+        self.missingFields = missingFields
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case currency
+        case bankId = "bank_id"
+        case bankName = "bank_name"
+        case cardProductId = "card_product_id"
+        case cardName = "card_name"
+        case holderId = "holder_id"
+        case holderName = "holder_name"
+        case cardNumberLast4 = "card_number_last4"
+        case billingDay = "billing_day"
+        case creditLimit = "credit_limit"
+        case readyToCreate = "ready_to_create"
+        case missingFields = "missing_fields"
+    }
+}
+
+public struct QuickCreateCardRequest: Encodable, Sendable, Equatable {
+    public var holderId: String
+    public var cardProductId: String?
+    public var bankId: String?
+    public var cardName: String?
+    public var cardNumberLast4: String?
+    public var billingDay: Int
+    public var creditLimit: Double?
+
+    public init(
+        holderId: String,
+        cardProductId: String? = nil,
+        bankId: String? = nil,
+        cardName: String? = nil,
+        cardNumberLast4: String? = nil,
+        billingDay: Int,
+        creditLimit: Double? = nil
+    ) {
+        self.holderId = holderId
+        self.cardProductId = cardProductId
+        self.bankId = bankId
+        self.cardName = cardName
+        self.cardNumberLast4 = cardNumberLast4
+        self.billingDay = billingDay
+        self.creditLimit = creditLimit
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case holderId = "holder_id"
+        case cardProductId = "card_product_id"
+        case bankId = "bank_id"
+        case cardName = "card_name"
+        case cardNumberLast4 = "card_number_last4"
+        case billingDay = "billing_day"
+        case creditLimit = "credit_limit"
+    }
+}
+
 public struct BillImportDraftDTO: Codable, Sendable, Identifiable, Equatable {
     public var id: String
     public var createdBy: String
@@ -241,6 +337,7 @@ public struct BillImportDraftDTO: Codable, Sendable, Identifiable, Equatable {
     public var errorMessage: String?
     public var confidence: Double?
     public var duplicateBillPreview: DuplicateBillPreviewDTO?
+    public var suggestedNewCard: SuggestedNewCardDTO?
     public var createdAt: String
     public var confirmedAt: String?
     public var confirmedBillId: String?
@@ -266,6 +363,7 @@ public struct BillImportDraftDTO: Codable, Sendable, Identifiable, Equatable {
         errorMessage: String? = nil,
         confidence: Double? = nil,
         duplicateBillPreview: DuplicateBillPreviewDTO? = nil,
+        suggestedNewCard: SuggestedNewCardDTO? = nil,
         createdAt: String = "",
         confirmedAt: String? = nil,
         confirmedBillId: String? = nil
@@ -290,6 +388,7 @@ public struct BillImportDraftDTO: Codable, Sendable, Identifiable, Equatable {
         self.errorMessage = errorMessage
         self.confidence = confidence
         self.duplicateBillPreview = duplicateBillPreview
+        self.suggestedNewCard = suggestedNewCard
         self.createdAt = createdAt
         self.confirmedAt = confirmedAt
         self.confirmedBillId = confirmedBillId
@@ -317,6 +416,7 @@ public struct BillImportDraftDTO: Codable, Sendable, Identifiable, Equatable {
         errorMessage = try c.decodeIfPresent(String.self, forKey: .errorMessage)
         confidence = try c.decodeIfPresent(Double.self, forKey: .confidence)
         duplicateBillPreview = try c.decodeIfPresent(DuplicateBillPreviewDTO.self, forKey: .duplicateBillPreview)
+        suggestedNewCard = try c.decodeIfPresent(SuggestedNewCardDTO.self, forKey: .suggestedNewCard)
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
         confirmedAt = try c.decodeIfPresent(String.self, forKey: .confirmedAt)
         confirmedBillId = try c.decodeIfPresent(String.self, forKey: .confirmedBillId)
@@ -341,6 +441,7 @@ public struct BillImportDraftDTO: Codable, Sendable, Identifiable, Equatable {
         case passwordHint = "password_hint"
         case errorMessage = "error_message"
         case duplicateBillPreview = "duplicate_bill_preview"
+        case suggestedNewCard = "suggested_new_card"
         case createdAt = "created_at"
         case confirmedAt = "confirmed_at"
         case confirmedBillId = "confirmed_bill_id"

@@ -135,8 +135,14 @@ export default function BillsPage() {
   const [cardCreateOpen, setCardCreateOpen] = useState(false)
   const [quickCreatePrefill, setQuickCreatePrefill] = useState<{
     draftId: string
+    bankId?: string | null
+    productId?: string | null
     bankName?: string | null
+    currency?: string | null
+    holderId?: string | null
     last4?: string | null
+    billingDay?: number | null
+    creditLimit?: number | null
   } | null>(null)
   const [mergeWizardOpen, setMergeWizardOpen] = useState(false)
   // 手填金额：只针对「卡」，账单可能还没生成，因此传的是 card，不是 bill
@@ -869,8 +875,14 @@ export default function BillsPage() {
           setCardCreateOpen(false)
           setQuickCreatePrefill(null)
         }}
+        initialBankId={quickCreatePrefill?.bankId}
+        initialProductId={quickCreatePrefill?.productId}
         initialBankName={quickCreatePrefill?.bankName}
+        initialCurrency={quickCreatePrefill?.currency}
+        initialHolderId={quickCreatePrefill?.holderId}
         initialLast4={quickCreatePrefill?.last4}
+        initialBillingDay={quickCreatePrefill?.billingDay}
+        initialCreditLimit={quickCreatePrefill?.creditLimit}
         onCreatedCard={async (cardId) => {
           if (quickCreatePrefill?.draftId) {
             await updateBillImportDraft(quickCreatePrefill.draftId, { card_id: cardId })

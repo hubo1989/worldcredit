@@ -34,6 +34,7 @@ import { getBillImportDrafts, updateBillImportDraft } from "@/lib/api/billDrafts
 import {
   batchDiscardBillDrafts,
   batchRetryParseDrafts,
+  confirmBillImportDraftWithOptions,
   forceClearBillDrafts,
 } from "@/components/mobile/omnibusApi";
 
@@ -45,6 +46,7 @@ vi.mock("@/components/mobile/omnibusApi", async () => {
     ...actual,
     batchDiscardBillDrafts: vi.fn(),
     batchRetryParseDrafts: vi.fn(),
+    confirmBillImportDraftWithOptions: vi.fn(),
     forceClearBillDrafts: vi.fn(),
   };
 });
@@ -53,6 +55,7 @@ const mockedGetDrafts = vi.mocked(getBillImportDrafts);
 const mockedUpdate = vi.mocked(updateBillImportDraft);
 const mockedBatchDiscard = vi.mocked(batchDiscardBillDrafts);
 const mockedBatchRetry = vi.mocked(batchRetryParseDrafts);
+const mockedConfirmWithOptions = vi.mocked(confirmBillImportDraftWithOptions);
 const mockedForceClear = vi.mocked(forceClearBillDrafts);
 const mockedGetCards = vi.mocked(getCardsWithBillsSummary);
 const mockedGetHolders = vi.mocked(getHolders);
@@ -461,5 +464,114 @@ describe("BillDraftsPanel 强制清除草稿（强二次确认）", () => {
     await waitFor(() => {
       expect(mockedUpdate).toHaveBeenCalledWith("draft-cascade", { card_id: "card-li-hsbc" });
     });
+  });
+});
+
+describe("BillDraftsPanel 无匹配卡片自动建卡确认流程", () => {
+  it("展示自动建卡建议且必须经用户弹窗确认后才调用 quick_create_card 入账", async () => {
+    const user = userEvent.setup();
+    const onChanged = vi.fn();
+    const onQuickCreateCard = vi.fn();
+    const draft = makeDraft({
+      id: "draft-new-card",
+      card_id: null,
+      holder_id: "h-1",
+      parsed_payload: {
+        bank_name: "招商银行",
+        card_last4: "9527",
+        currency: "CNY",
+        bill_month: "2026-11",
+        bill_amount: 1234.56,
+        statement_date: "2026-11-15",
+        due_date: "2026-12-05",
+      },
+      suggested_new_card: {
+        bank_id: "bank-cmb",
+        bank_name: "招商银行",
+        card_product_id: "cp-cmb",
+        card_name: "招行经典白",
+        currency: "CNY",
+        holder_id: "h-1",
+        holder_name: "张三",
+        card_number_last4: "9527",
+        billing_day: 15,
+        credit_limit: 50000,
+        ready_to_create: true,
+        missing_fields: [],
+      },
+    });
+
+    mockedGetDrafts.mockResolvedValueOnce([draft]).mockResolvedValueOnce([]);
+    mockedConfirmWithOptions.mockResolvedValueOnce({ id: "bill-new-1" } as never);
+
+    render(<BillDraftsPanel onChanged={onChanged} onQuickCreateCard={onQuickCreateCard} />);
+
+    expect(await screen.findByText(/未匹配到已有卡片 · 建议自动创建新卡/)).toBeInTheDocument();
+    // 未点击确认前不会调用任何建卡/确认接口
+    expect(mockedConfirmWithOptions).not.toHaveBeenCalled();
+
+    // 点击「调整信息后建卡」透传完整预填
+    await user.click(screen.getByRole("button", { name: "调整信息后建卡" }));
+    expect(onQuickCreateCard).toHaveBeenCalledWith({
+      draftId: "draft-new-card",
+      bankId: "bank-cmb",
+      productId: "cp-cmb",
+      bankName: "招商银行",
+      currency: "CNY",
+      holderId: "h-1",
+      last4: "9527",
+      billingDay: 15,
+      creditLimit: 50000,
+    });
+
+    // 点击「确认建卡并入账」弹出确认框
+    await user.click(screen.getByRole("button", { name: "确认建卡并入账" }));
+    expect(screen.getByText("确认自动创建新卡并入账")).toBeInTheDocument();
+    expect(mockedConfirmWithOptions).not.toHaveBeenCalled();
+
+    // 用户在确认弹窗点击「确认创建并入账」
+    await user.click(screen.getByRole("button", { name: "确认创建并入账" }));
+    await waitFor(() => {
+      expect(mockedConfirmWithOptions).toHaveBeenCalledWith("draft-new-card", {
+        quick_create_card: {
+          holder_id: "h-1",
+          card_product_id: "cp-cmb",
+          bank_id: "bank-cmb",
+          card_name: "招行经典白",
+          card_number_last4: "9527",
+          billing_day: 15,
+          credit_limit: 50000,
+        },
+      });
+    });
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it("建议信息不完整时隐藏一键确认按钮并提示补全字段", async () => {
+    const draft = makeDraft({
+      id: "draft-missing-day",
+      card_id: null,
+      suggested_new_card: {
+        bank_id: "bank-cmb",
+        bank_name: "招商银行",
+        card_product_id: "cp-cmb",
+        card_name: "标准信用卡",
+        currency: "CNY",
+        holder_id: "h-1",
+        holder_name: "张三",
+        card_number_last4: "8888",
+        billing_day: null,
+        credit_limit: null,
+        ready_to_create: false,
+        missing_fields: ["billing_day"],
+      },
+    });
+    mockedGetDrafts.mockResolvedValueOnce([draft]);
+
+    render(<BillDraftsPanel onQuickCreateCard={vi.fn()} />);
+
+    expect(await screen.findByText(/还需确认：账单日/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "确认建卡并入账" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "补全信息并建卡" })).toBeInTheDocument();
   });
 });

@@ -14,10 +14,14 @@ import { getWorkerEnv } from '../db/client'
 import type { Bill } from '../types'
 import { createBill } from './bills.server'
 import type { BillItemInput } from './bills.server'
+import { createCard } from './cards.server'
 import { prepareBillItemInserts } from './billItems.server'
 import { MemberScopeError } from './member-scope'
 import { RpcDomainError } from './errors'
-import { isExactDueDate } from '../email-core/due-date'
+import { extractValidCreditLimit, isExactDueDate } from '../email-core/due-date'
+import { matchesBankNames, resolveEffectiveBankNames } from '../email-core/bank-aliases'
+import { deriveBillingDayFromEmail } from '../email-core/bills'
+import { matchHolderNames, type HolderRecord } from '../email-core/holders'
 import { billStatusRecalcStatement, effectiveBillAmount } from '../utils'
 import {
   runBillImportCore,
@@ -121,6 +125,23 @@ export interface DuplicateBillPreview {
   has_override: boolean
 }
 
+export interface SuggestedNewCard {
+  bank_id: string | null
+  bank_name: string | null
+  card_product_id: string | null
+  card_name: string | null
+  currency: string
+  holder_id: string | null
+  holder_name: string | null
+  card_number_last4: string | null
+  billing_day: number | null
+  credit_limit: number | null
+  /** 是否已具备一键确认建卡并入账所需的全部核心字段（银行/卡产品 + 持卡人 + 账单日） */
+  ready_to_create: boolean
+  /** 缺失项列表，便于 UI 提示用户补全 */
+  missing_fields: Array<'bank' | 'holder' | 'billing_day'>
+}
+
 export interface BillImportDraft {
   id: string
   created_by: string
@@ -145,6 +166,8 @@ export interface BillImportDraft {
   error_message?: string | null
   confidence: number | null
   duplicate_bill_preview?: DuplicateBillPreview | null
+  /** 无匹配已有卡片时的自动建卡建议（需经用户确认后才会真正创建卡片）。 */
+  suggested_new_card?: SuggestedNewCard | null
   created_at: string
   confirmed_at: string | null
   confirmed_bill_id?: string | null
@@ -190,10 +213,12 @@ export interface ConfirmDraftOptions {
   remember_bank_alias?: boolean
   quick_create_card?: {
     holder_id: string
-    card_product_id: string
-    card_number_last4: string
+    card_product_id?: string | null
+    bank_id?: string | null
+    card_name?: string | null
+    card_number_last4?: string | null
     billing_day: number
-    credit_limit?: number
+    credit_limit?: number | null
   }
 }
 
@@ -359,14 +384,192 @@ export async function buildDuplicateBillPreview(
   }
 }
 
-async function attachPreview(draft: BillImportDraft): Promise<BillImportDraft> {
+interface SuggestionBankRow {
+  id: string
+  name: string
+  short_name?: string | null
+}
+
+interface SuggestionProductRow {
+  id: string
+  bank_id: string | null
+  bank_name: string
+  card_name: string
+  currency: string
+}
+
+interface SuggestionCatalog {
+  banks: SuggestionBankRow[]
+  products: SuggestionProductRow[]
+  holders: HolderRecord[]
+}
+
+function parseAliasesJson(value: unknown): string[] {
+  if (Array.isArray(value)) return value.filter((v): v is string => typeof v === 'string')
+  if (typeof value === 'string' && value.trim()) {
+    try {
+      const parsed = JSON.parse(value)
+      if (Array.isArray(parsed)) return parsed.filter((v): v is string => typeof v === 'string')
+    } catch {
+      return []
+    }
+  }
+  return []
+}
+
+async function loadSuggestionCatalog(userId: string): Promise<SuggestionCatalog> {
+  const [banksRes, productsRes, holdersRes] = await Promise.all([
+    query<SuggestionBankRow>('SELECT id, name, short_name FROM banks ORDER BY name ASC'),
+    query<SuggestionProductRow>(
+      'SELECT id, bank_id, bank_name, card_name, currency FROM card_products WHERE is_active = 1 ORDER BY created_at ASC, id ASC',
+    ),
+    query<{ id: string; name: string; aliases: unknown; email: string | null }>(
+      `SELECT id, name, aliases, email FROM card_holders
+       WHERE auth_user_id = ?
+          OR (created_by = ? AND EXISTS (SELECT 1 FROM users WHERE id = ? AND role = 'admin'))
+       ORDER BY created_at ASC, id ASC`,
+      [userId, userId, userId],
+    ),
+  ])
+
+  let holdersRaw = holdersRes.data ?? []
+  if (holdersRes.error) {
+    const fallback = await query<{ id: string; name: string; aliases?: unknown; email?: string | null }>(
+      'SELECT id, name FROM card_holders ORDER BY created_at ASC, id ASC',
+    )
+    holdersRaw = (fallback.data ?? []).map(h => ({
+      id: h.id,
+      name: h.name,
+      aliases: h.aliases ?? null,
+      email: h.email ?? null,
+    }))
+  }
+
+  return {
+    banks: banksRes.error ? [] : (banksRes.data ?? []),
+    products: productsRes.error ? [] : (productsRes.data ?? []),
+    holders: holdersRaw.map(h => ({
+      id: h.id,
+      name: h.name ?? '',
+      aliases: parseAliasesJson(h.aliases),
+      email: h.email ?? null,
+    })),
+  }
+}
+
+function normalizeSuggestedLast4(value: string | null | undefined): string | null {
+  const digits = (value ?? '').replace(/\D/g, '')
+  if (!digits) return null
+  return digits.length > 4 ? digits.slice(-4) : digits
+}
+
+function buildSuggestedNewCard(
+  draft: BillImportDraft,
+  catalog: SuggestionCatalog,
+): SuggestedNewCard | null {
+  if (draft.status !== 'draft') return null
+  if ((draft.parse_status ?? 'ready') !== 'ready') return null
+  if (draft.card_id) return null
   const payload = draft.parsed_payload
+  if (!payload || payload.is_bill === false) return null
+
+  const wantedBankNames = resolveEffectiveBankNames(payload.bank_name, payload.from_email)
+  const wantedCurrency = (payload.currency ?? '').trim().toUpperCase() || null
+
+  const matchedBank = wantedBankNames.length > 0
+    ? catalog.banks.find(b => matchesBankNames([b.name, b.short_name], wantedBankNames)) ?? null
+    : null
+
+  const productMatches = wantedBankNames.length > 0
+    ? catalog.products.filter(p =>
+        (matchedBank && p.bank_id === matchedBank.id) ||
+        matchesBankNames([p.bank_name], wantedBankNames),
+      )
+    : []
+  const matchedProduct =
+    (wantedCurrency
+      ? productMatches.find(p => (p.currency ?? '').trim().toUpperCase() === wantedCurrency)
+      : undefined) ??
+    productMatches[0] ??
+    null
+
+  const resolvedBankId = matchedBank?.id ?? matchedProduct?.bank_id ?? null
+  const resolvedBankName =
+    matchedBank?.name ??
+    matchedProduct?.bank_name ??
+    wantedBankNames[0] ??
+    (payload.bank_name?.trim() || null)
+  const resolvedCurrency =
+    wantedCurrency ||
+    (matchedProduct?.currency?.trim().toUpperCase() || 'CNY')
+  const resolvedCardName =
+    matchedProduct?.card_name ??
+    (resolvedBankName ? '标准信用卡' : null)
+
+  let matchedHolder: HolderRecord | null = null
+  if (draft.holder_id) {
+    matchedHolder = catalog.holders.find(h => h.id === draft.holder_id) ?? null
+  }
+  if (!matchedHolder && payload.holder_hint) {
+    const matchedIds = matchHolderNames(payload.holder_hint, catalog.holders)
+    if (matchedIds.length === 1) {
+      matchedHolder = catalog.holders.find(h => h.id === matchedIds[0]) ?? null
+    }
+  }
+  if (!matchedHolder && catalog.holders.length === 1) {
+    matchedHolder = catalog.holders[0]
+  }
+
+  const last4 = normalizeSuggestedLast4(payload.card_last4)
+  const billingDay = deriveBillingDayFromEmail({
+    statementDay: payload.statement_day ?? null,
+    statementDate: payload.statement_date ?? null,
+    dueDate: payload.due_date ?? null,
+    receivedDate: draft.created_at,
+  })
+  const creditLimit = extractValidCreditLimit(payload.credit_limit)
+
+  const missing_fields: Array<'bank' | 'holder' | 'billing_day'> = []
+  if (!resolvedBankId && !matchedProduct?.id) missing_fields.push('bank')
+  if (!matchedHolder?.id) missing_fields.push('holder')
+  if (!billingDay) missing_fields.push('billing_day')
+
+  return {
+    bank_id: resolvedBankId,
+    bank_name: resolvedBankName,
+    card_product_id: matchedProduct?.id ?? null,
+    card_name: resolvedCardName,
+    currency: resolvedCurrency,
+    holder_id: matchedHolder?.id ?? null,
+    holder_name: matchedHolder?.name ?? null,
+    card_number_last4: last4,
+    billing_day: billingDay,
+    credit_limit: creditLimit,
+    ready_to_create: missing_fields.length === 0,
+    missing_fields,
+  }
+}
+
+async function attachPreview(
+  draft: BillImportDraft,
+  catalog?: SuggestionCatalog,
+): Promise<BillImportDraft> {
+  const payload = draft.parsed_payload
+  const needsSuggestion =
+    draft.status === 'draft' &&
+    (draft.parse_status ?? 'ready') === 'ready' &&
+    !draft.card_id &&
+    payload?.is_bill !== false
+
+  const [duplicatePreview, resolvedCatalog] = await Promise.all([
+    buildDuplicateBillPreview(draft.card_id, payload?.bill_month),
+    needsSuggestion ? (catalog ?? loadSuggestionCatalog(draft.created_by)) : Promise.resolve(undefined),
+  ])
+
   return {
     ...draft,
-    duplicate_bill_preview: await buildDuplicateBillPreview(
-      draft.card_id,
-      payload?.bill_month,
-    ),
+    duplicate_bill_preview: duplicatePreview,
+    suggested_new_card: resolvedCatalog ? buildSuggestedNewCard(draft, resolvedCatalog) : null,
   }
 }
 
@@ -408,7 +611,11 @@ export async function getBillImportDrafts(userId?: string): Promise<BillImportDr
   )
   if (error) throw new Error(error.message)
   const drafts = (data || []).map(rowToDraft)
-  return Promise.all(drafts.map(attachPreview))
+  const hasUnmatched = drafts.some(
+    d => !d.card_id && (d.parse_status ?? 'ready') === 'ready' && d.parsed_payload?.is_bill !== false,
+  )
+  const catalog = hasUnmatched ? await loadSuggestionCatalog(userId) : undefined
+  return Promise.all(drafts.map(d => attachPreview(d, catalog)))
 }
 
 // ─── 附件取件 ────────────────────────────────────────────────
@@ -1625,31 +1832,31 @@ export async function confirmBillImportDraft(
   const resolvedMinPayment = noPaymentBill ? 0 : (payload.min_payment ?? 0)
 
   let cardId = patch?.card_id !== undefined ? patch.card_id : draft.card_id
+  let quickCreatedHolderId: string | null = null
   if (opts?.quick_create_card) {
     const quick = opts.quick_create_card
-    if (!quick?.holder_id || !quick.card_product_id || !quick.card_number_last4) {
-      throw new RpcDomainError('VALIDATION_FAILED', '快捷建卡缺少必要信息')
+    if (!quick?.holder_id || (!quick.card_product_id && !quick.bank_id)) {
+      throw new RpcDomainError('VALIDATION_FAILED', '快捷建卡缺少必要信息（持卡人或发卡银行/卡产品）')
     }
     const billingDay = Number(quick.billing_day)
     if (!Number.isInteger(billingDay) || billingDay < 1 || billingDay > 31) {
       throw new RpcDomainError('VALIDATION_FAILED', '账单日必须是 1–31 的整数')
     }
-    const newCardId = uuid()
-    const { error } = await execute(
-      `INSERT INTO credit_cards
-         (id, holder_id, card_product_id, card_number_last4, credit_limit, billing_day, status, card_type)
-       VALUES (?, ?, ?, ?, ?, ?, 'active', 'credit')`,
-      [
-        newCardId,
-        quick.holder_id,
-        quick.card_product_id,
-        quick.card_number_last4,
-        Number(quick.credit_limit) || 0,
-        billingDay,
-      ],
-    )
-    if (error) throw new Error(error.message)
-    cardId = newCardId
+    const cleanedLast4 = normalizeSuggestedLast4(quick.card_number_last4)
+    const validLimit = extractValidCreditLimit(quick.credit_limit)
+    const createdCard = await createCard({
+      holder_id: quick.holder_id,
+      card_product_id: quick.card_product_id || undefined,
+      bank_id: quick.bank_id || undefined,
+      name_override: quick.card_name?.trim() || undefined,
+      card_number_last4: cleanedLast4,
+      billing_day: billingDay,
+      credit_limit: validLimit ?? 0,
+      status: 'active',
+      card_type: 'credit',
+    })
+    cardId = createdCard.id
+    quickCreatedHolderId = quick.holder_id
   }
   if (!cardId) {
     throw new RpcDomainError('VALIDATION_FAILED', '请先选择信用卡')
@@ -1775,12 +1982,15 @@ export async function confirmBillImportDraft(
     { column: 'confirmed_at', value: now() },
   ]
   if (cardId !== draft.card_id) confirmPairs.push({ column: 'card_id', value: cardId })
-  if (patch?.holder_id !== undefined) {
-    confirmPairs.push({ column: 'holder_id', value: patch.holder_id })
-    if (patch.holder_id) {
+  const effectiveHolderId = patch?.holder_id !== undefined ? patch.holder_id : quickCreatedHolderId
+  if (effectiveHolderId !== null && effectiveHolderId !== undefined) {
+    confirmPairs.push({ column: 'holder_id', value: effectiveHolderId })
+    if (effectiveHolderId) {
       confirmPairs.push({ column: 'attribution_source', value: 'manual' })
       confirmPairs.push({ column: 'attribution_trusted', value: true })
     }
+  } else if (patch?.holder_id === null) {
+    confirmPairs.push({ column: 'holder_id', value: null })
   }
   if (patch?.parsed_payload !== undefined) {
     confirmPairs.push({ column: 'parsed_payload', value: JSON.stringify(payload) })

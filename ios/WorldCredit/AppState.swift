@@ -2611,7 +2611,8 @@ public final class AppState {
         holderId: String? = nil,
         payload: BillDraftPayloadDTO? = nil,
         rememberSenderMapping: Bool = false,
-        rememberBankAlias: Bool = false
+        rememberBankAlias: Bool = false,
+        quickCreateCard: QuickCreateCardRequest? = nil
     ) async throws -> Bill {
         let bill = try await performWithSilentRefresh {
             try await self.apiClient.confirmBillImportDraft(
@@ -2622,7 +2623,8 @@ public final class AppState {
                 holderId: holderId,
                 parsedPayload: payload,
                 rememberSenderMapping: rememberSenderMapping,
-                rememberBankAlias: rememberBankAlias
+                rememberBankAlias: rememberBankAlias,
+                quickCreateCard: quickCreateCard
             )
         }
         try? await dbManager.dbWriter.write { db in

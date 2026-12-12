@@ -610,6 +610,113 @@ describe('billDrafts.confirmBillImportDraft', () => {
       .get(bill.card_id) as { card_number_last4: string }
     expect(card.card_number_last4).toBe('6666')
   })
+
+  it('无匹配已有卡片时生成 suggested_new_card 建议，不静默建卡，用户确认后自动建卡并入账', async () => {
+    const beforeCount = (
+      db.raw.prepare('SELECT COUNT(*) AS cnt FROM credit_cards').get() as { cnt: number }
+    ).cnt
+
+    const draft = await createBillImportDraft({
+      created_by: 'u1',
+      card_id: null,
+      holder_id: 'h1',
+      source_type: 'email',
+      parsed_payload: {
+        is_bill: true,
+        bank_name: '招商银行',
+        card_last4: '9527',
+        currency: 'CNY',
+        bill_amount: 1234.56,
+        bill_month: '2026-11',
+        statement_date: '2026-11-15',
+        due_date: '2026-12-05',
+        credit_limit: 50000,
+      },
+      confidence: 0.95,
+    })
+
+    // 未确认前绝不自动建卡
+    const midCount = (
+      db.raw.prepare('SELECT COUNT(*) AS cnt FROM credit_cards').get() as { cnt: number }
+    ).cnt
+    expect(midCount).toBe(beforeCount)
+
+    // 读取草稿时应携带完整的自动建卡建议
+    const fetched = await getBillImportDraftById(draft.id, 'u1')
+    expect(fetched.suggested_new_card).toBeTruthy()
+    expect(fetched.suggested_new_card?.ready_to_create).toBe(true)
+    expect(fetched.suggested_new_card?.missing_fields).toEqual([])
+    expect(fetched.suggested_new_card?.card_product_id).toBe('cp_cmb')
+    expect(fetched.suggested_new_card?.holder_id).toBe('h1')
+    expect(fetched.suggested_new_card?.card_number_last4).toBe('9527')
+    expect(fetched.suggested_new_card?.billing_day).toBe(15)
+    expect(fetched.suggested_new_card?.credit_limit).toBe(50000)
+
+    // 用户确认后自动建卡并入账
+    const suggested = fetched.suggested_new_card!
+    const bill = await confirmBillImportDraft(
+      draft.id,
+      {
+        quick_create_card: {
+          holder_id: suggested.holder_id!,
+          card_product_id: suggested.card_product_id,
+          bank_id: suggested.bank_id,
+          card_name: suggested.card_name,
+          card_number_last4: suggested.card_number_last4,
+          billing_day: suggested.billing_day!,
+          credit_limit: suggested.credit_limit,
+        },
+      },
+      'u1',
+    )
+
+    const afterCount = (
+      db.raw.prepare('SELECT COUNT(*) AS cnt FROM credit_cards').get() as { cnt: number }
+    ).cnt
+    expect(afterCount).toBe(beforeCount + 1)
+    expect(bill.card_id).toBeTruthy()
+    expect(bill.bill_amount).toBe(1234.56)
+
+    const createdCard = db.raw
+      .prepare('SELECT holder_id, card_number_last4, billing_day, credit_limit FROM credit_cards WHERE id = ?')
+      .get(bill.card_id) as {
+      holder_id: string
+      card_number_last4: string
+      billing_day: number
+      credit_limit: number
+    }
+    expect(createdCard).toEqual({
+      holder_id: 'h1',
+      card_number_last4: '9527',
+      billing_day: 15,
+      credit_limit: 50000,
+    })
+  })
+
+  it('suggested_new_card 缺少银行或账单日时标记 ready_to_create=false 并列出 missing_fields', async () => {
+    const draft = await createBillImportDraft({
+      created_by: 'u1',
+      card_id: null,
+      holder_id: 'h1',
+      source_type: 'email',
+      parsed_payload: {
+        is_bill: true,
+        bank_name: '不存在的测试银行XYZ',
+        card_last4: '4321',
+        currency: 'CNY',
+        bill_amount: 200,
+        bill_month: '2026-11',
+        due_date: '2026-12-05',
+      },
+      confidence: 0.88,
+    })
+
+    const fetched = await getBillImportDraftById(draft.id, 'u1')
+    expect(fetched.suggested_new_card).toBeTruthy()
+    expect(fetched.suggested_new_card?.ready_to_create).toBe(false)
+    expect(fetched.suggested_new_card?.missing_fields).toContain('bank')
+    expect(fetched.suggested_new_card?.missing_fields).toContain('billing_day')
+  })
 })
 
 // ─── 加密 PDF 解锁 ──────────────────────────────────────────

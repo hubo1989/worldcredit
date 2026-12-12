@@ -1315,7 +1315,8 @@ public final class ApiClient: @unchecked Sendable {
         holderId: String? = nil,
         parsedPayload: BillDraftPayloadDTO? = nil,
         rememberSenderMapping: Bool = false,
-        rememberBankAlias: Bool = false
+        rememberBankAlias: Bool = false,
+        quickCreateCard: QuickCreateCardRequest? = nil
     ) async throws -> Bill {
         var opts: [String: Any] = [:]
         if let conflictResolution {
@@ -1326,6 +1327,10 @@ public final class ApiClient: @unchecked Sendable {
         }
         if rememberBankAlias {
             opts["remember_bank_alias"] = true
+        }
+        if let quickCreateCard {
+            let encoded = try encodeToAnyCodable(quickCreateCard)
+            opts["quick_create_card"] = encoded.value
         }
         var patch: [String: Any] = [:]
         if clearCardId {
