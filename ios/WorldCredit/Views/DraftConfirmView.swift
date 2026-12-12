@@ -31,6 +31,7 @@ struct DraftConfirmView: View {
 
     // 建卡与预览
     @State private var showingCardCreate = false
+    @State private var showingAutoCreateConfirm = false
     @State private var showingDiscardConfirm = false
     @State private var duplicateConflict: DuplicateBillConflictDetails?
     @State private var previewFileURL: URL?
@@ -93,10 +94,38 @@ struct DraftConfirmView: View {
             await reloadDraft()
         }
         .sheet(isPresented: $showingCardCreate) {
-            CardCreateSheetView()
-                .onDisappear {
-                    Task { await appState.reloadData() }
-                }
+            let suggested = draft?.suggestedNewCard
+            CardCreateSheetView(
+                initialBankId: suggested?.bankId,
+                initialBankName: suggested?.bankName ?? draft?.parsedPayload.bankName,
+                initialProductId: suggested?.cardProductId,
+                initialCurrency: suggested?.currency ?? draft?.parsedPayload.currency,
+                initialHolderId: suggested?.holderId ?? draft?.holderId,
+                initialLast4: suggested?.cardNumberLast4 ?? draft?.parsedPayload.cardLast4,
+                initialBillingDay: suggested?.billingDay,
+                initialCreditLimit: suggested?.creditLimit
+            )
+            .onDisappear {
+                Task { await appState.reloadData() }
+            }
+        }
+        .alert("确认自动创建新卡并入账", isPresented: $showingAutoCreateConfirm) {
+            Button("确认创建并入账") {
+                Task { await performConfirmWithAutoCreateCard() }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            if let s = draft?.suggestedNewCard {
+                let parts = [
+                    "发卡银行：\(s.bankName ?? "—")",
+                    "卡片名称：\(s.cardName ?? "标准信用卡")",
+                    s.cardNumberLast4.map { "尾号：\($0)" },
+                    "持卡人：\(s.holderName ?? "—")",
+                    s.billingDay.map { "账单日：每月 \($0) 日" },
+                    "币种：\(s.currency)"
+                ].compactMap { $0 }.joined(separator: "\n")
+                Text("当前账单未匹配到已有卡片。确认后将按以下信息创建新卡并立即入账：\n\(parts)")
+            }
         }
         .quickLookPreview($previewFileURL)
         .confirmationDialog("确定丢弃此草稿？", isPresented: $showingDiscardConfirm, titleVisibility: .visible) {
@@ -232,12 +261,59 @@ struct DraftConfirmView: View {
             .accessibilityIdentifier("draft.confirm.cardPicker")
 
             if selectedCardId.isEmpty {
+                if let suggested = draft.suggestedNewCard {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("未匹配到已有卡片 · 建议自动创建新卡")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(WCColors.primaryAccent)
+                        Text([
+                            suggested.bankName ?? "未识别银行",
+                            suggested.cardName,
+                            suggested.cardNumberLast4.map { "尾号 \($0)" },
+                            suggested.holderName.map { "持卡人 \($0)" },
+                            suggested.billingDay.map { "账单日 \($0) 日" },
+                            "币种 \(suggested.currency)"
+                        ].compactMap { $0 }.joined(separator: " · "))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if !suggested.readyToCreate {
+                            let missingText = suggested.missingFields.map { field -> String in
+                                switch field {
+                                case "bank": return "发卡银行"
+                                case "holder": return "持卡人"
+                                case "billing_day": return "账单日"
+                                default: return field
+                                }
+                            }.joined(separator: "、")
+                            Text("还需补全：\(missingText)")
+                                .font(.caption2)
+                                .foregroundStyle(WCColors.warningInk)
+                        }
+                    }
+                    .padding(.vertical, 4)
+
+                    if suggested.readyToCreate {
+                        Button {
+                            showingAutoCreateConfirm = true
+                        } label: {
+                            Label("确认自动建卡并入账", systemImage: "sparkles")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(WCColors.primaryAccent)
+                        }
+                        .disabled(isSubmitting || !isBillFieldsValid)
+                        .accessibilityIdentifier("draft.confirm.autoCreateCard")
+                    }
+                }
+
                 Button {
                     showingCardCreate = true
                 } label: {
-                    Label("新建信用卡并回选", systemImage: "plus.circle")
-                        .font(.footnote)
-                        .foregroundStyle(WCColors.primaryAccent)
+                    Label(
+                        draft.suggestedNewCard?.readyToCreate == true ? "调整信息后建卡" : "补全并新建信用卡",
+                        systemImage: "plus.circle"
+                    )
+                    .font(.footnote)
+                    .foregroundStyle(WCColors.primaryAccent)
                 }
             }
 
@@ -335,12 +411,18 @@ struct DraftConfirmView: View {
         }
     }
 
+    private var isBillFieldsValid: Bool {
+        let amount = Double(billAmountText.trimmingCharacters(in: .whitespaces))
+        let hasValidAmount = amount?.isFinite == true
+        let noPayment = (amount ?? 1) <= 0
+        return !billMonth.trimmingCharacters(in: .whitespaces).isEmpty
+            && hasValidAmount
+            && (noPayment || !dueDateText.trimmingCharacters(in: .whitespaces).isEmpty)
+    }
+
     @ViewBuilder
     private func actionsSection(_ draft: BillImportDraftDTO) -> some View {
-        let canConfirm = !selectedCardId.isEmpty
-            && !billMonth.trimmingCharacters(in: .whitespaces).isEmpty
-            && (Double(billAmountText.trimmingCharacters(in: .whitespaces))?.isFinite == true)
-            && !dueDateText.trimmingCharacters(in: .whitespaces).isEmpty
+        let canConfirm = !selectedCardId.isEmpty && isBillFieldsValid
 
         Section {
             if let fromEmail = draft.parsedPayload.fromEmail, !fromEmail.isEmpty {
@@ -541,6 +623,45 @@ struct DraftConfirmView: View {
                 duplicateConflict = dup
             } else {
                 errorMessage = "确认入账失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func performConfirmWithAutoCreateCard() async {
+        guard let current = draft,
+              let suggested = current.suggestedNewCard,
+              suggested.readyToCreate,
+              let holderId = suggested.holderId,
+              let billingDay = suggested.billingDay else { return }
+        isSubmitting = true
+        errorMessage = nil
+        defer { isSubmitting = false }
+        let quick = QuickCreateCardRequest(
+            holderId: holderId,
+            cardProductId: suggested.cardProductId,
+            bankId: suggested.bankId,
+            cardName: suggested.cardName,
+            cardNumberLast4: suggested.cardNumberLast4,
+            billingDay: billingDay,
+            creditLimit: suggested.creditLimit
+        )
+        do {
+            _ = try await appState.confirmBillDraft(
+                draftId: current.id,
+                conflictResolution: nil,
+                holderId: holderId,
+                payload: isDraftDirty(current) ? buildUpdatedPayload(current.parsedPayload) : nil,
+                rememberSenderMapping: rememberSenderMapping,
+                rememberBankAlias: rememberSenderMapping,
+                quickCreateCard: quick
+            )
+            onConfirmed?()
+            dismiss()
+        } catch {
+            if let dup = DuplicateBillConflictDetails.parse(from: error) {
+                duplicateConflict = dup
+            } else {
+                errorMessage = "自动建卡并入账失败：\(error.localizedDescription)"
             }
         }
     }

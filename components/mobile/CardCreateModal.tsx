@@ -25,9 +25,14 @@ interface Props {
   open: boolean
   onClose: () => void
   onSuccess: () => void
-  initialHolderId?: string
+  initialHolderId?: string | null
+  initialBankId?: string | null
+  initialProductId?: string | null
   initialBankName?: string | null
+  initialCurrency?: string | null
   initialLast4?: string | null
+  initialBillingDay?: number | null
+  initialCreditLimit?: number | null
   onCreatedCard?: (cardId: string) => void | Promise<void>
 }
 
@@ -38,8 +43,13 @@ export function CardCreateModal({
   onClose,
   onSuccess,
   initialHolderId,
+  initialBankId,
+  initialProductId,
   initialBankName,
+  initialCurrency,
   initialLast4,
+  initialBillingDay,
+  initialCreditLimit,
   onCreatedCard,
 }: Props) {
   const [banks, setBanks] = useState<BankItem[]>([])
@@ -74,8 +84,16 @@ export function CardCreateModal({
     setIsCreatingHolder(false)
     setNewHolderName('')
     setLast4(initialLast4 ? sanitizeLast4Input(initialLast4) : '')
-    setLimit('')
-    setBillingDay('')
+    setLimit(
+      initialCreditLimit && Number(initialCreditLimit) > 0
+        ? String(initialCreditLimit)
+        : ''
+    )
+    setBillingDay(
+      initialBillingDay && Number.isInteger(initialBillingDay) && initialBillingDay >= 1 && initialBillingDay <= 31
+        ? String(initialBillingDay)
+        : ''
+    )
     setOverrideEnabled(false)
 
     Promise.all([getBanks(), getCardProducts(), getHolders()])
@@ -84,28 +102,43 @@ export function CardCreateModal({
         setProducts(prodList)
         setHolders(holderList)
 
-        // 优先按快捷建卡预填银行名匹配，否则选第一家银行
+        // 优先按快捷建卡预填银行 ID / 银行名匹配，否则选第一家银行
         if (bankList.length > 0) {
           const normalizedBankHint = initialBankName?.trim().toLowerCase() || ''
-          const matchedBank = normalizedBankHint
-            ? bankList.find(
-                (b) =>
-                  b.name.toLowerCase().includes(normalizedBankHint) ||
-                  normalizedBankHint.includes(b.name.toLowerCase()) ||
-                  (b.short_name && normalizedBankHint.includes(b.short_name.toLowerCase()))
-              )
-            : undefined
+          const matchedBank =
+            (initialBankId ? bankList.find((b) => b.id === initialBankId) : undefined) ??
+            (normalizedBankHint
+              ? bankList.find(
+                  (b) =>
+                    b.name.toLowerCase().includes(normalizedBankHint) ||
+                    normalizedBankHint.includes(b.name.toLowerCase()) ||
+                    (b.short_name && normalizedBankHint.includes(b.short_name.toLowerCase()))
+                )
+              : undefined)
           const targetBank = matchedBank ?? bankList[0]
           setSelectedBankId(targetBank.id)
           const targetBankProds = prodList.filter((p) => p.bank_id === targetBank.id)
-          const next = resolveBankChange(targetBankProds, false, '')
-          setSelectedProductId(next.productId)
-          setCardName(next.cardName)
-          setHasCustomName(false)
+          const wantedCurrency = initialCurrency?.trim().toUpperCase() || ''
+          const preferredProd =
+            (initialProductId ? targetBankProds.find((p) => p.id === initialProductId) : undefined) ??
+            (wantedCurrency
+              ? targetBankProds.find((p) => (p.currency ?? '').toUpperCase() === wantedCurrency)
+              : undefined)
+          if (preferredProd) {
+            const next = resolveProductSelect(preferredProd)
+            setSelectedProductId(next.productId)
+            setCardName(next.cardName)
+            setHasCustomName(next.hasCustomName)
+          } else {
+            const next = resolveBankChange(targetBankProds, false, '')
+            setSelectedProductId(next.productId)
+            setCardName(next.cardName)
+            setHasCustomName(false)
+          }
         }
 
         // 默认选持卡人
-        if (initialHolderId) {
+        if (initialHolderId && holderList.some((h) => h.id === initialHolderId)) {
           setSelectedHolderId(initialHolderId)
         } else if (holderList.length > 0) {
           setSelectedHolderId(holderList[0].id)
@@ -117,7 +150,17 @@ export function CardCreateModal({
         setError(err instanceof Error ? err.message : '加载选项失败')
       })
       .finally(() => setLoading(false))
-  }, [open, initialHolderId, initialBankName, initialLast4])
+  }, [
+    open,
+    initialHolderId,
+    initialBankId,
+    initialProductId,
+    initialBankName,
+    initialCurrency,
+    initialLast4,
+    initialBillingDay,
+    initialCreditLimit,
+  ])
 
   const availableProducts = selectedBankId
     ? products.filter((p) => p.bank_id === selectedBankId)

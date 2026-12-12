@@ -177,6 +177,7 @@ export function BillImportDialog({
   const [error, setError] = useState('')
   const [infoNotice, setInfoNotice] = useState('')
   const [confirmedCount, setConfirmedCount] = useState(0)
+  const [confirmAutoCreateCard, setConfirmAutoCreateCard] = useState(false)
 
   useEffect(() => {
     if (!open) return
@@ -468,7 +469,11 @@ export function BillImportDialog({
   const canConfirmCurrentDraft = useMemo(() => {
     if (!currentDraft) return false
     if (currentDraft.parse_status && currentDraft.parse_status !== 'ready') return false
-    if (!currentDraft.card_id) return false
+    const usingAutoCreate =
+      !currentDraft.card_id &&
+      confirmAutoCreateCard &&
+      Boolean(currentDraft.suggested_new_card?.ready_to_create)
+    if (!currentDraft.card_id && !usingAutoCreate) return false
     const p = currentDraft.parsed_payload
     if (
       p.bill_amount === null ||
@@ -480,7 +485,7 @@ export function BillImportDialog({
     if (!p.bill_month || !/^\d{4}-(0[1-9]|1[0-2])$/.test(p.bill_month)) return false
     if (Number(p.bill_amount) > 0 && !p.due_date) return false
     return true
-  }, [currentDraft])
+  }, [currentDraft, confirmAutoCreateCard])
 
   const handleConfirmCurrentDraft = async (forceMerge = false) => {
     if (!currentDraft) return
@@ -488,13 +493,32 @@ export function BillImportDialog({
     setLoading(true)
     try {
       await persistDraftEdits(currentDraft)
-      if (forceMerge) {
+      const suggested = currentDraft.suggested_new_card
+      const shouldQuickCreate =
+        !currentDraft.card_id &&
+        confirmAutoCreateCard &&
+        Boolean(suggested?.ready_to_create && suggested.holder_id && suggested.billing_day)
+      if (forceMerge || shouldQuickCreate) {
         await confirmBillImportDraftWithOptions(currentDraft.id, {
-          conflict_resolution: 'merge_update',
+          ...(forceMerge ? { conflict_resolution: 'merge_update' } : {}),
+          ...(shouldQuickCreate && suggested?.holder_id && suggested.billing_day
+            ? {
+                quick_create_card: {
+                  holder_id: suggested.holder_id,
+                  card_product_id: suggested.card_product_id,
+                  bank_id: suggested.bank_id,
+                  card_name: suggested.card_name,
+                  card_number_last4: suggested.card_number_last4,
+                  billing_day: suggested.billing_day,
+                  credit_limit: suggested.credit_limit,
+                },
+              }
+            : {}),
         })
       } else {
         await confirmBillImportDraft(currentDraft.id)
       }
+      setConfirmAutoCreateCard(false)
       setDuplicateConflict(null)
       setConfirmedCount(c => c + 1)
 
@@ -898,20 +922,73 @@ export function BillImportDialog({
 
         <SelectField
           label='归属信用卡'
-          required
+          required={!confirmAutoCreateCard}
           value={currentDraft.card_id ?? ''}
-          onChange={e => updateCurrentDraft(d => ({ ...d, card_id: e.target.value || null }))}
+          onChange={e => {
+            const nextId = e.target.value || null
+            if (nextId) setConfirmAutoCreateCard(false)
+            updateCurrentDraft(d => ({ ...d, card_id: nextId }))
+          }}
           placeholder='请选择信用卡'
           options={orderedCards.map(c => ({
             value: c.id,
             label: candidateIds.has(c.id) ? `★ 候选 · ${c.label}` : c.label,
           }))}
           helperText={
-            !currentDraft.card_id
-              ? `识别到 ${p.bank_name || '银行'} ${p.card_last4 ? `尾号 ${p.card_last4}` : ''}，请选择对应信用卡后入账`
+            !currentDraft.card_id && !confirmAutoCreateCard
+              ? `识别到 ${p.bank_name || '银行'} ${p.card_last4 ? `尾号 ${p.card_last4}` : ''}，请选择对应信用卡或确认下方自动建卡`
               : undefined
           }
         />
+
+        {!currentDraft.card_id && currentDraft.suggested_new_card && (
+          <div className='rounded-xl border border-d-accent/40 bg-d-accent/5 p-3'>
+            <div className='flex items-center justify-between gap-2'>
+              <span className='text-[12px] font-semibold text-d-accent-light'>
+                未匹配到已有卡片 · 建议自动创建新卡
+              </span>
+              <span className='text-[11px] text-d-muted'>需勾选确认</span>
+            </div>
+            <p className='mt-1 text-[12px] text-d-text'>
+              {[
+                currentDraft.suggested_new_card.bank_name || '未识别银行',
+                currentDraft.suggested_new_card.card_name,
+                currentDraft.suggested_new_card.card_number_last4
+                  ? `尾号 ${currentDraft.suggested_new_card.card_number_last4}`
+                  : null,
+                currentDraft.suggested_new_card.holder_name
+                  ? `持卡人 ${currentDraft.suggested_new_card.holder_name}`
+                  : null,
+                currentDraft.suggested_new_card.billing_day
+                  ? `账单日 ${currentDraft.suggested_new_card.billing_day} 日`
+                  : null,
+                `币种 ${currentDraft.suggested_new_card.currency}`,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </p>
+            {currentDraft.suggested_new_card.ready_to_create ? (
+              <div className='mt-2'>
+                <CheckRow
+                  checked={confirmAutoCreateCard}
+                  onChange={setConfirmAutoCreateCard}
+                >
+                  <span className='text-[12px] font-medium text-d-text'>
+                    确认按以上信息自动创建新卡并同步入账
+                  </span>
+                </CheckRow>
+              </div>
+            ) : (
+              <p className='mt-1 text-[11px] text-d-warning-ink'>
+                信息尚不完整（缺少
+                {currentDraft.suggested_new_card.missing_fields
+                  .map(f => (f === 'bank' ? '发卡银行' : f === 'holder' ? '持卡人' : '账单日'))
+                  .join('、')}
+                ），可先「暂存草稿箱」后在草稿箱补全建卡。
+              </p>
+            )}
+          </div>
+        )}
 
         <div className='grid grid-cols-2 gap-3'>
           <TextField
@@ -1071,7 +1148,7 @@ export function BillImportDialog({
             disabled={!canConfirmCurrentDraft || loading}
             loading={loading}
           >
-            确认入账
+            {!currentDraft?.card_id && confirmAutoCreateCard ? '确认建卡并入账' : '确认入账'}
           </Button>
         </>
       )

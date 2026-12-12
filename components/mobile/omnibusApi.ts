@@ -3,7 +3,7 @@
 // 不触碰 lib/api/**，通过 lib/api/rpc-client 的 callRpc 与后端对齐。
 import { callRpc, RpcError } from '@/lib/api/rpc-client'
 import type { Bill } from '@/lib/types'
-import type { BillImportDraft as BaseBillImportDraft } from '@/lib/api/billDrafts'
+import type { BillImportDraft as BaseBillImportDraft, SuggestedNewCard } from '@/lib/api/billDrafts'
 import { formatSignedAmount } from './bill-editing-shared'
 import { currencySymbol, normalizeCurrencyOrDefault } from '@/lib/fx'
 
@@ -103,6 +103,7 @@ export interface BillImportDraftOmnibus {
   error_message?: string | null
   confidence: number | null
   duplicate_bill_preview?: DuplicateBillPreview | null
+  suggested_new_card?: SuggestedNewCard | null
   created_at: string
   confirmed_at: string | null
   confirmed_bill_id?: string | null
@@ -144,12 +145,16 @@ export interface UnlockDraftInput {
 
 export interface ConfirmDraftOptions {
   conflict_resolution?: 'abort' | 'merge_update'
+  remember_sender_mapping?: boolean
+  remember_bank_alias?: boolean
   quick_create_card?: {
     holder_id: string
-    card_product_id: string
-    card_number_last4: string
+    card_product_id?: string | null
+    bank_id?: string | null
+    card_name?: string | null
+    card_number_last4?: string | null
     billing_day: number
-    credit_limit?: number
+    credit_limit?: number | null
   }
 }
 

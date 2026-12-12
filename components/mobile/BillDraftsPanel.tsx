@@ -91,6 +91,29 @@ function sourceExcerptOf(draft: DraftItem): string | null {
   return raw.length > 84 ? `${raw.slice(0, 84)}…` : raw
 }
 
+export interface QuickCreateCardPrefill {
+  draftId: string
+  bankId?: string | null
+  productId?: string | null
+  bankName?: string | null
+  currency?: string | null
+  holderId?: string | null
+  last4?: string | null
+  billingDay?: number | null
+  creditLimit?: number | null
+}
+
+function missingCardFieldLabel(field: 'bank' | 'holder' | 'billing_day'): string {
+  switch (field) {
+    case 'bank':
+      return '发卡银行'
+    case 'holder':
+      return '持卡人'
+    case 'billing_day':
+      return '账单日'
+  }
+}
+
 export function BillDraftsPanel({
   onChanged,
   onQuickCreateCard,
@@ -98,11 +121,7 @@ export function BillDraftsPanel({
   refreshToken = 0,
 }: {
   onChanged?: () => void
-  onQuickCreateCard?: (prefill: {
-    draftId: string
-    bankName?: string | null
-    last4?: string | null
-  }) => void
+  onQuickCreateCard?: (prefill: QuickCreateCardPrefill) => void
   focusDraftId?: string | null
   refreshToken?: number
 }) {
@@ -125,6 +144,7 @@ export function BillDraftsPanel({
     details: DuplicateBillDetails
   } | null>(null)
   const [confirmBatchDiscardIds, setConfirmBatchDiscardIds] = useState<string[] | null>(null)
+  const [confirmAutoCreateDraft, setConfirmAutoCreateDraft] = useState<DraftItem | null>(null)
   const [forceClearScope, setForceClearScope] = useState<ForceClearDraftsScope | null>(null)
   const [ignoreSenderById, setIgnoreSenderById] = useState<Record<string, boolean>>({})
   const [rememberMappingById, setRememberMappingById] = useState<Record<string, boolean>>({})
@@ -297,6 +317,46 @@ export function BillDraftsPanel({
     } catch (err) {
       const dup = extractDuplicateBillDetails(err)
       if (dup) {
+        setDuplicateState({ draft, details: dup })
+      } else {
+        setError(err instanceof Error ? err.message : String(err))
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const confirmWithAutoCreateCard = async (draft: DraftItem) => {
+    const suggested = draft.suggested_new_card
+    if (!suggested || !suggested.ready_to_create || !suggested.holder_id || !suggested.billing_day) {
+      return
+    }
+    setBusy(true)
+    setError(null)
+    const rememberMapping = Boolean(rememberMappingById[draft.id])
+    try {
+      await confirmBillImportDraftWithOptions(draft.id, {
+        quick_create_card: {
+          holder_id: suggested.holder_id,
+          card_product_id: suggested.card_product_id,
+          bank_id: suggested.bank_id,
+          card_name: suggested.card_name,
+          card_number_last4: suggested.card_number_last4,
+          billing_day: suggested.billing_day,
+          credit_limit: suggested.credit_limit,
+        },
+        ...(rememberMapping
+          ? { remember_sender_mapping: true, remember_bank_alias: true }
+          : {}),
+      })
+      setConfirmAutoCreateDraft(null)
+      setDuplicateState(null)
+      await reload()
+      onChanged?.()
+    } catch (err) {
+      const dup = extractDuplicateBillDetails(err)
+      if (dup) {
+        setConfirmAutoCreateDraft(null)
         setDuplicateState({ draft, details: dup })
       } else {
         setError(err instanceof Error ? err.message : String(err))
@@ -712,7 +772,7 @@ export function BillDraftsPanel({
                       </option>
                     ))}
                   </select>
-                  {!draft.card_id && onQuickCreateCard && (p.bank_name || p.card_last4) && (
+                  {!draft.card_id && onQuickCreateCard && !draft.suggested_new_card && (p.bank_name || p.card_last4) && (
                     <button
                       type='button'
                       disabled={busy}
@@ -728,6 +788,80 @@ export function BillDraftsPanel({
                       + 新建卡片
                     </button>
                   )}
+                </div>
+              )}
+
+              {parseStatus === 'ready' && !draft.card_id && draft.suggested_new_card && (
+                <div className='mt-2 rounded-xl border border-d-accent/40 bg-d-accent/5 p-2.5'>
+                  <div className='flex items-center justify-between gap-2'>
+                    <span className='text-[11px] font-semibold text-d-accent-light'>
+                      未匹配到已有卡片 · 建议自动创建新卡
+                    </span>
+                    <span className='text-[10px] text-d-muted'>需你确认后创建</span>
+                  </div>
+                  <p className='mt-1 text-[11px] leading-4 text-d-text'>
+                    {[
+                      draft.suggested_new_card.bank_name || '未识别银行',
+                      draft.suggested_new_card.card_name,
+                      draft.suggested_new_card.card_number_last4
+                        ? `尾号 ${draft.suggested_new_card.card_number_last4}`
+                        : null,
+                      draft.suggested_new_card.holder_name
+                        ? `持卡人 ${draft.suggested_new_card.holder_name}`
+                        : null,
+                      draft.suggested_new_card.billing_day
+                        ? `账单日 ${draft.suggested_new_card.billing_day} 日`
+                        : null,
+                      draft.suggested_new_card.credit_limit
+                        ? `额度 ${formatDraftAmount(draft.suggested_new_card.credit_limit, draft.suggested_new_card.currency)}`
+                        : null,
+                      `币种 ${draft.suggested_new_card.currency}`,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </p>
+                  {!draft.suggested_new_card.ready_to_create && (
+                    <p className='mt-1 text-[11px] leading-4 text-d-warning-ink'>
+                      还需确认：
+                      {draft.suggested_new_card.missing_fields
+                        .map(missingCardFieldLabel)
+                        .join('、')}
+                    </p>
+                  )}
+                  <div className='mt-2 flex flex-wrap gap-2'>
+                    {draft.suggested_new_card.ready_to_create && (
+                      <button
+                        type='button'
+                        disabled={!isCompleteDraft(p, parseStatus) || busy}
+                        onClick={() => setConfirmAutoCreateDraft(draft)}
+                        className='h-8 rounded-full bg-d-accent px-3 text-[11px] font-semibold text-white disabled:opacity-40'
+                      >
+                        确认建卡并入账
+                      </button>
+                    )}
+                    {onQuickCreateCard && (
+                      <button
+                        type='button'
+                        disabled={busy}
+                        onClick={() =>
+                          onQuickCreateCard({
+                            draftId: draft.id,
+                            bankId: draft.suggested_new_card?.bank_id,
+                            productId: draft.suggested_new_card?.card_product_id,
+                            bankName: draft.suggested_new_card?.bank_name ?? p.bank_name,
+                            currency: draft.suggested_new_card?.currency ?? p.currency,
+                            holderId: draft.suggested_new_card?.holder_id ?? draft.holder_id,
+                            last4: draft.suggested_new_card?.card_number_last4 ?? p.card_last4,
+                            billingDay: draft.suggested_new_card?.billing_day,
+                            creditLimit: draft.suggested_new_card?.credit_limit,
+                          })
+                        }
+                        className='h-8 rounded-full border border-d-accent/50 bg-d-subtle px-3 text-[11px] font-semibold text-d-accent-light disabled:opacity-40'
+                      >
+                        {draft.suggested_new_card.ready_to_create ? '调整信息后建卡' : '补全信息并建卡'}
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -1041,6 +1175,71 @@ export function BillDraftsPanel({
       </ConfirmDialog>
 
       {/* 批量清理确认 */}
+      <ConfirmDialog
+        open={confirmAutoCreateDraft !== null}
+        title='确认自动创建新卡并入账'
+        onClose={() => !busy && setConfirmAutoCreateDraft(null)}
+        actions={
+          <>
+            <Button
+              variant='ghost'
+              size='sm'
+              disabled={busy}
+              onClick={() => setConfirmAutoCreateDraft(null)}
+            >
+              取消
+            </Button>
+            <Button
+              size='sm'
+              loading={busy}
+              onClick={() =>
+                confirmAutoCreateDraft && void confirmWithAutoCreateCard(confirmAutoCreateDraft)
+              }
+            >
+              确认创建并入账
+            </Button>
+          </>
+        }
+      >
+        {confirmAutoCreateDraft?.suggested_new_card && (
+          <div className='flex flex-col gap-2 text-[13px]'>
+            <p className='text-d-muted'>
+              当前账单未匹配到已有卡片。确认后将按以下信息自动创建新卡，并立即将本期账单入账：
+            </p>
+            <div className='rounded-xl border border-d-border bg-d-bg p-3 text-[12px] leading-6 text-d-text'>
+              <p>发卡银行：{confirmAutoCreateDraft.suggested_new_card.bank_name || '—'}</p>
+              <p>卡片名称：{confirmAutoCreateDraft.suggested_new_card.card_name || '标准信用卡'}</p>
+              {confirmAutoCreateDraft.suggested_new_card.card_number_last4 && (
+                <p>卡号尾号：{confirmAutoCreateDraft.suggested_new_card.card_number_last4}</p>
+              )}
+              <p>持卡人：{confirmAutoCreateDraft.suggested_new_card.holder_name || '—'}</p>
+              <p>每月账单日：{confirmAutoCreateDraft.suggested_new_card.billing_day} 日</p>
+              <p>币种：{confirmAutoCreateDraft.suggested_new_card.currency}</p>
+              {confirmAutoCreateDraft.suggested_new_card.credit_limit ? (
+                <p>
+                  信用额度：
+                  {formatDraftAmount(
+                    confirmAutoCreateDraft.suggested_new_card.credit_limit,
+                    confirmAutoCreateDraft.suggested_new_card.currency,
+                  )}
+                </p>
+              ) : null}
+            </div>
+            <p className='text-[11px] text-d-muted'>
+              入账账单：{confirmAutoCreateDraft.parsed_payload.bill_month} ·{' '}
+              {formatDraftAmount(
+                confirmAutoCreateDraft.parsed_payload.bill_amount,
+                confirmAutoCreateDraft.parsed_payload.currency ??
+                  confirmAutoCreateDraft.suggested_new_card.currency,
+              )}
+              {confirmAutoCreateDraft.parsed_payload.due_date
+                ? ` · 还款日 ${confirmAutoCreateDraft.parsed_payload.due_date}`
+                : ''}
+            </p>
+          </div>
+        )}
+      </ConfirmDialog>
+
       <ConfirmDialog
         open={confirmBatchDiscardIds !== null}
         title='批量清理草稿'

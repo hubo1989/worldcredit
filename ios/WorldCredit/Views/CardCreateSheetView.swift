@@ -5,6 +5,15 @@ struct CardCreateSheetView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(AppState.self) private var appState
 
+    let initialBankId: String?
+    let initialBankName: String?
+    let initialProductId: String?
+    let initialCurrency: String?
+    let initialHolderId: String?
+    let initialLast4: String?
+    let initialBillingDay: Int?
+    let initialCreditLimit: Double?
+
     @State private var selectedBankId: String = ""
     @State private var selectedCardProductId: String = ""
     @State private var cardName: String = ""
@@ -18,6 +27,35 @@ struct CardCreateSheetView: View {
     @State private var products: [CardProduct] = []
     @State private var isSubmitting: Bool = false
     @State private var errorMessage: String?
+
+    init(
+        initialBankId: String? = nil,
+        initialBankName: String? = nil,
+        initialProductId: String? = nil,
+        initialCurrency: String? = nil,
+        initialHolderId: String? = nil,
+        initialLast4: String? = nil,
+        initialBillingDay: Int? = nil,
+        initialCreditLimit: Double? = nil
+    ) {
+        self.initialBankId = initialBankId
+        self.initialBankName = initialBankName
+        self.initialProductId = initialProductId
+        self.initialCurrency = initialCurrency
+        self.initialHolderId = initialHolderId
+        self.initialLast4 = initialLast4
+        self.initialBillingDay = initialBillingDay
+        self.initialCreditLimit = initialCreditLimit
+        if let initialLast4, !initialLast4.isEmpty {
+            _cardNumberLast4 = State(initialValue: initialLast4)
+        }
+        if let initialBillingDay, initialBillingDay >= 1 && initialBillingDay <= 31 {
+            _billingDayText = State(initialValue: String(initialBillingDay))
+        }
+        if let initialCreditLimit, initialCreditLimit > 0 {
+            _creditLimitText = State(initialValue: String(Int(initialCreditLimit.rounded())))
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -180,11 +218,27 @@ struct CardCreateSheetView: View {
     private func loadBanks() async {
         let bList = await appState.allBanks()
         self.banks = bList
-        if let first = bList.first, selectedBankId.isEmpty {
-            selectedBankId = first.id
+        if selectedBankId.isEmpty {
+            if let initialBankId, bList.contains(where: { $0.id == initialBankId }) {
+                selectedBankId = initialBankId
+            } else if let hint = initialBankName?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                      !hint.isEmpty,
+                      let matched = bList.first(where: {
+                          $0.name.lowercased().contains(hint) ||
+                          hint.contains($0.name.lowercased()) ||
+                          ($0.shortName.map { hint.contains($0.lowercased()) } ?? false)
+                      }) {
+                selectedBankId = matched.id
+            } else if let first = bList.first {
+                selectedBankId = first.id
+            }
         }
-        if selectedHolderId.isEmpty, let firstHolder = appState.dashboardHolders.first {
-            selectedHolderId = firstHolder.id
+        if selectedHolderId.isEmpty {
+            if let initialHolderId, appState.dashboardHolders.contains(where: { $0.id == initialHolderId }) {
+                selectedHolderId = initialHolderId
+            } else if let firstHolder = appState.dashboardHolders.first {
+                selectedHolderId = firstHolder.id
+            }
         }
     }
 
@@ -195,10 +249,14 @@ struct CardCreateSheetView: View {
         }
         let prods = await appState.cardProducts(for: newBankId)
         self.products = prods
-        if let first = prods.first {
-            selectedCardProductId = first.id
+        let preferred =
+            (initialProductId.flatMap { id in prods.first(where: { $0.id == id }) }) ??
+            (initialCurrency.flatMap { cur in prods.first(where: { $0.currency.uppercased() == cur.uppercased() }) }) ??
+            prods.first
+        if let target = preferred {
+            selectedCardProductId = target.id
             if cardName.isEmpty {
-                cardName = first.cardName
+                cardName = target.cardName
             }
         } else {
             selectedCardProductId = ""

@@ -415,4 +415,87 @@ struct OmnibusImportModelsTests {
         #expect(recorded.contains("/api/rpc/emailRules/deleteEmailRecognitionRule"))
         #expect(recorded.contains("/api/rpc/billDrafts/discardBillImportDraft"))
     }
+
+    @Test("BillImportDraftDTO 解码 suggested_new_card 且 confirmBillImportDraft 发送 quick_create_card")
+    func decodesSuggestedNewCardAndSendsQuickCreateCard() async throws {
+        let json = """
+        {
+          "id": "draft-auto-card",
+          "created_by": "u-1",
+          "source_type": "email",
+          "status": "draft",
+          "parse_status": "ready",
+          "card_id": null,
+          "holder_id": "h-1",
+          "parsed_payload": {
+            "bank_name": "招商银行",
+            "card_last4": "9527",
+            "bill_amount": 1234.56,
+            "currency": "CNY",
+            "bill_month": "2026-11",
+            "statement_date": "2026-11-15",
+            "due_date": "2026-12-05"
+          },
+          "suggested_new_card": {
+            "bank_id": "bank-cmb",
+            "bank_name": "招商银行",
+            "card_product_id": "cp-cmb",
+            "card_name": "招行经典白",
+            "currency": "CNY",
+            "holder_id": "h-1",
+            "holder_name": "张三",
+            "card_number_last4": "9527",
+            "billing_day": 15,
+            "credit_limit": 50000,
+            "ready_to_create": true,
+            "missing_fields": []
+          },
+          "created_at": "2026-11-16T08:00:00Z"
+        }
+        """
+        let dto = try JSONDecoder().decode(BillImportDraftDTO.self, from: Data(json.utf8))
+        #expect(dto.suggestedNewCard?.readyToCreate == true)
+        #expect(dto.suggestedNewCard?.bankId == "bank-cmb")
+        #expect(dto.suggestedNewCard?.cardNumberLast4 == "9527")
+        #expect(dto.suggestedNewCard?.billingDay == 15)
+
+        final class BodyCapture: @unchecked Sendable {
+            var body: String = ""
+        }
+        let bodyCapture = BodyCapture()
+        let client = makeClient { request in
+            bodyCapture.body = String(data: request.httpBody ?? Data(), encoding: .utf8) ?? ""
+            let res = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            let billJson = """
+            {
+              "data": {
+                "id": "bill-created-1",
+                "card_id": "card-created-1",
+                "bill_month": "2026-11",
+                "bill_amount": 1234.56,
+                "min_payment": 0,
+                "due_date": "2026-12-05",
+                "status": "unpaid"
+              }
+            }
+            """
+            return (Data(billJson.utf8), res)
+        }
+
+        let bill = try await client.confirmBillImportDraft(
+            draftId: "draft-auto-card",
+            quickCreateCard: QuickCreateCardRequest(
+                holderId: "h-1",
+                cardProductId: "cp-cmb",
+                bankId: "bank-cmb",
+                cardName: "招行经典白",
+                cardNumberLast4: "9527",
+                billingDay: 15,
+                creditLimit: 50000
+            )
+        )
+        #expect(bill.cardId == "card-created-1")
+        #expect(bodyCapture.body.contains("quick_create_card"))
+        #expect(bodyCapture.body.contains("9527"))
+    }
 }

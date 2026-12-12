@@ -15,6 +15,7 @@ export type {
   DraftParseStatus,
   DraftSourceType,
   DuplicateBillPreview,
+  SuggestedNewCard,
   ForceClearDraftsScope,
   ForceClearDraftsInput,
   ForceClearDraftsResult,
