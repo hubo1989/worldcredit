@@ -189,6 +189,23 @@ export function sumByCurrency<T>(
   }
 }
 
+/**
+ * 金额的数字部分（不含币种符号）。固定 zh-CN 千分位，不随浏览器地区变化；
+ * 有分时补足两位（1,234.50，不再出现 1,234.5 这种一位小数），整数不带小数（3,210）。
+ * fixedCents：始终两位小数（还款表单等需要精确到分的场景，如 500.00）。
+ */
+export function formatAmount(
+  value: number | string | null | undefined,
+  options?: { fixedCents?: boolean },
+): string {
+  const rounded = Math.round((Number(value) || 0) * 100) / 100
+  const safe = rounded === 0 ? 0 : rounded // 抹掉 -0，避免显示「-0」
+  return safe.toLocaleString('zh-CN', {
+    minimumFractionDigits: options?.fixedCents || !Number.isInteger(safe) ? 2 : 0,
+    maximumFractionDigits: 2,
+  })
+}
+
 const SYMBOL_CACHE = new Map<string, string>()
 
 /** 取币种符号（¥ / US$ / HK$）。未知币种回落到币种代码本身，不假装它是人民币。 */

@@ -19,6 +19,7 @@ import type { PaymentFxLockFields } from "@/lib/direction3/types";
 import { createCard } from "@/lib/api/cards";
 import { type NativeQuickAction } from "@/lib/native-action";
 import type { CardHolder, CreditCard } from "@/lib/types";
+import { currencySymbol, formatAmount } from "@/lib/fx";
 
 /**
  * 记一笔 ActionSheet（§5.2）。
@@ -56,7 +57,7 @@ export function QuickActionSheet({ open, onClose, onChanged, initialAction }: Pr
 
   // 还款选择账单相关
   const [unpaidBills, setUnpaidBills] = useState<
-    Array<{ id: string; bill_month: string; bill_amount: number }>
+    Array<{ id: string; bill_month: string; bill_amount: number; currency?: string | null }>
   >([]);
   const [billPickerOpen, setBillPickerOpen] = useState(false);
   const [pickedBill, setPickedBill] = useState<{
@@ -346,7 +347,7 @@ export function QuickActionSheet({ open, onClose, onChanged, initialAction }: Pr
                   {b.bill_month} 账单
                 </span>
                 <span className="num-tabular mt-1 block text-[15px] font-bold leading-5 text-d-text">
-                  ¥{Number(b.bill_amount).toLocaleString()}
+                  {currencySymbol(b.currency || "CNY")}{formatAmount(b.bill_amount)}
                 </span>
               </span>
               <ChevronRightIcon size={18} className="shrink-0 text-d-muted" />

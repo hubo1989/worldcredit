@@ -92,13 +92,13 @@ describe('溢缴款兼容：负金额账单端到端处理', () => {
     })
 
     it('formatMoney、formatDraftAmount 与 formatSignedAmount 将负号放在币种符号前', () => {
-      expect(formatMoney(-88.5, 'CNY')).toBe('-¥88.5')
+      expect(formatMoney(-88.5, 'CNY')).toBe('-¥88.50')
       expect(formatMoney(-120.25, 'USD')).toBe('-US$120.25')
-      expect(formatDraftAmount(-88.5, 'CNY')).toBe('-¥88.5')
-      expect(formatDraftAmount(-210.5, 'HKD')).toBe('-HK$210.5')
+      expect(formatDraftAmount(-88.5, 'CNY')).toBe('-¥88.50')
+      expect(formatDraftAmount(-210.5, 'HKD')).toBe('-HK$210.50')
       expect(formatSignedAmount(null, '¥')).toBe('—')
-      expect(formatSignedAmount(-88.5, '¥')).toBe('-¥88.5')
-      expect(formatSignedAmount(1234.5, '¥')).toBe('¥1,234.5')
+      expect(formatSignedAmount(-88.5, '¥')).toBe('-¥88.50')
+      expect(formatSignedAmount(1234.5, '¥')).toBe('¥1,234.50')
       expect(deriveInitialBillStatus(0)).toBe('paid')
       expect(deriveInitialBillStatus(-10)).toBe('paid')
       expect(deriveInitialBillStatus(100)).toBe('unpaid')

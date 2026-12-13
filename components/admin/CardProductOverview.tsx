@@ -1,6 +1,7 @@
 'use client'
 
 import type { CardProductStat } from '@/lib/api/dashboard'
+import { currencySymbol, formatAmount } from '@/lib/fx'
 
 interface CardProductOverviewProps {
   data: CardProductStat[]
@@ -48,7 +49,7 @@ export function CardProductOverview({ data }: CardProductOverviewProps) {
                   <td className={`${TD_CLS} font-medium text-d-text`}>{p.card_name}</td>
                   <td className={TD_CLS}>{p.currency}</td>
                   <td className={`${TD_CLS} text-right tabular-nums`}>
-                    {p.annual_fee ? `¥${Number(p.annual_fee).toLocaleString()}` : '免年费'}
+                    {p.annual_fee ? `${currencySymbol(p.currency)}${formatAmount(p.annual_fee)}` : '免年费'}
                   </td>
                   <td className={`${TD_CLS} text-[12px]`}>{p.annual_fee_waiver || '—'}</td>
                   <td className={`${TD_CLS} text-right`}>

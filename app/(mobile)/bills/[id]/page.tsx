@@ -16,7 +16,7 @@ import type { CreditCardWithProduct } from '@/lib/api/cards'
 import { useAuth } from '@/lib/auth'
 import { useUserPreferences } from '@/lib/hooks/useUserPreferences'
 import { resolveDisplayCurrency } from '@/lib/api/preferences.shared'
-import { currencySymbol, fetchRates, type FxRates } from '@/lib/fx'
+import { currencySymbol, fetchRates, type FxRates, formatAmount } from '@/lib/fx'
 import { getBillItems, submitBillPayment } from '@/lib/direction3/rpc'
 import type { BillItem, PaymentFxLockFields, PaymentWithFx } from '@/lib/direction3/types'
 import {
@@ -396,7 +396,7 @@ export default function BillDetailPage({ params }: { params: Promise<{ id: strin
             label='信用额度'
             value={
               effLimit !== null && effLimit !== undefined
-                ? `${sym}${Number(effLimit).toLocaleString()}`
+                ? `${sym}${formatAmount(effLimit)}`
                 : '—'
             }
           />
@@ -459,7 +459,7 @@ export default function BillDetailPage({ params }: { params: Promise<{ id: strin
               >
                 <div className='min-w-0 flex-1'>
                   <p className='num-tabular text-[15px] font-bold text-d-success-ink'>
-                    +{sym}{Number(p.amount).toLocaleString()}
+                    +{sym}{formatAmount(p.amount)}
                   </p>
                   <p className='mt-0.5 text-[12px] leading-4 text-d-muted'>
                     {format(new Date(p.paid_at), 'yyyy-MM-dd')}
@@ -467,7 +467,7 @@ export default function BillDetailPage({ params }: { params: Promise<{ id: strin
                   </p>
                   {p.settled_currency != null && p.settled_amount != null && p.locked_fx_rate != null && (
                     <p className='mt-0.5 inline-flex rounded bg-d-success-soft px-1.5 py-0.5 text-[10px] font-semibold text-d-success-ink'>
-                      已锁汇率 1 {billCurrency} = {Number(p.locked_fx_rate).toFixed(4)} {p.settled_currency} · 实付 {currencySymbol(p.settled_currency)}{Number(p.settled_amount).toLocaleString()}
+                      已锁汇率 1 {billCurrency} = {Number(p.locked_fx_rate).toFixed(4)} {p.settled_currency} · 实付 {currencySymbol(p.settled_currency)}{formatAmount(p.settled_amount)}
                     </p>
                   )}
                   {!(p.settled_currency != null && p.settled_amount != null && p.locked_fx_rate != null) && billCurrency !== displayCurrency && (

@@ -5,7 +5,7 @@ import { Modal } from '@/components/obsidian/overlays'
 import { Button } from '@/components/obsidian/controls'
 import { SelectField, TextField } from '@/components/obsidian/fields'
 import { Alert } from '@/components/obsidian/feedback'
-import { currencySymbol, normalizeCurrencyOrDefault, type FxRates } from '@/lib/fx'
+import { currencySymbol, normalizeCurrencyOrDefault, type FxRates, formatAmount } from '@/lib/fx'
 import {
   computeLockedRate,
   computeSettledAmount,
@@ -186,7 +186,7 @@ export function PaymentForm({
     >
       <p className='mb-4 text-[14px] leading-5 text-d-muted'>
         账单总额: {billSym}
-        {totalAmount.toFixed(2)}（{normalizedBillCur}）
+        {formatAmount(totalAmount, { fixedCents: true })}（{normalizedBillCur}）
       </p>
 
       {error && (

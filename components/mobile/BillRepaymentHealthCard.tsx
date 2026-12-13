@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from 'react'
 import { TextField } from '@/components/obsidian/fields'
-import { currencySymbol } from '@/lib/fx'
+import { currencySymbol, formatAmount } from '@/lib/fx'
 import { addMonthsToPayablePeriod, billEffectiveStatementDate } from '@/lib/utils'
 import {
   estimateBillRepaymentHealth,
@@ -113,7 +113,7 @@ export function BillRepaymentHealthCard({ bill, cardType, currency, items, payme
       return (
         <div className='rounded-xl bg-d-gold-soft px-3 py-2 text-[12px] font-semibold text-d-warn-ink'>
           最低还款已覆盖 · 仍欠 {sym}
-          {health.remaining_amount.toLocaleString()}，按最低还款将产生循环利息
+          {formatAmount(health.remaining_amount)}，按最低还款将产生循环利息
         </div>
       )
     }
@@ -122,7 +122,7 @@ export function BillRepaymentHealthCard({ bill, cardType, currency, items, payme
       <div className='rounded-xl bg-d-danger-soft px-3 py-2 text-[12px] font-semibold text-d-danger-ink'>
         <p>
           未覆盖最低还款 · 尚差 {sym}
-          {health.uncovered_min.toLocaleString()}
+          {formatAmount(health.uncovered_min)}
         </p>
         {health.is_overdue && (
           <p className='mt-0.5 text-[11px]'>
@@ -177,7 +177,7 @@ export function BillRepaymentHealthCard({ bill, cardType, currency, items, payme
             }
           >
             {sym}
-            {health.estimated_interest.toFixed(2)}
+            {formatAmount(health.estimated_interest)}
           </span>
         </div>
 
@@ -243,14 +243,14 @@ export function BillRepaymentHealthCard({ bill, cardType, currency, items, payme
               <span className='text-d-muted'>模拟至下期出账日预估利息</span>
               <span className='num-tabular font-bold text-d-warn-ink'>
                 {sym}
-                {activeSim.estimated_interest.toFixed(2)}
+                {formatAmount(activeSim.estimated_interest)}
               </span>
             </div>
             <div className='mt-1.5 flex items-center justify-between rounded-xl bg-d-subtle px-3 py-2 text-[12px]'>
               <span className='text-d-muted'>预计滚入下期本息合计</span>
               <span className='num-tabular font-bold text-d-text'>
                 {sym}
-                {(activeSim.remaining_amount + activeSim.estimated_interest).toFixed(2)}
+                {formatAmount(activeSim.remaining_amount + activeSim.estimated_interest)}
               </span>
             </div>
           </div>
