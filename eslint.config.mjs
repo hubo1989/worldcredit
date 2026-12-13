@@ -125,6 +125,14 @@ export default tseslint.config(
       "import_bills.mjs",
       // Swift 工具链管辖（SPM 的 .build/checkouts 含第三方 js，不归 web lint）
       "ios/**",
+      // 本地 AI 工具目录（已 gitignore，宿主会往新 worktree 里注入技能脚本），不是应用源码
+      ".agents/**",
+      ".claude/**",
+      ".codex/**",
+      ".omc/**",
+      ".omo/**",
+      ".pi/**",
+      ".zcode/**",
     ],
   },
 );
