@@ -8,7 +8,7 @@ import { BottomSheet } from '@/components/obsidian/overlays'
 import { CheckRow, Toggle } from '@/components/obsidian/controls'
 import { SelectField } from '@/components/obsidian/fields'
 import { Alert, Skeleton } from '@/components/obsidian/feedback'
-import { currencySymbol } from '@/lib/fx'
+import { currencySymbol, formatAmount } from '@/lib/fx'
 import { categoryLabel } from '@/lib/direction3/pure'
 import { getCategoryDrilldownItems, updateBillItem } from '@/lib/direction3/rpc'
 import {
@@ -19,6 +19,7 @@ import {
   type CategoryDrilldownItem,
   type SpendCategory,
 } from '@/lib/direction3/types'
+import { CHART_SERIES, CHART_TOOLTIP_ITEM_STYLE, CHART_TOOLTIP_STYLE } from '@/components/obsidian/chart-theme'
 
 const COLORS = [
   '#7aadff',
@@ -33,12 +34,6 @@ const COLORS = [
   '#a5b4fc',
 ]
 
-const TOOLTIP_STYLE = {
-  backgroundColor: '#131a2a',
-  border: '1px solid #26304a',
-  borderRadius: 12,
-  color: '#f5f7fa',
-}
 
 const CATEGORY_OPTIONS = [
   { value: '', label: '未分类' },
@@ -74,7 +69,7 @@ export function CategoryBreakdownSection({
   const [savingItemId, setSavingItemId] = useState<string | null>(null)
 
   const sym = currencySymbol(displayCurrency)
-  const formatCurrency = (val: number) => `${sym}${val.toFixed(2)}`
+  const formatCurrency = (val: number) => `${sym}${formatAmount(val)}`
 
   const openDrilldown = async (cat: CategoryBreakdownItem) => {
     setDrillCategory(cat)
@@ -190,7 +185,7 @@ export function CategoryBreakdownSection({
                     return `${label} ${Number(p.percentage || 0).toFixed(1)}%`
                   }}
                   outerRadius={80}
-                  fill='#7aadff'
+                  fill={CHART_SERIES.primary}
                   dataKey='amount'
                   onClick={(_, index) => {
                     const cat = breakdown.items[index]
@@ -207,8 +202,8 @@ export function CategoryBreakdownSection({
                 </Pie>
                 <Tooltip
                   formatter={(value: unknown) => formatCurrency(Number(value) || 0)}
-                  contentStyle={TOOLTIP_STYLE}
-                  itemStyle={{ color: '#f5f7fa' }}
+                  contentStyle={CHART_TOOLTIP_STYLE}
+                  itemStyle={CHART_TOOLTIP_ITEM_STYLE}
                 />
               </PieChart>
             </ResponsiveContainer>
@@ -245,7 +240,7 @@ export function CategoryBreakdownSection({
                         <p className='mt-0.5 pl-5 text-[11px] text-d-muted'>
                           原币：
                           {currencyEntries
-                            .map(([cur, amt]) => `${cur} ${currencySymbol(cur)}${amt.toFixed(2)}`)
+                            .map(([cur, amt]) => `${cur} ${currencySymbol(cur)}${formatAmount(amt)}`)
                             .join(' · ')}
                         </p>
                       )}
@@ -267,7 +262,7 @@ export function CategoryBreakdownSection({
               <p className='text-[12px] text-d-muted'>
                 未归类退款抵扣：
                 {unallocatedEntries
-                  .map(([cur, amt]) => `${cur} ${currencySymbol(cur)}${Math.abs(amt).toFixed(2)}`)
+                  .map(([cur, amt]) => `${cur} ${currencySymbol(cur)}${formatAmount(Math.abs(amt))}`)
                   .join(' · ')}
               </p>
             )}
@@ -333,7 +328,7 @@ export function CategoryBreakdownSection({
                         }
                       >
                         {isRefund ? `-${itemSym}` : itemSym}
-                        {Number(item.amount).toFixed(2)}
+                        {formatAmount(item.amount)}
                       </span>
                     </div>
                     <div className='mt-2'>

@@ -7,6 +7,7 @@
 import { useState } from 'react'
 import type { TaskView } from '@/lib/opportunities/tasks.server'
 import { ManualProgressEditor } from './ManualProgressEditor'
+import { CheckIcon } from '@/components/icons/WcIcon'
 
 const TYPE_LABELS: Record<string, string> = {
   annual_fee: '年费任务',
@@ -54,8 +55,13 @@ export function TaskList({ tasks, onReload }: { tasks: TaskView[]; onReload: () 
                 <div className='mt-2 flex flex-col gap-1'>
                   {task.cycle.groups.map((group) => (
                     <div key={group.id} className='rounded-xl bg-d-subtle px-3 py-2'>
-                      <p className='text-[11px] text-d-muted'>
-                        {group.satisfied ? '✓ 任选一组满足' : '组内需全部满足（组间任一）'}
+                      <p className='flex items-center gap-1 text-[11px] text-d-muted'>
+                        {group.satisfied ? (
+                          <>
+                            <CheckIcon size={13} className='text-d-success-ink' />
+                            任选一组满足
+                          </>
+                        ) : '组内需全部满足（组间任一）'}
                       </p>
                       {group.metrics.map((metric) => (
                         <p key={metric.id} className='text-[12px] leading-5 text-d-text'>

@@ -35,7 +35,7 @@ export function BillsOverlays(vm: BillsOverlaysProps) {
               type='button'
               onClick={vm.onPayAllConfirm}
               disabled={vm.paying}
-              className='h-10 rounded-xl bg-d-danger px-5 text-sm font-bold text-white disabled:opacity-50'
+              className='wc-press h-10 rounded-xl bg-d-danger px-5 text-sm font-bold text-white disabled:opacity-50'
             >
               确认全部结清
             </button>

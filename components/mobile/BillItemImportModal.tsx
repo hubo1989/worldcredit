@@ -5,7 +5,7 @@ import { Modal } from '@/components/obsidian/overlays'
 import { Button, CheckRow } from '@/components/obsidian/controls'
 import { SelectField, TextArea } from '@/components/obsidian/fields'
 import { Alert } from '@/components/obsidian/feedback'
-import { currencySymbol } from '@/lib/fx'
+import { currencySymbol, formatAmount } from '@/lib/fx'
 import {
   inferCsvColumnMapping,
   parseCsvBillItems,
@@ -22,6 +22,7 @@ import {
   type BillItem,
   type SpendCategory,
 } from '@/lib/direction3/types'
+import { CheckIcon } from '@/components/icons/WcIcon'
 
 const MAX_IMPORT_ITEMS = 500
 
@@ -437,13 +438,13 @@ export function BillItemImportModal({
                     >
                       <span
                         className={
-                          'flex h-5 w-5 shrink-0 items-center justify-center rounded border text-[11px] font-bold ' +
+                          'flex h-5 w-5 shrink-0 items-center justify-center rounded border transition-colors duration-150 ' +
                           (row.checked
                             ? 'border-d-accent bg-d-accent text-white'
                             : 'border-d-border bg-transparent')
                         }
                       >
-                        {row.checked ? '✓' : ''}
+                        {row.checked ? <CheckIcon size={14} /> : null}
                       </span>
                       <span className='min-w-0 flex-1'>
                         <span className='block truncate text-[13px] font-semibold text-d-text'>
@@ -467,7 +468,7 @@ export function BillItemImportModal({
                         (isRefund ? 'text-d-success-ink' : 'text-d-text')
                       }
                     >
-                      {signed < 0 ? `-${rowSym}${Math.abs(signed).toFixed(2)}` : `${rowSym}${signed.toFixed(2)}`}
+                      {signed < 0 ? `-${rowSym}${formatAmount(Math.abs(signed))}` : `${rowSym}${formatAmount(signed)}`}
                     </span>
                   </div>
 

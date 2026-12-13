@@ -13,17 +13,12 @@ import {
   YAxis,
 } from 'recharts'
 import { Alert, Skeleton } from '@/components/obsidian/feedback'
-import { currencySymbol } from '@/lib/fx'
+import { currencySymbol, formatAmount } from '@/lib/fx'
 import { getCashflowForecast } from '@/lib/direction3/rpc'
 import type { CashflowForecastResult, CashflowHorizonDays } from '@/lib/direction3/types'
+import { CHART_AXIS_TICK, CHART_GRID_STROKE, CHART_LEGEND_STYLE, CHART_SERIES, CHART_TOOLTIP_LABEL_STYLE, CHART_TOOLTIP_STYLE } from '@/components/obsidian/chart-theme'
 
-const AXIS_TICK = { fontSize: 11, fill: '#9aa6bc' }
-const TOOLTIP_STYLE = {
-  backgroundColor: '#131a2a',
-  border: '1px solid #26304a',
-  borderRadius: 12,
-  color: '#f5f7fa',
-}
+const AXIS_TICK = { ...CHART_AXIS_TICK, fontSize: 11 }
 
 const SOURCE_BADGES: Record<'bill' | 'installment' | 'payable', { label: string; cls: string }> = {
   bill: { label: '账单', cls: 'bg-d-subtle text-d-accent-light' },
@@ -107,7 +102,7 @@ export function CashflowForecastSection({ holderId, displayCurrency }: Props) {
               <p className='font-semibold'>
                 当前另有 {forecast.overdue_alert.count} 笔已逾期未还（
                 {Object.entries(forecast.overdue_alert.by_currency)
-                  .map(([cur, amt]) => `${cur} ${currencySymbol(cur)}${amt.toFixed(2)}`)
+                  .map(([cur, amt]) => `${cur} ${currencySymbol(cur)}${formatAmount(amt)}`)
                   .join(' · ')}
                 ），需立即处理
               </p>
@@ -131,7 +126,7 @@ export function CashflowForecastSection({ holderId, displayCurrency }: Props) {
                       </span>
                       <span className='num-tabular text-[17px] font-bold text-d-text'>
                         {sym}
-                        {res.total.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                        {formatAmount(res.total)}
                       </span>
                     </div>
                     <p className='mt-1 text-[11px] text-d-muted'>
@@ -152,9 +147,7 @@ export function CashflowForecastSection({ holderId, displayCurrency }: Props) {
               折合 {displayCurrency} 约{' '}
               <span className='num-tabular font-bold text-d-text'>
                 {targetSym}
-                {forecast.converted_summary.total.toLocaleString(undefined, {
-                  maximumFractionDigits: 2,
-                })}
+                {formatAmount(forecast.converted_summary.total)}
               </span>
               （按当前参考汇率）
             </p>
@@ -162,7 +155,7 @@ export function CashflowForecastSection({ holderId, displayCurrency }: Props) {
             <Alert severity='warning'>
               缺汇率币种（{forecast.converted_summary.unconverted_currencies.join('、')}
               ）未计入折算总计，请以上方原币分列为准（已折算部分：{targetSym}
-              {forecast.converted_summary.total.toFixed(2)}）
+              {formatAmount(forecast.converted_summary.total)}）
             </Alert>
           )}
 
@@ -177,18 +170,18 @@ export function CashflowForecastSection({ holderId, displayCurrency }: Props) {
               {/* 堆叠柱状图 */}
               <ResponsiveContainer width='100%' height={220}>
                 <BarChart data={forecast.buckets}>
-                  <CartesianGrid strokeDasharray='3 3' stroke='#26304a' />
-                  <XAxis dataKey='label' tick={AXIS_TICK} stroke='#26304a' />
-                  <YAxis tick={AXIS_TICK} stroke='#26304a' />
+                  <CartesianGrid strokeDasharray='3 3' stroke={CHART_GRID_STROKE} />
+                  <XAxis dataKey='label' tick={AXIS_TICK} stroke={CHART_GRID_STROKE} />
+                  <YAxis tick={AXIS_TICK} stroke={CHART_GRID_STROKE} />
                   <Tooltip
-                    formatter={(value: unknown) => `${targetSym}${Number(value || 0).toFixed(2)}`}
-                    contentStyle={TOOLTIP_STYLE}
-                    labelStyle={{ color: '#9aa6bc' }}
+                    formatter={(value: unknown) => `${targetSym}${formatAmount(Number(value || 0))}`}
+                    contentStyle={CHART_TOOLTIP_STYLE}
+                    labelStyle={CHART_TOOLTIP_LABEL_STYLE}
                   />
-                  <Legend wrapperStyle={{ color: '#9aa6bc', fontSize: 12 }} />
-                  <Bar dataKey='bill' stackId='a' fill='#7aadff' name='账单待还' />
+                  <Legend wrapperStyle={{ ...CHART_LEGEND_STYLE, fontSize: 12 }} />
+                  <Bar dataKey='bill' stackId='a' fill={CHART_SERIES.primary} name='账单待还' />
                   <Bar dataKey='installment' stackId='a' fill='#c4a5ff' name='分期应还' />
-                  <Bar dataKey='payable' stackId='a' fill='#ffc46b' name='固定支出' />
+                  <Bar dataKey='payable' stackId='a' fill={CHART_SERIES.warning} name='固定支出' />
                 </BarChart>
               </ResponsiveContainer>
 
@@ -242,9 +235,7 @@ export function CashflowForecastSection({ holderId, displayCurrency }: Props) {
                       </div>
                       <span className='num-tabular shrink-0 text-[14px] font-bold text-d-text'>
                         {sym}
-                        {Number(item.amount).toLocaleString(undefined, {
-                          maximumFractionDigits: 2,
-                        })}
+                        {formatAmount(item.amount)}
                       </span>
                     </div>
                   )

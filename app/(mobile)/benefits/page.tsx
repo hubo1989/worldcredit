@@ -5,7 +5,10 @@
 // 页面不再自行判断。目录维护入口保留 admin-only。
 
 import { useCallback, useEffect, useState } from 'react'
+import Link from 'next/link'
 import { AiSparkleIcon, PlusIcon } from '@/components/icons/WcIcon'
+import { ConfirmDialog, Modal, Toast } from '@/components/obsidian/overlays'
+import { Button } from '@/components/obsidian/controls'
 import {
   getAllMyBenefits,
   autoEnrichCardBenefits,
@@ -33,6 +36,16 @@ export default function BenefitsPage() {
   const [collectingAi, setCollectingAi] = useState(false)
   const [editOpen, setEditOpen] = useState(false)
   const [editingBenefit, setEditingBenefit] = useState<(Benefit & { definition_id?: string | null }) | null>(null)
+  const [toast, setToast] = useState<{ open: boolean; message: string; severity: 'success' | 'info' | 'error' }>({
+    open: false,
+    message: '',
+    severity: 'info',
+  })
+  const [aiCandidates, setAiCandidates] = useState<string[] | null>(null)
+  const [archiveTargetId, setArchiveTargetId] = useState<string | null>(null)
+  const [archiving, setArchiving] = useState(false)
+  const notify = (message: string, severity: 'success' | 'info' | 'error' = 'info') =>
+    setToast({ open: true, message, severity })
 
   const loadData = useCallback(async () => {
     if (!user) return
@@ -89,7 +102,7 @@ export default function BenefitsPage() {
         })
         await loadData()
       } catch (err) {
-        alert(err instanceof Error ? err.message : String(err))
+        setToast({ open: true, message: err instanceof Error ? err.message : String(err), severity: 'error' })
       }
     },
     [loadData],
@@ -104,12 +117,12 @@ export default function BenefitsPage() {
 
   const handleAutoCollectAi = async () => {
     if (catalogBenefits.length === 0 && products.length === 0) {
-      alert('请先添加至少一张信用卡后再尝试 AI 自动搜集权益。')
+      notify('请先添加至少一张信用卡后再尝试 AI 自动搜集权益。')
       return
     }
     const sample = products[0]
     if (!sample) {
-      alert('未检测到关联卡片产品')
+      notify('未检测到关联卡片产品')
       return
     }
     setCollectingAi(true)
@@ -118,59 +131,64 @@ export default function BenefitsPage() {
       // publishOpportunityVersion 正式发布。
       const preview = await autoEnrichCardBenefits(sample.id, sample.bank_name, sample.card_name)
       if (preview.candidates.length > 0) {
-        alert(
-          `已检索到 ${preview.candidates.length} 项候选（未写入目录）：
-${preview.candidates.map((c) => `· ${c.name}`).join('\n')}
-请在管理端逐项复核来源后发布。`,
-        )
+        setAiCandidates(preview.candidates.map((c) => c.name))
       } else {
-        alert('未检索到候选。')
+        notify('未检索到候选。')
       }
     } catch (err) {
-      alert('AI 搜集失败: ' + (err instanceof Error ? err.message : String(err)))
+      notify('AI 搜集失败: ' + (err instanceof Error ? err.message : String(err)), 'error')
     } finally {
       setCollectingAi(false)
     }
   }
 
-  const handleDeleteBenefit = async (id: string) => {
-    if (!confirm('确定要归档这项权益吗？历史使用记录会保留。')) return
+  const handleDeleteBenefit = (id: string) => setArchiveTargetId(id)
+
+  const confirmArchive = async () => {
+    if (!archiveTargetId) return
+    setArchiving(true)
     try {
-      await deleteBenefit(id)
+      await deleteBenefit(archiveTargetId)
+      setArchiveTargetId(null)
+      setEditingBenefit(null)
+      notify('已归档，历史使用记录已保留', 'success')
       await loadData()
     } catch (err) {
-      alert('归档失败: ' + (err instanceof Error ? err.message : String(err)))
+      notify('归档失败: ' + (err instanceof Error ? err.message : String(err)), 'error')
+    } finally {
+      setArchiving(false)
     }
   }
 
   return (
     <div className='obsidian-dashboard min-h-dvh bg-d-bg px-5 pb-24 pt-4 text-d-text'>
-      <div className='mb-4 flex flex-wrap items-start justify-between gap-x-2.5 gap-y-1.5'>
-        <div className='min-w-0 flex-1'>
-          <p className='whitespace-nowrap text-[20px] font-bold leading-7 text-d-text'>我的权益</p>
+      {/* 标题块给 12rem 基准宽：放不下时操作胶囊整组换行，而不是把标题挤成一列 */}
+      <div className='mb-4 flex flex-wrap items-start justify-between gap-x-2.5 gap-y-3'>
+        <div className='min-w-0 flex-[1_1_12rem]'>
+          <p className='whitespace-nowrap text-[20px] font-bold leading-7 tracking-[-0.01em] text-d-text'>我的权益</p>
           <p className='mt-0.5 text-[12px] leading-4 text-d-muted'>
             个人台账：余额、使用历史与核对状态
           </p>
         </div>
-        <div className='flex shrink-0 gap-2'>
-          <a
+        <div className='flex shrink-0 flex-wrap gap-2'>
+          <Link
             href='/recommend'
-            className='flex h-11 items-center gap-1.5 whitespace-nowrap rounded-full border border-d-gold/50 bg-d-gold-soft px-3.5 text-[12px] font-semibold text-d-gold'
+            className='wc-press flex h-10 items-center gap-1.5 whitespace-nowrap rounded-full border border-d-gold/50 bg-d-gold-soft px-3.5 text-[12px] font-semibold text-d-gold'
           >
             消费前选卡
-          </a>
-          <a
+          </Link>
+          <Link
             href='/benefits/calendar'
-            className='flex h-10 items-center gap-1.5 whitespace-nowrap rounded-full border border-d-border px-3.5 text-[12px] font-semibold text-d-muted'
+            className='wc-press flex h-10 items-center gap-1.5 whitespace-nowrap rounded-full border border-d-border px-3.5 text-[12px] font-semibold text-d-muted hover:text-d-text'
           >
             日历 / 提醒
-          </a>
-          <a
+          </Link>
+          <Link
             href='/benefits/tasks'
-            className='flex h-10 items-center gap-1.5 whitespace-nowrap rounded-full border border-d-border px-3.5 text-[12px] font-semibold text-d-muted'
+            className='wc-press flex h-10 items-center gap-1.5 whitespace-nowrap rounded-full border border-d-border px-3.5 text-[12px] font-semibold text-d-muted hover:text-d-text'
           >
             任务 / 到账
-          </a>
+          </Link>
         </div>
         {isAdmin && (
           <div className='flex shrink-0 gap-2'>
@@ -178,7 +196,7 @@ ${preview.candidates.map((c) => `· ${c.name}`).join('\n')}
               type='button'
               disabled={collectingAi}
               onClick={handleAutoCollectAi}
-              className='flex h-10 items-center gap-1.5 whitespace-nowrap rounded-full bg-d-accent px-3.5 text-[12px] font-semibold text-white disabled:opacity-60'
+              className='wc-press flex h-10 items-center gap-1.5 whitespace-nowrap rounded-full bg-d-accent px-3.5 text-[12px] font-semibold text-white disabled:opacity-60'
             >
               <AiSparkleIcon size={14} />
               {collectingAi ? 'AI 搜集中...' : 'AI 搜集权益'}
@@ -189,7 +207,7 @@ ${preview.candidates.map((c) => `· ${c.name}`).join('\n')}
                 setEditingBenefit(null)
                 setEditOpen(true)
               }}
-              className='flex h-10 items-center gap-1.5 whitespace-nowrap rounded-full border border-d-accent px-3.5 text-[12px] font-semibold text-d-accent-light'
+              className='wc-press flex h-10 items-center gap-1.5 whitespace-nowrap rounded-full border border-d-accent px-3.5 text-[12px] font-semibold text-d-accent-light'
             >
               <PlusIcon size={14} />
               手动添加
@@ -240,6 +258,43 @@ ${preview.candidates.map((c) => `· ${c.name}`).join('\n')}
           }}
         />
       )}
+
+      <Modal
+        open={aiCandidates !== null}
+        onClose={() => setAiCandidates(null)}
+        title={`已检索到 ${aiCandidates?.length ?? 0} 项候选`}
+        footer={<Button onClick={() => setAiCandidates(null)}>知道了</Button>}
+      >
+        <p className='text-[13px] leading-5 text-d-muted'>候选尚未写入目录，请在管理端逐项复核来源后发布。</p>
+        <ul className='mt-3 flex flex-col gap-1.5'>
+          {(aiCandidates ?? []).map((name, i) => (
+            <li key={`${name}-${i}`} className='rounded-xl bg-d-subtle px-3 py-2 text-[13px] font-semibold leading-5'>
+              {name}
+            </li>
+          ))}
+        </ul>
+      </Modal>
+
+      <ConfirmDialog
+        open={archiveTargetId !== null}
+        title='归档这项权益？'
+        onClose={archiving ? () => {} : () => setArchiveTargetId(null)}
+        actions={
+          <>
+            <Button variant='ghost' disabled={archiving} onClick={() => setArchiveTargetId(null)}>取消</Button>
+            <Button variant='danger' loading={archiving} onClick={() => void confirmArchive()}>归档</Button>
+          </>
+        }
+      >
+        <p className='text-[13px] leading-5 text-d-muted'>归档后不再出现在台账中，历史使用记录会保留。</p>
+      </ConfirmDialog>
+
+      <Toast
+        open={toast.open}
+        message={toast.message}
+        severity={toast.severity}
+        onClose={() => setToast((t) => ({ ...t, open: false }))}
+      />
     </div>
   )
 }

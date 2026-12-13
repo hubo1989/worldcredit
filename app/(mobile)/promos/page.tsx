@@ -5,6 +5,7 @@
 // holder/card/bank/category/kind/status/q。分类与状态不再靠标题关键词猜测。
 
 import { useCallback, useEffect, useState } from 'react'
+import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { PromoIcon, PlusIcon } from '@/components/icons/WcIcon'
 import { ConfirmDialog, Toast } from '@/components/obsidian/overlays'
@@ -132,30 +133,31 @@ export default function PromosPage() {
 
   return (
     <div className='obsidian-dashboard min-h-dvh bg-d-bg px-5 pb-24 pt-4 text-d-text'>
-      <div className='mb-3 flex flex-wrap items-start justify-between gap-x-2.5 gap-y-1.5'>
-        <div className='min-w-0 flex-1'>
-          <p className='whitespace-nowrap text-[20px] font-bold leading-7 text-d-text'>我的可用机会</p>
+      {/* 标题块给 12rem 基准宽：放不下时操作胶囊整组换行，而不是把标题挤成一列 */}
+      <div className='mb-3 flex flex-wrap items-start justify-between gap-x-2.5 gap-y-3'>
+        <div className='min-w-0 flex-[1_1_12rem]'>
+          <p className='whitespace-nowrap text-[20px] font-bold leading-7 tracking-[-0.01em] text-d-text'>我的可用机会</p>
           <p className='mt-0.5 text-[12px] leading-4 text-d-muted'>
             下一步可做的动作：使用、领取或核对（{user?.name ?? ''}）
           </p>
         </div>
-        <div className='flex shrink-0 gap-2'>
-          <a
+        <div className='flex shrink-0 flex-wrap gap-2'>
+          <Link
             href='/recommend'
-            className='flex h-11 items-center gap-1.5 whitespace-nowrap rounded-full border border-d-gold/50 bg-d-gold-soft px-3.5 text-[12px] font-semibold text-d-gold'
+            className='wc-press flex h-10 items-center gap-1.5 whitespace-nowrap rounded-full border border-d-gold/50 bg-d-gold-soft px-3.5 text-[12px] font-semibold text-d-gold'
           >
             消费前选卡
-          </a>
-          <a
+          </Link>
+          <Link
             href='/benefits/calendar'
-            className='flex h-10 items-center gap-1.5 whitespace-nowrap rounded-full border border-d-border px-3.5 text-[12px] font-semibold text-d-muted'
+            className='wc-press flex h-10 items-center gap-1.5 whitespace-nowrap rounded-full border border-d-border px-3.5 text-[12px] font-semibold text-d-muted hover:text-d-text'
           >
             日历 / 提醒
-          </a>
+          </Link>
           <button
             type='button'
             onClick={() => setAddOpen(true)}
-            className='flex h-10 items-center gap-1.5 whitespace-nowrap rounded-full border border-d-accent px-3.5 text-[12px] font-semibold text-d-accent-light'
+            className='wc-press flex h-10 items-center gap-1.5 whitespace-nowrap rounded-full border border-d-accent px-3.5 text-[12px] font-semibold text-d-accent-light'
           >
             <PlusIcon size={14} />
             登记活动
