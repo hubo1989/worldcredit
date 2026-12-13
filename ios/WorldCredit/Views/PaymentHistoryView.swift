@@ -55,6 +55,7 @@ struct PaymentHistoryView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
                 .padding(.bottom, 24)
+                .wcReadableContainer()
             }
             .background(WCColors.canvas.ignoresSafeArea())
             .navigationTitle("还款记录")
@@ -149,7 +150,7 @@ struct PaymentHistoryView: View {
                 statusBadge
             }
 
-            Text("\(item.bill.dueDate) 到期")
+            Text("\(item.bill.effectiveDueDate) 到期")
                 .font(.caption)
                 .foregroundStyle(item.isOverdue ? WCColors.dangerInk : WCColors.textSecondary)
 
@@ -184,6 +185,7 @@ struct PaymentHistoryView: View {
             Text(value)
                 .font(.subheadline.bold())
                 .foregroundStyle(color)
+                .wcPrivacyBlur(appState.dashboardPrivacy)
         }
     }
 
@@ -293,6 +295,7 @@ struct PaymentHistoryView: View {
                 Text(money(p.amount))
                     .font(.headline.bold())
                     .foregroundStyle(WCColors.successInk)
+                    .wcPrivacyBlur(appState.dashboardPrivacy)
             }
 
             HStack(spacing: 8) {
@@ -333,6 +336,7 @@ struct PaymentHistoryView: View {
             Text("登记后剩余待还 \(money(entry.balanceAfter))")
                 .font(.caption2)
                 .foregroundStyle(WCColors.textSecondary)
+                .wcPrivacyBlur(appState.dashboardPrivacy, radius: 4)
         }
         .padding(14)
         .background(WCColors.surface, in: RoundedRectangle(cornerRadius: 12))

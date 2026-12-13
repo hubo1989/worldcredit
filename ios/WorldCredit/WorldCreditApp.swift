@@ -139,8 +139,9 @@ private struct PrivacyShieldView: View {
                         )
 
                     Image(systemName: "lock.shield.fill")
-                        .font(.system(size: 38))
-                        .foregroundStyle(Color(red: 0.85, green: 0.65, blue: 0.25))
+                        .font(.largeTitle)
+                        .foregroundStyle(WCColors.goldAccent)
+                        .accessibilityHidden(true)
                 }
 
                 Text("WorldCredit")

@@ -120,6 +120,7 @@ struct RegisterView: View {
             }
             .navigationTitle("注册账号")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isSubmitting)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") {

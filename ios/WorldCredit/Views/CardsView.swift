@@ -147,6 +147,7 @@ struct CardsView: View {
                 }
             }
             .navigationTitle("账户")
+            .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: CardDetailRoute.self) { route in
                 CardDetailView(cardId: route.cardId, initialSection: route.initialSection)
             }
@@ -158,34 +159,38 @@ struct CardsView: View {
             }
             .toolbar {
                 ToolbarItemGroup(placement: .primaryAction) {
-                    Button {
-                        HapticManager.impactLight()
-                        showingRecommendationSheet = true
-                    } label: {
-                        Image(systemName: "wand.and.stars")
-                    }
-                    .accessibilityLabel("选卡助手")
-                    .accessibilityIdentifier("cards.recommend")
-
-                    Button {
-                        HapticManager.impactLight()
-                        showingAnnualFeeRoiBoard = true
-                    } label: {
-                        Image(systemName: "chart.line.uptrend.xyaxis")
-                    }
-                    .accessibilityLabel("年费 ROI")
-                    .accessibilityIdentifier("cards.roiBoard")
-
-                    if selectedSegment == .credit {
+                    Menu {
                         Button {
                             HapticManager.impactLight()
-                            showingMergeWizard = true
+                            showingRecommendationSheet = true
                         } label: {
-                            Image(systemName: "arrow.triangle.merge")
+                            Label("消费前选卡助手", systemImage: "wand.and.stars")
                         }
-                        .accessibilityLabel("合并账户")
-                        .accessibilityIdentifier("cards.mergeWizard")
+                        .accessibilityIdentifier("cards.recommend")
+
+                        Button {
+                            HapticManager.impactLight()
+                            showingAnnualFeeRoiBoard = true
+                        } label: {
+                            Label("全家年费 ROI 看板", systemImage: "chart.line.uptrend.xyaxis")
+                        }
+                        .accessibilityIdentifier("cards.roiBoard")
+
+                        if selectedSegment == .credit {
+                            Button {
+                                HapticManager.impactLight()
+                                showingMergeWizard = true
+                            } label: {
+                                Label("合并统一账单账户", systemImage: "arrow.triangle.merge")
+                            }
+                            .disabled(allCreditCards.count < 2)
+                            .accessibilityIdentifier("cards.mergeWizard")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
                     }
+                    .accessibilityLabel("更多账户工具")
+                    .accessibilityIdentifier("cards.moreTools")
 
                     Button {
                         HapticManager.impactLight()
@@ -266,29 +271,16 @@ struct CardsView: View {
 
     @ViewBuilder
     private var creditSegmentContent: some View {
-        // 视图双切换 + 合并入口
+        // 视图双切换 + 持卡人筛选
         Section {
             VStack(spacing: 10) {
-                HStack(spacing: 10) {
-                    Picker("信用卡视图", selection: $creditViewMode) {
-                        ForEach(CreditViewMode.allCases) { mode in
-                            Text(mode.rawValue).tag(mode)
-                        }
+                Picker("信用卡视图", selection: $creditViewMode) {
+                    ForEach(CreditViewMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
                     }
-                    .pickerStyle(.segmented)
-                    .accessibilityIdentifier("accounts.creditViewPicker")
-
-                    Button {
-                        HapticManager.impactLight()
-                        showingMergeWizard = true
-                    } label: {
-                        Label("合并账户", systemImage: "arrow.triangle.merge")
-                            .font(.caption.bold())
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(allCreditCards.count < 2)
-                    .accessibilityIdentifier("accounts.mergeButton")
                 }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("accounts.creditViewPicker")
 
                 if appState.dashboardHolders.count > 1 {
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -358,11 +350,12 @@ struct CardsView: View {
             Text(title)
                 .font(.caption.bold())
                 .padding(.horizontal, 12)
-                .padding(.vertical, 6)
+                .frame(minHeight: 40)
                 .background(selected ? WCColors.primaryAccent : WCColors.subtle, in: Capsule())
                 .foregroundStyle(selected ? Color.white : WCColors.textPrimary)
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private var creditSummaryBanner: some View {
@@ -591,7 +584,7 @@ struct CardsView: View {
     private var loansSegmentContent: some View {
         Section {
             VStack(alignment: .leading, spacing: 6) {
-                Label("Phase 3 独立贷款合同即将上线", systemImage: "sparkles")
+                Label("完整贷款合同管理即将推出", systemImage: "sparkles")
                     .font(.subheadline.bold())
                     .foregroundStyle(WCColors.primaryAccent)
                 Text("后续版本将提供完整贷款合同管理（房贷组合贷、LPR+BP 分段重算、等额本息/本金期表与提前还款试算器）。当前为您展示已录入贷款卡与贷款类固定支出。")
@@ -606,7 +599,7 @@ struct CardsView: View {
                 ContentUnavailableView {
                     Label("暂无贷款记录", systemImage: "banknote")
                 } description: {
-                    Text("您可以在「账单」页添加贷款类固定支出，或等待 Phase 3 独立贷款合同上线。")
+                    Text("您可以在「账单」页添加贷款类固定支出，待完整贷款合同功能上线后可进一步管理还款期表。")
                 } actions: {
                     Button("前往账单页") {
                         appState.selectedTab = 1

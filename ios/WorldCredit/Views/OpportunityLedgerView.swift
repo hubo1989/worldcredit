@@ -33,14 +33,14 @@ struct OpportunityLedgerView: View {
                 if let err = actionError {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.red)
+                            .foregroundStyle(WCColors.dangerInk)
                         Text(err)
                             .font(.caption)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(WCColors.dangerInk)
                         Spacer()
                     }
                     .padding(12)
-                    .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+                    .background(WCColors.dangerSoft, in: RoundedRectangle(cornerRadius: 12))
                 }
 
                 filterHeader
@@ -72,6 +72,7 @@ struct OpportunityLedgerView: View {
             .padding(.horizontal, 16)
             .padding(.top, 8)
             .padding(.bottom, 28)
+            .wcReadableContainer()
         }
         .searchable(text: $searchText, prompt: "搜索权益名称")
         .toolbar {
@@ -81,6 +82,7 @@ struct OpportunityLedgerView: View {
                 } label: {
                     Image(systemName: "plus")
                 }
+                .accessibilityLabel("新建权益账户")
                 .accessibilityIdentifier("benefits.ledger.addAccount")
             }
         }
@@ -155,52 +157,82 @@ struct OpportunityLedgerView: View {
 
     // MARK: - Filters
 
+    private var scopeSummaryLabel: String {
+        if let cardId = selectedCardId,
+           let card = appState.cards.first(where: { $0.id == cardId }) {
+            return card.displayName
+        }
+        if let holderId = selectedHolderId,
+           let holder = appState.dashboardHolders.first(where: { $0.id == holderId }) {
+            return holder.name
+        }
+        return "全部人/卡"
+    }
+
     private var filterHeader: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if !appState.dashboardHolders.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        filterChip("全部持卡人", selected: selectedHolderId == nil) {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                Menu {
+                    Section("按持卡人") {
+                        Button {
                             selectedHolderId = nil
+                            selectedCardId = nil
+                        } label: {
+                            Label("全部持卡人", systemImage: selectedHolderId == nil ? "checkmark" : "person.2")
                         }
                         ForEach(appState.dashboardHolders) { holder in
-                            filterChip(holder.name, selected: selectedHolderId == holder.id) {
+                            Button {
                                 selectedHolderId = holder.id
+                                selectedCardId = nil
+                            } label: {
+                                Label(holder.name, systemImage: selectedHolderId == holder.id ? "checkmark" : "person")
                             }
                         }
                     }
-                }
-            }
 
-            let scopedCards = appState.cards.filter { card in
-                selectedHolderId == nil || card.card.holderId == selectedHolderId
-            }
-            if !scopedCards.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        filterChip("全部卡片", selected: selectedCardId == nil) {
-                            selectedCardId = nil
-                        }
-                        ForEach(scopedCards) { cardItem in
-                            let tail = cardItem.last4.isEmpty ? "" : "(\(cardItem.last4))"
-                            filterChip("\(cardItem.displayName)\(tail)", selected: selectedCardId == cardItem.id) {
-                                selectedCardId = cardItem.id
+                    let scopedCards = appState.cards.filter { card in
+                        selectedHolderId == nil || card.card.holderId == selectedHolderId
+                    }
+                    if !scopedCards.isEmpty {
+                        Section("按卡片") {
+                            Button {
+                                selectedCardId = nil
+                            } label: {
+                                Label("全部卡片", systemImage: selectedCardId == nil ? "checkmark" : "creditcard")
+                            }
+                            ForEach(scopedCards) { cardItem in
+                                let tail = cardItem.last4.isEmpty ? "" : " (\(cardItem.last4))"
+                                Button {
+                                    selectedCardId = cardItem.id
+                                } label: {
+                                    Label("\(cardItem.displayName)\(tail)", systemImage: selectedCardId == cardItem.id ? "checkmark" : "creditcard")
+                                }
                             }
                         }
                     }
-                }
-            }
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    filterChip("全部 \(totalStatusCount)", selected: selectedStatus == nil) {
-                        selectedStatus = nil
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "line.3.horizontal.decrease")
+                            .font(.caption2.bold())
+                        Text(scopeSummaryLabel)
+                            .font(.caption.bold())
                     }
-                    ForEach(OpportunityAvailabilityStatus.allCases.sorted(by: { $0.sortRank < $1.sortRank })) { status in
-                        let c = statusCounts[status.rawValue] ?? 0
-                        filterChip("\(status.label) \(c)", selected: selectedStatus == status) {
-                            selectedStatus = (selectedStatus == status) ? nil : status
-                        }
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 38)
+                    .background(
+                        (selectedHolderId != nil || selectedCardId != nil) ? WCColors.primaryAccent : WCColors.surface,
+                        in: Capsule()
+                    )
+                    .foregroundStyle((selectedHolderId != nil || selectedCardId != nil) ? Color.white : WCColors.textPrimary)
+                }
+
+                filterChip("全部 \(totalStatusCount)", selected: selectedStatus == nil) {
+                    selectedStatus = nil
+                }
+                ForEach(OpportunityAvailabilityStatus.allCases.sorted(by: { $0.sortRank < $1.sortRank })) { status in
+                    let c = statusCounts[status.rawValue] ?? 0
+                    filterChip("\(status.label) \(c)", selected: selectedStatus == status) {
+                        selectedStatus = (selectedStatus == status) ? nil : status
                     }
                 }
             }
@@ -219,14 +251,15 @@ struct OpportunityLedgerView: View {
             Text(title)
                 .font(.caption.bold())
                 .padding(.horizontal, 12)
-                .frame(minHeight: 36)
+                .frame(minHeight: 44)
                 .background(
-                    selected ? WCColors.primaryAccent : Color(uiColor: .secondarySystemGroupedBackground),
+                    selected ? WCColors.primaryAccent : WCColors.surface,
                     in: Capsule()
                 )
-                .foregroundStyle(selected ? .white : .primary)
+                .foregroundStyle(selected ? Color.white : WCColors.textPrimary)
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     // MARK: - Row Card
@@ -273,7 +306,7 @@ struct OpportunityLedgerView: View {
                 } label: {
                     Image(systemName: item.followed ? "star.fill" : "star")
                         .font(.subheadline)
-                        .foregroundStyle(item.followed ? Color.orange : Color.secondary)
+                        .foregroundStyle(item.followed ? WCColors.warningInk : WCColors.textSecondary)
                         .frame(width: 44, height: 44)
                 }
                 .buttonStyle(.plain)
@@ -293,7 +326,7 @@ struct OpportunityLedgerView: View {
                     if let hint = item.reviewHint {
                         Text(hint)
                             .font(.caption2.bold())
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(WCColors.warningInk)
                     }
                 }
 
@@ -332,22 +365,22 @@ struct OpportunityLedgerView: View {
                 .foregroundStyle(.secondary)
         }
         .padding(14)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(WCColors.surface, in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func statusPill(_ status: OpportunityAvailabilityStatus) -> some View {
-        let color: Color = switch status {
-        case .availableToday: .green
-        case .expiringSoon: .orange
-        case .claimable: WCColors.primaryAccent
-        case .needsConfirmation: .yellow
-        case .exhausted, .notStarted, .expired: .secondary
+        let style: (fg: Color, bg: Color) = switch status {
+        case .availableToday: (WCColors.successInk, WCColors.successSoft)
+        case .expiringSoon: (WCColors.warningInk, WCColors.warningSoft)
+        case .claimable: (WCColors.primaryAccent, WCColors.primaryAccent.opacity(0.14))
+        case .needsConfirmation: (WCColors.warningInk, WCColors.warningSoft)
+        case .exhausted, .notStarted, .expired: (WCColors.textSecondary, WCColors.subtle)
         }
         return Text(status.label)
             .font(.caption2.bold())
-            .foregroundStyle(color)
+            .foregroundStyle(style.fg)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
-            .background(color.opacity(0.14), in: Capsule())
+            .background(style.bg, in: Capsule())
     }
 }

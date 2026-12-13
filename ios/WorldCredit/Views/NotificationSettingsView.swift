@@ -4,6 +4,8 @@ import WorldCreditCore
 struct NotificationSettingsView: View {
     @Environment(AppState.self) private var appState
     @State private var saveError: String?
+    @State private var pendingSavePrefs: UserReminderPreferences?
+    @State private var isFlushingSave = false
 
     private let advanceDayChoices = [7, 5, 3, 2, 1, 0]
 
@@ -53,10 +55,10 @@ struct NotificationSettingsView: View {
                 Section {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.red)
+                            .foregroundStyle(WCColors.dangerInk)
                         Text(err)
                             .font(.caption)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(WCColors.dangerInk)
                     }
                 }
             }
@@ -122,14 +124,15 @@ struct NotificationSettingsView: View {
                                 Text(day == 0 ? "到期当天" : "提前 \(day) 天")
                                     .font(.caption.bold())
                                     .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
+                                    .frame(minHeight: 40)
                                     .background(
-                                        selected ? Color.accentColor : Color(uiColor: .tertiarySystemGroupedBackground),
+                                        selected ? WCColors.primaryAccent : WCColors.subtle,
                                         in: Capsule()
                                     )
-                                    .foregroundStyle(selected ? .white : .primary)
+                                    .foregroundStyle(selected ? Color.white : WCColors.textPrimary)
                             }
                             .buttonStyle(.plain)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
                         }
                     }
                     .padding(.vertical, 4)
@@ -139,7 +142,7 @@ struct NotificationSettingsView: View {
             }
 
             Section {
-                Toggle("站外推送通知（Web Push / iOS APNs）", isOn: Binding(
+                Toggle("系统推送通知", isOn: Binding(
                     get: { appState.reminderPreferences.webPushChannelEnabled },
                     set: { enabled in
                         var next = appState.reminderPreferences
@@ -199,10 +202,10 @@ struct NotificationSettingsView: View {
                    let qEnd = appState.reminderPreferences.quietHoursEnd {
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: "clock.badge.exclamationmark")
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(WCColors.warningInk)
                         Text("该时刻位于免打扰时段（\(qStart)–\(qEnd)）内，推送将顺延至免打扰结束（\(qEnd)）后发出。")
                             .font(.caption)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(WCColors.warningInk)
                     }
                     .accessibilityIdentifier("settings.notifications.quietHoursWarning")
                 }
@@ -215,6 +218,7 @@ struct NotificationSettingsView: View {
         }
         .listStyle(.insetGrouped)
         .navigationTitle("通知与提醒开关")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 if appState.isSavingReminderPreferences {
@@ -364,11 +368,19 @@ struct NotificationSettingsView: View {
 
     private func persist(_ next: UserReminderPreferences) {
         saveError = nil
+        pendingSavePrefs = next
+        guard !isFlushingSave else { return }
+        isFlushingSave = true
         Task {
-            do {
-                try await appState.updateReminderPreferences(next)
-            } catch {
-                saveError = "保存失败，已恢复原设置：\(error.localizedDescription)"
+            defer { isFlushingSave = false }
+            while let queued = pendingSavePrefs {
+                pendingSavePrefs = nil
+                do {
+                    try await appState.updateReminderPreferences(queued)
+                } catch {
+                    saveError = "保存失败，已恢复原设置：\(error.localizedDescription)"
+                    pendingSavePrefs = nil
+                }
             }
         }
     }

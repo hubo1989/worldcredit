@@ -2,6 +2,7 @@ import SwiftUI
 import WorldCreditCore
 
 struct RecordPaymentView: View {
+    @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
 
     let item: BillDisplayItem
@@ -127,15 +128,19 @@ struct RecordPaymentView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
                 .padding(.bottom, 24)
+                .wcReadableContainer()
             }
             .background(WCColors.canvas.ignoresSafeArea())
             .navigationTitle("登记还款")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isSubmitting)
+            .wcKeyboardDoneToolbar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") {
                         dismiss()
                     }
+                    .disabled(isSubmitting)
                     .foregroundStyle(WCColors.primaryAccent)
                 }
             }
@@ -172,7 +177,7 @@ struct RecordPaymentView: View {
                 statusBadge
             }
 
-            Text("\(item.bill.dueDate) 到期")
+            Text("\(item.bill.effectiveDueDate) 到期")
                 .font(.caption)
                 .foregroundStyle(item.isOverdue ? WCColors.dangerInk : WCColors.textSecondary)
 
@@ -207,6 +212,7 @@ struct RecordPaymentView: View {
             Text(value)
                 .font(.subheadline.bold())
                 .foregroundStyle(color)
+                .wcPrivacyBlur(appState.dashboardPrivacy)
         }
     }
 
@@ -527,8 +533,10 @@ struct RecordPaymentView: View {
             } else {
                 try await onPay(effectiveAmount, dateStr, channel, note.isEmpty ? nil : note)
             }
+            HapticManager.success()
             dismiss()
         } catch {
+            HapticManager.error()
             errorMessage = "还款失败：\(error.localizedDescription)"
             isSubmitting = false
         }

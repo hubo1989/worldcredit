@@ -22,6 +22,7 @@ struct OpportunityDetailView: View {
     @State private var settlingBooking: OpportunityFulfillmentRecord?
     @State private var showingEligibility = false
     @State private var showingOpeningBalance = false
+    @State private var completingBookingIds: Set<String> = []
     @State private var actionError: String?
 
     init(accountId: String, initialAction: String? = nil) {
@@ -36,14 +37,14 @@ struct OpportunityDetailView: View {
                 if let err = actionError {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.red)
+                            .foregroundStyle(WCColors.dangerInk)
                         Text(err)
                             .font(.caption)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(WCColors.dangerInk)
                         Spacer()
                     }
                     .padding(12)
-                    .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+                    .background(WCColors.dangerSoft, in: RoundedRectangle(cornerRadius: 12))
                 }
 
                 if let item = detail {
@@ -64,6 +65,7 @@ struct OpportunityDetailView: View {
                 }
             }
             .padding(16)
+            .wcReadableContainer()
         }
         .background(WCColors.canvas.ignoresSafeArea())
         .navigationTitle(detail?.rules.title ?? "权益详情")
@@ -192,8 +194,14 @@ struct OpportunityDetailView: View {
 
                 Button {
                     Task {
-                        try? await appState.toggleOpportunityFollowed(item)
-                        await loadDetail()
+                        do {
+                            try await appState.toggleOpportunityFollowed(item)
+                            HapticManager.selection()
+                            await loadDetail()
+                        } catch {
+                            HapticManager.error()
+                            actionError = error.localizedDescription
+                        }
                     }
                 } label: {
                     Label(item.followed ? "已关注" : "关注", systemImage: item.followed ? "star.fill" : "star")
@@ -241,7 +249,7 @@ struct OpportunityDetailView: View {
 
             if !item.cardIds.isEmpty {
                 let labels = item.cardIds.compactMap { cid -> String? in
-                    guard let c = appState.cards.first(where: { $0.id == cid }) else { return cid }
+                    guard let c = appState.cards.first(where: { $0.id == cid }) else { return "未知卡片" }
                     return c.last4.isEmpty ? c.displayName : "\(c.displayName)(\(c.last4))"
                 }
                 Text("绑定卡片：\(labels.joined(separator: "、"))")
@@ -250,7 +258,7 @@ struct OpportunityDetailView: View {
             }
         }
         .padding(16)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(WCColors.surface, in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func actionsSection(_ item: OpportunityLedgerItem) -> some View {
@@ -300,7 +308,8 @@ struct OpportunityDetailView: View {
                         voidingClaim = claim
                     }
                     .font(.caption.bold())
-                    .foregroundStyle(isUnsynced ? Color.secondary : Color.orange)
+                    .frame(minHeight: 44)
+                    .foregroundStyle(isUnsynced ? WCColors.textSecondary : WCColors.warningInk)
                     .disabled(isUnsynced)
                     if isUnsynced {
                         Text("待同步完成后可操作")
@@ -311,7 +320,7 @@ struct OpportunityDetailView: View {
             }
         }
         .padding(16)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(WCColors.surface, in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func bookingsSection(_ item: OpportunityLedgerItem) -> some View {
@@ -324,7 +333,7 @@ struct OpportunityDetailView: View {
                     HStack {
                         Text(booking.status == "pending_settlement" ? "待结算确认" : "已预约")
                             .font(.caption2.bold())
-                            .foregroundStyle(booking.status == "pending_settlement" ? .orange : WCColors.primaryAccent)
+                            .foregroundStyle(booking.status == "pending_settlement" ? WCColors.warningInk : WCColors.primaryAccent)
                         Spacer()
                         Text(String((booking.serviceAt ?? booking.recordedOn).prefix(16)).replacingOccurrences(of: "T", with: " "))
                             .font(.caption.bold())
@@ -339,23 +348,35 @@ struct OpportunityDetailView: View {
                     let isUnsyncedBooking = booking.id.hasPrefix("opt_")
                     HStack(spacing: 10) {
                         if booking.status == "recorded" {
-                            Button("完成使用") {
+                            let isCompleting = completingBookingIds.contains(booking.id)
+                            Button {
+                                guard !isCompleting else { return }
+                                completingBookingIds.insert(booking.id)
                                 Task {
+                                    defer { completingBookingIds.remove(booking.id) }
                                     do {
                                         try await appState.completeOpportunityBooking(
                                             fulfillmentId: booking.id,
                                             usedOn: OpportunityDates.localDateInZone(Date(), timeZone: item.rules.timeZone),
                                             expectedRevision: booking.revision
                                         )
+                                        HapticManager.success()
                                         await loadDetail()
                                     } catch {
+                                        HapticManager.error()
                                         actionError = error.localizedDescription
                                     }
+                                }
+                            } label: {
+                                if isCompleting {
+                                    ProgressView().controlSize(.mini)
+                                } else {
+                                    Text("完成使用")
                                 }
                             }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.small)
-                            .disabled(isUnsyncedBooking)
+                            .disabled(isUnsyncedBooking || isCompleting)
                         }
                         Button(booking.status == "pending_settlement" ? "更新结算结果" : "取消/退改") {
                             settlingBooking = booking
@@ -375,7 +396,7 @@ struct OpportunityDetailView: View {
             }
         }
         .padding(16)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(WCColors.surface, in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func eligibilityAndBalanceSection(_ item: OpportunityLedgerItem) -> some View {
@@ -407,7 +428,7 @@ struct OpportunityDetailView: View {
                             .foregroundStyle(.secondary)
                         Text(cycle.balanceVerified ? "已核对" : "尚未核对")
                             .font(.subheadline.bold())
-                            .foregroundStyle(cycle.balanceVerified ? .green : .orange)
+                            .foregroundStyle(cycle.balanceVerified ? WCColors.successInk : WCColors.warningInk)
                     }
                     Spacer()
                     Button("核对期初余额") {
@@ -419,7 +440,7 @@ struct OpportunityDetailView: View {
             }
         }
         .padding(16)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(WCColors.surface, in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func usageHistorySection(_ item: OpportunityLedgerItem) -> some View {
@@ -463,16 +484,18 @@ struct OpportunityDetailView: View {
 
                         if usage.status == "active" {
                             let isUnsyncedUsage = usage.id.hasPrefix("opt_")
-                            HStack(spacing: 12) {
+                            HStack(spacing: 16) {
                                 Button("更正") {
                                     editingUsage = usage
                                 }
                                 .font(.caption.bold())
+                                .frame(minHeight: 44)
                                 .disabled(isUnsyncedUsage)
                                 Button("作废", role: .destructive) {
                                     voidingUsage = usage
                                 }
                                 .font(.caption.bold())
+                                .frame(minHeight: 44)
                                 .disabled(isUnsyncedUsage)
                                 if isUnsyncedUsage {
                                     Text("待同步完成后可操作")
@@ -489,10 +512,10 @@ struct OpportunityDetailView: View {
             }
 
             if !remoteEvents.isEmpty {
-                DisclosureGroup("审计事件明细 (\(remoteEvents.count))") {
+                DisclosureGroup("操作记录明细 (\(remoteEvents.count))") {
                     ForEach(remoteEvents) { ev in
                         HStack {
-                            Text(ev.eventType)
+                            Text(eventTypeDisplayLabel(ev.eventType))
                                 .font(.caption2.bold())
                             Spacer()
                             Text(String(ev.createdAt.prefix(10)))
@@ -506,7 +529,7 @@ struct OpportunityDetailView: View {
             }
         }
         .padding(16)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(WCColors.surface, in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func eligibilityLabel(_ raw: String) -> String {
@@ -514,6 +537,22 @@ struct OpportunityDetailView: View {
         case "confirmed": return "已确认适用"
         case "ineligible": return "不适用"
         default: return "待确认"
+        }
+    }
+
+    private func eventTypeDisplayLabel(_ raw: String) -> String {
+        switch raw {
+        case "usage_recorded": return "记录使用"
+        case "usage_corrected": return "更正使用"
+        case "usage_voided": return "作废使用"
+        case "claim_recorded": return "记录已领取"
+        case "claim_voided": return "撤销领取"
+        case "booking_recorded": return "记录预约"
+        case "booking_completed": return "完成预约"
+        case "booking_cancelled": return "取消预约"
+        case "eligibility_confirmed": return "确认资格"
+        case "opening_balance_verified": return "核对期初余额"
+        default: return raw.replacingOccurrences(of: "_", with: " ")
         }
     }
 }
