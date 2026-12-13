@@ -7,7 +7,7 @@ import { SelectField, TextField } from '@/components/obsidian/fields'
 import { Alert } from '@/components/obsidian/feedback'
 import { TrashIcon } from '@/components/icons/WcIcon'
 import { updatePayment, deletePayment, type PaymentPatch } from '@/lib/api/bills'
-import { currencySymbol, normalizeCurrencyOrDefault, type FxRates } from '@/lib/fx'
+import { currencySymbol, normalizeCurrencyOrDefault, type FxRates, formatAmount } from '@/lib/fx'
 import {
   computeLockedRate,
   computeSettledAmount,
@@ -328,21 +328,21 @@ export function BillPaymentsManage({
                 <p className='text-[11px] leading-4 text-d-muted'>应还</p>
                 <p className='num-tabular mt-0.5 text-[15px] font-bold text-d-text'>
                   {displaySym}
-                  {effectiveAmount.toLocaleString()}
+                  {formatAmount(effectiveAmount)}
                 </p>
               </div>
               <div className='rounded-xl bg-d-subtle p-2.5 text-center'>
                 <p className='text-[11px] leading-4 text-d-muted'>已还</p>
                 <p className='num-tabular mt-0.5 text-[15px] font-bold text-d-success-ink'>
                   {displaySym}
-                  {totalPaidNow.toLocaleString()}
+                  {formatAmount(totalPaidNow)}
                 </p>
               </div>
               <div className='rounded-xl bg-d-subtle p-2.5 text-center'>
                 <p className='text-[11px] leading-4 text-d-muted'>剩余</p>
                 <p className='num-tabular mt-0.5 text-[15px] font-bold text-d-danger-ink'>
                   {displaySym}
-                  {Math.max(0, effectiveAmount - totalPaidNow).toLocaleString()}
+                  {formatAmount(Math.max(0, effectiveAmount - totalPaidNow))}
                 </p>
               </div>
             </div>
@@ -359,7 +359,7 @@ export function BillPaymentsManage({
                     <div className='min-w-0 flex-1'>
                       <p className='num-tabular text-[14px] font-bold text-d-success-ink'>
                         +{displaySym}
-                        {Number(p.amount).toLocaleString()}
+                        {formatAmount(p.amount)}
                       </p>
                       <p className='mt-0.5 text-[12px] leading-4 text-d-muted'>
                         {p.paid_at ? p.paid_at.slice(0, 10) : '—'}
@@ -368,7 +368,7 @@ export function BillPaymentsManage({
                       </p>
                       {p.settled_currency && p.settled_amount != null && p.locked_fx_rate != null ? (
                         <p className='mt-0.5 inline-flex rounded bg-d-success-soft px-1.5 py-0.5 text-[10px] font-semibold text-d-success-ink'>
-                          已锁汇率 1 {normalizedBillCur} = {Number(p.locked_fx_rate).toFixed(4)} {p.settled_currency} · 实付 {currencySymbol(p.settled_currency)}{Number(p.settled_amount).toLocaleString()}
+                          已锁汇率 1 {normalizedBillCur} = {Number(p.locked_fx_rate).toFixed(4)} {p.settled_currency} · 实付 {currencySymbol(p.settled_currency)}{formatAmount(p.settled_amount)}
                         </p>
                       ) : normalizedBillCur !== normalizedDisplayCur ? (
                         <p className='mt-0.5 text-[10px] text-d-muted'>
@@ -518,14 +518,14 @@ export function BillPaymentsManage({
                   累计已还
                   <span className='num-tabular ml-1.5 font-bold text-d-success-ink'>
                     {displaySym}
-                    {preview.totalPaid.toLocaleString()}
+                    {formatAmount(preview.totalPaid)}
                   </span>
                 </span>
                 <span className='text-d-muted'>
                   剩余
                   <span className='num-tabular ml-1.5 font-bold text-d-danger-ink'>
                     {displaySym}
-                    {preview.remaining.toLocaleString()}
+                    {formatAmount(preview.remaining)}
                   </span>
                 </span>
                 <span className='rounded-md bg-d-subtle px-2 py-0.5 text-[12px] font-semibold text-d-text'>
@@ -567,7 +567,7 @@ export function BillPaymentsManage({
           将删除{' '}
           <strong className='num-tabular text-d-text'>
             {displaySym}
-            {deleteTarget ? Number(deleteTarget.amount).toLocaleString() : ''}
+            {deleteTarget ? formatAmount(deleteTarget.amount) : ''}
           </strong>{' '}
           的还款记录，账单状态将按剩余还款自动重算。
         </p>

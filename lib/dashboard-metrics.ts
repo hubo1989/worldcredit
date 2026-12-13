@@ -1,6 +1,6 @@
 import type { BillDashboardItem } from './api/bills.server'
 import type { PayableWithStatus } from './api/payables.server'
-import { currencySymbol, sumByCurrency } from './fx'
+import { currencySymbol, formatAmount, sumByCurrency } from './fx'
 import type { FxRates } from './fx'
 import {
   remainingInstallmentPrincipal,
@@ -30,7 +30,7 @@ export function formatMoney(n: number, currency: string): string {
   const val = n || 0
   const rounded = Math.round(val * 100) / 100
   const sign = rounded < 0 ? '-' : ''
-  return `${sign}${currencySymbol(currency)}${Math.abs(rounded).toLocaleString('zh-CN', { maximumFractionDigits: 2 })}`
+  return `${sign}${currencySymbol(currency)}${formatAmount(Math.abs(rounded))}`
 }
 
 /** 账单所在币种：卡产品的币种就是账单币种。 */

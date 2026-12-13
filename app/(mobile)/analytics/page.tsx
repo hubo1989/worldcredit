@@ -1,20 +1,14 @@
 // app/(mobile)/analytics/page.tsx
 'use client'
 
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, lazy, Suspense } from 'react'
 import Link from 'next/link'
-import {
-  LineChart, Line, XAxis, YAxis, CartesianGrid,
-  Tooltip, Legend, ResponsiveContainer,
-} from 'recharts'
 import { getAnalyticsSummary, getMonthlyDebtTrend } from '@/lib/api/analytics'
 import { getHolders } from '@/lib/api/holders'
 import { getCardsByHolder } from '@/lib/api/cards'
 import type { CreditCardWithProduct } from '@/lib/api/cards'
 import { useAuth } from '@/lib/auth'
 import { ExportDialog } from '@/components/mobile/ExportDialog'
-import { CategoryBreakdownSection } from '@/components/mobile/CategoryBreakdownSection'
-import { CashflowForecastSection } from '@/components/mobile/CashflowForecastSection'
 import { SelectField } from '@/components/obsidian/fields'
 import { Alert, Skeleton } from '@/components/obsidian/feedback'
 import { DownloadIcon } from '@/components/icons/WcIcon'
@@ -22,23 +16,27 @@ import type { AnalyticsSummary, MonthlyDebtPoint } from '@/lib/api/analytics'
 import type { CardHolder } from '@/lib/types'
 import { useUserPreferences } from '@/lib/hooks/useUserPreferences'
 import { resolveDisplayCurrency } from '@/lib/api/preferences.shared'
-import { currencySymbol } from '@/lib/fx'
+import { currencySymbol, formatAmount } from '@/lib/fx'
 import { getCategoryBreakdownExtended } from '@/lib/direction3/rpc'
 import type { CategoryBreakdownNormalized } from '@/lib/direction3/types'
+
+// 图表依赖 recharts（体积最大的第三方库之一），只有分析页用到：按需懒加载，
+// 不再进入所有页面共享的首屏包。
+const MonthlyTrendChart = lazy(() =>
+  import('@/components/mobile/MonthlyTrendChart').then(m => ({ default: m.MonthlyTrendChart })),
+)
+const CashflowForecastSection = lazy(() =>
+  import('@/components/mobile/CashflowForecastSection').then(m => ({ default: m.CashflowForecastSection })),
+)
+const CategoryBreakdownSection = lazy(() =>
+  import('@/components/mobile/CategoryBreakdownSection').then(m => ({ default: m.CategoryBreakdownSection })),
+)
 
 interface Filters {
   months: number
   holderId?: string
 }
 
-// recharts 默认黑字在暗底不可读：统一口径到 d-muted / d-border
-const AXIS_TICK = { fontSize: 12, fill: '#9aa6bc' }
-const TOOLTIP_STYLE = {
-  backgroundColor: '#131a2a',
-  border: '1px solid #26304a',
-  borderRadius: 12,
-  color: '#f5f7fa',
-}
 
 const EMPTY_BREAKDOWN: CategoryBreakdownNormalized = {
   items: [],
@@ -128,7 +126,7 @@ export default function AnalyticsPage() {
 
   // 金额一律按折算目标币种渲染：历史上这里写死 ¥，把 USD/HKD 的合计显示成人民币
   const formatCurrency = (amount: number) => {
-    return `${currencySymbol(displayCurrency)}${amount.toFixed(2)}`
+    return `${currencySymbol(displayCurrency)}${formatAmount(amount)}`
   }
 
   const formatChartCurrency = (value: unknown) => {
@@ -251,28 +249,27 @@ export default function AnalyticsPage() {
             金额已折算为 {summary.display_currency}
             {summary.fx_converted ? '' : `（未含汇率：${summary.fx_unconverted_currencies.join('、')}）`}
           </p>
-          <div className='flex gap-2 overflow-x-auto pb-1'>
-            {/* 横向滚动条里的卡片：shrink-0 让每个语义单元保持完整宽度，
-                不让 flex 把「额度使用率」这类标签压到折行。 */}
-            <div className='min-w-[140px] flex-1 shrink-0 rounded-2xl border border-d-border bg-d-surface p-3'>
+          {/* 2×2 网格：四个指标一屏看全，不再藏在横向滚动里（全貌优先） */}
+          <div className='grid grid-cols-2 gap-2'>
+            <div className='min-w-0 rounded-2xl border border-d-border bg-d-surface p-3'>
               <p className='whitespace-nowrap text-[14px] leading-[18px] text-d-muted'>账单总额</p>
               <p className='num-tabular whitespace-nowrap text-[17px] font-bold leading-6 text-d-text'>
                 {formatCurrency(summary.total_bill_amount)}
               </p>
             </div>
-            <div className='min-w-[140px] flex-1 shrink-0 rounded-2xl border border-d-border bg-d-surface p-3'>
+            <div className='min-w-0 rounded-2xl border border-d-border bg-d-surface p-3'>
               <p className='whitespace-nowrap text-[14px] leading-[18px] text-d-muted'>待还金额</p>
               <p className='num-tabular whitespace-nowrap text-[17px] font-bold leading-6 text-d-danger-ink'>
                 {formatCurrency(summary.pending_amount)}
               </p>
             </div>
-            <div className='min-w-[140px] flex-1 shrink-0 rounded-2xl border border-d-border bg-d-surface p-3'>
+            <div className='min-w-0 rounded-2xl border border-d-border bg-d-surface p-3'>
               <p className='whitespace-nowrap text-[14px] leading-[18px] text-d-muted'>已还金额</p>
               <p className='num-tabular whitespace-nowrap text-[17px] font-bold leading-6 text-d-success-ink'>
                 {formatCurrency(summary.paid_amount)}
               </p>
             </div>
-            <div className='min-w-[140px] flex-1 shrink-0 rounded-2xl border border-d-border bg-d-surface p-3'>
+            <div className='min-w-0 rounded-2xl border border-d-border bg-d-surface p-3'>
               <p className='whitespace-nowrap text-[14px] leading-[18px] text-d-muted'>额度使用率</p>
               <p className={'num-tabular whitespace-nowrap text-[17px] font-bold leading-6 ' + ((summary.utilization_rate ?? 0) > 70 ? 'text-d-danger-ink' : 'text-d-text')}>
                 {/* null = 口径不齐或没有可用额度，展示「—」而不是 0%，避免把未知说成宽裕 */}
@@ -284,51 +281,28 @@ export default function AnalyticsPage() {
           {/* Monthly Trend Chart */}
           <div className='rounded-2xl border border-d-border bg-d-surface p-3'>
             <p className='mb-3 text-[19px] font-semibold leading-6 text-d-text'>月度账单趋势</p>
-            <ResponsiveContainer width='100%' height={250}>
-              <LineChart data={trend}>
-                <CartesianGrid strokeDasharray='3 3' stroke='#26304a' />
-                <XAxis dataKey='month' tick={AXIS_TICK} stroke='#26304a' />
-                <YAxis tick={AXIS_TICK} stroke='#26304a' />
-                <Tooltip
-                  formatter={formatChartCurrency}
-                  contentStyle={TOOLTIP_STYLE}
-                  labelStyle={{ color: '#9aa6bc' }}
-                  itemStyle={{ color: '#f5f7fa' }}
-                />
-                <Legend wrapperStyle={{ color: '#9aa6bc' }} />
-                <Line
-                  type='monotone'
-                  dataKey='bill_amount'
-                  stroke='#7aadff'
-                  name='账单金额'
-                  strokeWidth={2}
-                />
-                <Line
-                  type='monotone'
-                  dataKey='paid_amount'
-                  stroke='#6ee7a0'
-                  name='已还金额'
-                  strokeWidth={2}
-                />
-              </LineChart>
-            </ResponsiveContainer>
+            <Suspense fallback={<Skeleton className='h-[250px] w-full rounded-xl' />}>
+              <MonthlyTrendChart trend={trend} formatValue={formatChartCurrency} />
+            </Suspense>
           </div>
 
-          {/* Future 30/60/90d Multi-currency Cashflow Forecast */}
-          <CashflowForecastSection
-            holderId={filters.holderId}
-            displayCurrency={displayCurrency}
-          />
+          <Suspense fallback={<Skeleton className='h-[320px] w-full rounded-2xl' />}>
+            {/* Future 30/60/90d Multi-currency Cashflow Forecast */}
+            <CashflowForecastSection
+              holderId={filters.holderId}
+              displayCurrency={displayCurrency}
+            />
 
-          {/* Activated Category Breakdown & Drilldown */}
-          <CategoryBreakdownSection
-            breakdown={categoryBreakdown}
-            displayCurrency={displayCurrency}
-            filters={{ holder_id: filters.holderId }}
-            includeFees={includeFees}
-            onToggleIncludeFees={setIncludeFees}
-            onRefresh={loadData}
-          />
+            {/* Activated Category Breakdown & Drilldown */}
+            <CategoryBreakdownSection
+              breakdown={categoryBreakdown}
+              displayCurrency={displayCurrency}
+              filters={{ holder_id: filters.holderId }}
+              includeFees={includeFees}
+              onToggleIncludeFees={setIncludeFees}
+              onRefresh={loadData}
+            />
+          </Suspense>
         </div>
       )}
 

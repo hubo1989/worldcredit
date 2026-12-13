@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react'
 import { Button, Toggle } from '@/components/obsidian/controls'
 import { TextField, TextArea, SelectField } from '@/components/obsidian/fields'
-import { Modal } from '@/components/obsidian/overlays'
+import { Modal, Toast, ConfirmDialog } from '@/components/obsidian/overlays'
 import { Spinner } from '@/components/obsidian/feedback'
 import { AdminPagination } from '@/components/admin/AdminShell'
 import { PlusIcon, SearchIcon, NoteIcon, TrashIcon, SyncIcon } from '@/components/icons/WcIcon'
@@ -29,6 +29,10 @@ export default function BenefitsPage() {
   const [submitting, setSubmitting] = useState(false)
   const [page, setPage] = useState(0)
   const [rowsPerPage, setRowsPerPage] = useState(10)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [errorNotice, setErrorNotice] = useState<string | null>(null)
+  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState(false)
 
   const fetchData = async () => {
     setLoading(true)
@@ -78,25 +82,35 @@ export default function BenefitsPage() {
   const handleToggleStatus = async (benefit: AdminBenefitRow) => {
     try {
       await updateBenefit(benefit.id, { is_active: !benefit.is_active } as unknown as Partial<Benefit>)
-      setBenefits(benefits.map(b => b.id === benefit.id ? { ...b, is_active: !benefit.is_active } : b))
+      setBenefits(prev => prev.map(b => b.id === benefit.id ? { ...b, is_active: !benefit.is_active } : b))
     } catch (error) {
       console.error('Failed to toggle status:', error)
+      setErrorNotice(error instanceof Error ? error.message : '状态切换失败，请重试')
     }
   }
 
-  const handleDelete = async (id: string) => {
-    if (!confirm('确定要删除这个权益配置吗？这将影响所有持有此卡的用户。')) return
+  const handleDelete = (id: string) => setDeleteConfirmId(id)
+
+  const confirmDelete = async () => {
+    if (!deleteConfirmId) return
+    const targetId = deleteConfirmId
+    setDeleting(true)
     try {
-      await deleteBenefit(id)
-      setBenefits(benefits.filter(b => b.id !== id))
+      await deleteBenefit(targetId)
+      setBenefits(prev => prev.filter(b => b.id !== targetId))
+      setDeleteConfirmId(null)
+      setNotice('已删除权益配置')
     } catch (error) {
       console.error('Failed to delete benefit:', error)
+      setErrorNotice(error instanceof Error ? error.message : '删除失败，请重试')
+    } finally {
+      setDeleting(false)
     }
   }
 
   const handleSubmit = async () => {
     if (!currentBenefit?.card_product_id || !currentBenefit?.name) {
-      alert('请选择卡产品并填写权益名称')
+      setErrorNotice('请选择卡产品并填写权益名称')
       return
     }
 
@@ -116,7 +130,7 @@ export default function BenefitsPage() {
       fetchData()
     } catch (error) {
       console.error('Failed to save benefit:', error)
-      alert('保存失败')
+      setErrorNotice(error instanceof Error ? `保存失败：${error.message}` : '保存失败，请重试')
     } finally {
       setSubmitting(false)
     }
@@ -309,6 +323,35 @@ export default function BenefitsPage() {
           />
         </div>
       </Modal>
+
+      <ConfirmDialog
+        open={deleteConfirmId !== null}
+        title='确定删除这个权益配置？'
+        onClose={deleting ? () => {} : () => setDeleteConfirmId(null)}
+        actions={
+          <>
+            <Button variant='ghost' disabled={deleting} onClick={() => setDeleteConfirmId(null)}>取消</Button>
+            <Button variant='danger' loading={deleting} onClick={() => void confirmDelete()}>确认删除</Button>
+          </>
+        }
+      >
+        <p className='text-[13px] text-d-muted'>这将影响所有持有此卡的用户，且不可撤销。</p>
+      </ConfirmDialog>
+
+      <Toast
+        open={Boolean(notice)}
+        message={notice ?? ''}
+        severity='success'
+        autoHideMs={6000}
+        onClose={() => setNotice(null)}
+      />
+      <Toast
+        open={Boolean(errorNotice)}
+        message={errorNotice ?? ''}
+        severity='error'
+        autoHideMs={8000}
+        onClose={() => setErrorNotice(null)}
+      />
     </div>
   )
 }

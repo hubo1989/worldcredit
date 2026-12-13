@@ -10,7 +10,7 @@ import { CardAnnualFeeSection } from '@/components/mobile/CardAnnualFeeSection'
 import { CardRoiSummaryCard } from '@/components/mobile/CardRoiSummaryCard'
 import { InstallmentPlansSection } from '@/components/mobile/InstallmentPlansSection'
 import { ChevronLeftIcon, ClockIcon } from '@/components/icons/WcIcon'
-import { currencySymbol } from '@/lib/fx'
+import { currencySymbol, formatAmount } from '@/lib/fx'
 import type { CardProductWithRules, CreditCardWithAnnualFee } from '@/lib/recommendations-ui/types'
 import { getEffectiveBillingDay, getEffectiveDueConfig, formatCardTail, getEffectiveCardName, getEffectiveAnnualFee, getEffectiveCreditLimit, isCreditLimitManuallySet } from '@/lib/utils'
 import type { CreditCard, CardProduct, CardHolder, Bill, Benefit, CardDueDateResolution } from '@/lib/types'
@@ -45,7 +45,7 @@ function BillTrendChart({ bills }: { bills: BillWithPaid[] }) {
           return (
             <div key={b.id} className='flex min-w-0 flex-1 flex-col items-center gap-1'>
               <span className='num-tabular text-[10px] font-semibold leading-3 text-d-muted'>
-                {amount >= 10000 ? (amount / 10000).toFixed(1) + 'w' : amount.toLocaleString()}
+                {amount >= 10000 ? (amount / 10000).toFixed(1) + 'w' : formatAmount(amount)}
               </span>
               <div className='flex h-24 w-full items-end justify-center'>
                 <div
@@ -275,17 +275,17 @@ export default function CardDetailPage({ params }: { params: Promise<{ id: strin
             {limitBadge}
           </p>
           <p className={'num-tabular text-[15px] font-bold ' + (effLimit === null ? 'text-d-warn-ink' : 'text-d-text')}>
-            {effLimit !== null ? `${curSym}${effLimit.toLocaleString()}` : '未获取'}
+            {effLimit !== null ? `${curSym}${formatAmount(effLimit)}` : '未获取'}
           </p>
         </button>
         <div className='p-1 text-center'>
           <p className='mb-0.5 text-[12px] leading-4 text-d-muted'>已用</p>
-          <p className='num-tabular text-[15px] font-bold text-d-gold'>{curSym}{Number(used).toLocaleString()}</p>
+          <p className='num-tabular text-[15px] font-bold text-d-gold'>{curSym}{formatAmount(used)}</p>
         </div>
         <div className='p-1 text-center'>
           <p className='mb-0.5 text-[12px] leading-4 text-d-muted'>可用</p>
           <p className='num-tabular text-[15px] font-bold text-d-success-ink'>
-            {available !== null ? `${curSym}${available.toLocaleString()}` : '—'}
+            {available !== null ? `${curSym}${formatAmount(available)}` : '—'}
           </p>
         </div>
       </div>
@@ -367,7 +367,7 @@ export default function CardDetailPage({ params }: { params: Promise<{ id: strin
             label='年费'
             value={
               <span className='inline-flex items-center gap-1.5'>
-                {annualFee != null ? `${curSym}${annualFee.toLocaleString()}` : '—'}
+                {annualFee != null ? `${curSym}${formatAmount(annualFee)}` : '—'}
                 {isAnnualFeeOverridden && <CustomizedTag />}
               </span>
             }

@@ -9,8 +9,8 @@ import { CardIcon } from '@/components/icons/WcIcon'
  * + 右表单区；移动端收敛为表单优先的单列，品牌磁贴保留渐变签名。
  */
 
-// 左侧面板的签名渐变卡（纯 CSS 视觉，即 DESIGN.md 的信用卡签名元素）
-function CardVisual() {
+// 左侧面板的签名渐变卡（纯 CSS 视觉，即 DESIGN.md 的信用卡签名元素）；落地页复用同一张卡
+export function CardVisual() {
   return (
     <div
       className='relative aspect-[1.6] w-[min(360px,78%)] animate-[wc-float-card_7s_cubic-bezier(0.45,0,0.55,1)_infinite_alternate]'

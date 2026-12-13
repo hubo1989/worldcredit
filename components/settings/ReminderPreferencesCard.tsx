@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useEffect } from 'react'
-import { BellIcon, ClockIcon } from '@/components/icons/WcIcon'
+import { BellIcon, ClockIcon, BenefitIcon } from '@/components/icons/WcIcon'
 import type { NotificationItemSwitches, UserReminderConfig } from '@/lib/types'
 import {
   DEFAULT_ACTIVITY_DAYS,
@@ -395,7 +395,7 @@ export function ReminderPreferencesCard({ config, onChange, disabled }: Reminder
             onClick={handleSendTestPush}
             className='mt-1 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-d-accent/50 bg-d-subtle px-4 text-[13px] font-semibold text-d-accent-light transition-colors active:bg-d-accent/10 disabled:opacity-50'
           >
-            <span>🔔</span>
+            <BellIcon size={16} />
             <span>{testing ? '正在推送…' : '发送测试通知 (真实 /api/push/test)'}</span>
           </button>
         </div>
@@ -469,7 +469,7 @@ export function ReminderPreferencesCard({ config, onChange, disabled }: Reminder
       <div className='rounded-2xl border border-d-border bg-d-subtle/50 p-4'>
         <div className='mb-3 flex items-center justify-between'>
           <div className='flex items-center gap-2 text-d-gold'>
-            <span className='text-[16px]'>👑</span>
+            <BenefitIcon size={18} />
             <h4 className='text-[15px] font-bold leading-5'>权益机会提醒</h4>
           </div>
           <Toggle

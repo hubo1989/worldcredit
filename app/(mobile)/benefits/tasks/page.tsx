@@ -5,6 +5,7 @@
 // 在文案中显式区分，不互相冒充。
 
 import { useCallback, useEffect, useState } from 'react'
+import Link from 'next/link'
 import { ChevronLeftIcon } from '@/components/icons/WcIcon'
 import { getOpportunityTasks, getOpportunityPage } from '@/lib/api/opportunities'
 import { TaskList } from '@/components/opportunities/TaskList'
@@ -43,13 +44,13 @@ export default function OpportunityTasksPage() {
   return (
     <div className='obsidian-dashboard min-h-dvh bg-d-bg px-5 pb-24 pt-4 text-d-text'>
       <div className='mb-3 flex items-center gap-2.5'>
-        <a
+        <Link
           href='/benefits'
           aria-label='返回权益'
-          className='flex h-9 w-9 items-center justify-center rounded-full border border-d-border'
+          className='wc-press flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-d-border hover:bg-d-subtle'
         >
-          <ChevronLeftIcon size={16} />
-        </a>
+          <ChevronLeftIcon size={18} />
+        </Link>
         <div className='min-w-0 flex-1'>
           <p className='text-[18px] font-bold leading-6 text-d-text'>达标任务</p>
           <p className='text-[12px] leading-4 text-d-muted'>手动确认进度；达标与到账分别记录</p>
@@ -77,9 +78,9 @@ export default function OpportunityTasksPage() {
               <p className='mt-0.5 text-[11px] text-d-muted'>以下机会的领取窗口已开启，去「可用机会」记录领取。</p>
               <div className='mt-2 flex flex-col gap-1.5'>
                 {pendingClaims.map((dto) => (
-                  <a key={dto.account_id} href='/promos' className='rounded-xl bg-d-subtle px-3 py-2 text-[13px] font-semibold'>
+                  <Link key={dto.account_id} href='/promos' className='wc-press-soft rounded-xl bg-d-subtle px-3 py-2 text-[13px] font-semibold'>
                     {dto.title} · {dto.reason}
-                  </a>
+                  </Link>
                 ))}
               </div>
             </div>

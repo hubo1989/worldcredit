@@ -5,6 +5,7 @@
 // 服务端按规则时区计算，页面只做展示与个人状态操作。
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import Link from 'next/link'
 import { ChevronLeftIcon } from '@/components/icons/WcIcon'
 import { getOpportunityCalendar, getOpportunityReminders } from '@/lib/api/opportunities'
 import { OpportunityCalendarView } from '@/components/opportunities/OpportunityCalendarView'
@@ -59,13 +60,13 @@ export default function OpportunityCalendarPage() {
   return (
     <div className='obsidian-dashboard min-h-dvh bg-d-bg px-5 pb-24 pt-4 text-d-text'>
       <div className='mb-3 flex items-center gap-2.5'>
-        <a
+        <Link
           href='/benefits'
           aria-label='返回权益'
-          className='flex h-9 w-9 items-center justify-center rounded-full border border-d-border'
+          className='wc-press flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-d-border hover:bg-d-subtle'
         >
-          <ChevronLeftIcon size={16} />
-        </a>
+          <ChevronLeftIcon size={18} />
+        </Link>
         <div className='min-w-0 flex-1'>
           <p className='text-[18px] font-bold leading-6 text-d-text'>权益日历</p>
           <p className='text-[12px] leading-4 text-d-muted'>静态领取/截止/重置日期；未核实来源标待核对</p>

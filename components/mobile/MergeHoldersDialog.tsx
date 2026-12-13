@@ -5,7 +5,7 @@ import { Modal } from '@/components/obsidian/overlays'
 import { Button } from '@/components/obsidian/controls'
 import { SelectField } from '@/components/obsidian/fields'
 import { Alert } from '@/components/obsidian/feedback'
-import { MergeIcon, AiSparkleIcon } from '@/components/icons/WcIcon'
+import { MergeIcon, AiSparkleIcon, CheckIcon } from '@/components/icons/WcIcon'
 import type { CardHolder } from '@/lib/types'
 import { mergeHolders } from '@/lib/api/holders'
 
@@ -240,12 +240,12 @@ export function MergeHoldersDialog({
                   <span className='flex min-w-0 items-center gap-2.5'>
                     <span
                       className={
-                        'flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded border text-[10px] font-bold leading-none ' +
+                        'flex shrink-0 items-center justify-center rounded border transition-colors duration-150 ' +
                         (isSelected ? 'border-d-accent bg-d-accent text-white' : 'border-d-border')
                       }
                       style={{ width: 18, height: 18 }}
                     >
-                      {isSelected ? '✓' : ''}
+                      {isSelected ? <CheckIcon size={14} /> : null}
                     </span>
                     <span
                       className='flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[13px] font-semibold text-white'
@@ -279,8 +279,9 @@ export function MergeHoldersDialog({
       {/* 3. 合并预览卡片 */}
       {sourceIds.length > 0 && primaryHolder && (
         <div className='rounded-2xl border border-d-success-ink/30 bg-d-success-soft p-4'>
-          <p className='mb-2 text-[17px] font-semibold leading-6 text-d-success-ink'>
-            🎯 合并生效预览
+          <p className='mb-2 flex items-center gap-1.5 text-[17px] font-semibold leading-6 text-d-success-ink'>
+            <CheckIcon size={18} />
+            合并生效预览
           </p>
           <div className='flex flex-col gap-1 text-[14px] leading-5 text-d-text'>
             <p>

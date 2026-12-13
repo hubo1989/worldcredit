@@ -33,6 +33,9 @@ export function UsageHistory({
   const [busy, setBusy] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
   const correctKeyRef = useRef<string | null>(null)
+  // void dialog state（替代 window.prompt：可主题化、不阻塞主线程）
+  const [voidTarget, setVoidTarget] = useState<UsageHistoryPage['items'][number] | null>(null)
+  const [voidReason, setVoidReason] = useState('')
 
   const load = useCallback(async () => {
     if (!accountId) return
@@ -85,24 +88,27 @@ export function UsageHistory({
     }
   }
 
-  const submitVoid = async (usage: UsageHistoryPage['items'][number]) => {
-    const reasonInput = window.prompt('撤销原因（必填，写入审计）')
-    if (reasonInput === null) return
+  const submitVoid = async () => {
+    const usage = voidTarget
+    if (!usage) return
     setBusy(true)
     setError(null)
     try {
       await voidOpportunityUsage({
         usage_id: usage.id,
-        reason: reasonInput.trim() || '撤销使用',
+        reason: voidReason.trim() || '撤销使用',
         expected_revision: usage.revision,
         request_key:
           typeof crypto !== 'undefined' && 'randomUUID' in crypto
             ? `void-${crypto.randomUUID()}`
             : `void-${Date.now()}-${Math.random().toString(36).slice(2)}`,
       })
+      setVoidTarget(null)
+      setVoidReason('')
       await load()
       onChanged()
     } catch (err) {
+      setVoidTarget(null)
       setError(err instanceof Error ? err.message : String(err))
     } finally {
       setBusy(false)
@@ -177,7 +183,10 @@ export function UsageHistory({
                     <button
                       type='button'
                       disabled={busy}
-                      onClick={() => void submitVoid(u)}
+                      onClick={() => {
+                        setVoidTarget(u)
+                        setVoidReason('')
+                      }}
                       className='text-[12px] font-semibold text-d-danger-ink disabled:opacity-50'
                     >
                       撤销
@@ -255,6 +264,49 @@ export function UsageHistory({
                 {formError}
               </p>
             )}
+          </>
+        )}
+      </ConfirmDialog>
+
+      <ConfirmDialog
+        open={voidTarget !== null}
+        title='撤销这条使用记录？'
+        onClose={busy ? () => {} : () => setVoidTarget(null)}
+        actions={
+          <>
+            <button
+              type='button'
+              disabled={busy}
+              onClick={() => setVoidTarget(null)}
+              className='h-10 rounded-xl px-5 text-sm font-semibold text-d-muted disabled:opacity-50'
+            >
+              取消
+            </button>
+            <button
+              type='button'
+              disabled={busy}
+              onClick={() => void submitVoid()}
+              className='wc-press h-10 rounded-xl bg-d-danger px-5 text-sm font-semibold text-white disabled:opacity-50'
+            >
+              {busy ? '提交中…' : '确认撤销'}
+            </button>
+          </>
+        }
+      >
+        {voidTarget && (
+          <>
+            <p className='text-[12px] leading-4 text-d-muted'>
+              {voidTarget.used_on} · {voidTarget.quantity} 次。撤销后额度回补，记录保留为「已撤销」。
+            </p>
+            <label className='mt-3 block'>
+              <span className='mb-1 block text-[12px] font-semibold text-d-muted'>撤销原因（写入审计）</span>
+              <input
+                value={voidReason}
+                onChange={(e) => setVoidReason(e.target.value)}
+                placeholder='例如：误登记；留空记为「撤销使用」'
+                className='w-full rounded-xl border border-d-border bg-d-bg px-3 py-2 text-[16px] text-d-text outline-none focus:border-d-accent'
+              />
+            </label>
           </>
         )}
       </ConfirmDialog>

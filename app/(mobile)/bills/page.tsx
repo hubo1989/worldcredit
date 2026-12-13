@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState, useCallback, useMemo, useRef } from 'react'
+import { useEffect, useState, useCallback, useMemo, useRef, lazy, Suspense } from 'react'
 import { useRouter } from 'next/navigation'
 import { format } from 'date-fns'
 import {
@@ -20,10 +20,8 @@ import { BillForm } from '@/components/mobile/BillForm'
 import { CardCreateModal } from '@/components/mobile/CardCreateModal'
 import { AccountMergeWizardModal } from '@/components/mobile/AccountMergeWizardModal'
 import { updateBillImportDraft } from '@/lib/api/billDrafts'
-import { BillDraftsPanel } from '@/components/mobile/BillDraftsPanel'
-import { BillImportDialog, type CardOption } from '@/components/mobile/BillImportDialog'
+import type { CardOption } from '@/components/mobile/BillImportDialog'
 import { ManualBillAmountDialog } from '@/components/mobile/ManualBillAmountDialog'
-import { SupplementBillDialog } from '@/components/mobile/SupplementBillDialog'
 import {
   attachMissingStatements,
   normalizeYearMonth,
@@ -47,7 +45,7 @@ import {
 import { useAuth } from '@/lib/auth'
 import { useUserPreferences } from '@/lib/hooks/useUserPreferences'
 import { resolveDisplayCurrency } from '@/lib/api/preferences.shared'
-import { fetchRates, sumByCurrency, currencySymbol, type FxRates } from '@/lib/fx'
+import { fetchRates, sumByCurrency, currencySymbol, type FxRates, formatAmount } from '@/lib/fx'
 import {
   BillsView,
   type BankGroup,
@@ -67,6 +65,18 @@ import {
   type BillsEntityType,
   type BillsFilterState,
 } from '@/lib/bills-view-model'
+
+// 体积最大的几个弹窗/面板按需拆包：不进所有页面共享的首屏包，页面渲染后再并行拉取。
+const BillDraftsPanel = lazy(() =>
+  import('@/components/mobile/BillDraftsPanel').then((m) => ({ default: m.BillDraftsPanel })),
+)
+const BillImportDialog = lazy(() =>
+  import('@/components/mobile/BillImportDialog').then((m) => ({ default: m.BillImportDialog })),
+)
+const SupplementBillDialog = lazy(() =>
+  import('@/components/mobile/SupplementBillDialog').then((m) => ({ default: m.SupplementBillDialog })),
+)
+
 
 type Dimension = BillDimension
 
@@ -507,7 +517,7 @@ export default function BillsPage() {
       // 仍是跨币种直接相加的老口径（那属于 bills.server.ts，本次不改）。
       setCelebrationNotice({
         open: true,
-        message: `🎉 恭喜！已一键全额结清 ${res.count} 笔逾期账单（合计 ${currencySymbol(displayCurrency)}${overdueTotals.total.toLocaleString()}）！`,
+        message: `恭喜！已一键全额结清 ${res.count} 笔逾期账单（合计 ${currencySymbol(displayCurrency)}${formatAmount(overdueTotals.total)}）！`,
       })
       await loadData()
     } catch (err) {
@@ -634,7 +644,7 @@ export default function BillsPage() {
       // 不在此处重取：紧随其后的 loadData 会统一清缓存并重拉展开行
       setCelebrationNotice({
         open: true,
-        message: `🎉 已登记「${payable.name}」本期付款 ${currencySymbol(payable.currency)}${payable.amount.toLocaleString()}`,
+        message: `已登记「${payable.name}」本期付款 ${currencySymbol(payable.currency)}${formatAmount(payable.amount)}`,
       })
       await loadData()
     } catch (err) {
@@ -781,15 +791,17 @@ export default function BillsPage() {
       </div>
 
       {/* 全渠道导入待确认草稿：有草稿才渲染，确认后刷新账单列表 */}
-      <BillDraftsPanel
-        onChanged={() => void loadData()}
-        focusDraftId={focusDraftId}
-        refreshToken={draftsRefreshToken}
-        onQuickCreateCard={(prefill) => {
-          setQuickCreatePrefill(prefill)
-          setCardCreateOpen(true)
-        }}
-      />
+      <Suspense fallback={null}>
+        <BillDraftsPanel
+          onChanged={() => void loadData()}
+          focusDraftId={focusDraftId}
+          refreshToken={draftsRefreshToken}
+          onQuickCreateCard={(prefill) => {
+            setQuickCreatePrefill(prefill)
+            setCardCreateOpen(true)
+          }}
+        />
+      </Suspense>
       <BillsView
         syncing={syncing}
         onSync={handleSync}
@@ -895,6 +907,7 @@ export default function BillsPage() {
         }}
       />
 
+      <Suspense fallback={null}>
       {user && (
         <BillImportDialog
           open={importDialogOpen}
@@ -941,6 +954,7 @@ export default function BillsPage() {
         }}
         onOpenExistingBill={billId => router.push(`/bills/${billId}`)}
       />
+      </Suspense>
 
       <ConfirmDialog
         open={zeroConfirmTarget !== null}
@@ -1023,7 +1037,7 @@ export default function BillsPage() {
       <BillsOverlays
         overdueCount={allOverdueBills.length}
         overdueTotalLabel={
-          currencySymbol(displayCurrency) + overdueTotals.total.toLocaleString() +
+          currencySymbol(displayCurrency) + formatAmount(overdueTotals.total) +
           (overdueTotals.unconverted.length > 0
             ? '（未含 ' + overdueTotals.unconverted.join('、') + '）'
             : '')

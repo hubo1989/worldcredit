@@ -118,8 +118,9 @@ describe('computeMetrics（现状 characterization）', () => {
 })
 
 describe('formatMoney / billCurrency / countCardsByHolder（现状 characterization）', () => {
-  it('formatMoney：币种符号 + 千分位，0 兜底', () => {
-    expect(formatMoney(1234.5, 'CNY')).toBe('¥1,234.5')
+  it('formatMoney：币种符号 + 千分位，有分补足两位，0 兜底', () => {
+    expect(formatMoney(1234.5, 'CNY')).toBe('¥1,234.50')
+    expect(formatMoney(3210, 'CNY')).toBe('¥3,210')
     expect(formatMoney(1234567.89, 'CNY')).toBe('¥1,234,567.89')
     expect(formatMoney(0, 'CNY')).toBe('¥0')
   })

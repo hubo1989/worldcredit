@@ -3,6 +3,7 @@
 import { useEffect, ReactNode } from 'react'
 import { useRouter } from 'next/navigation'
 import { useAuth } from '@/lib/auth'
+import { CardIcon } from '@/components/icons/WcIcon'
 import { BottomNav } from './BottomNav'
 import { PushPermission } from './PushPermission'
 import { checkAndSendReminders } from '@/lib/reminders'
@@ -15,6 +16,7 @@ import { checkAndSendReminders } from '@/lib/reminders'
 export function MobileShell({ children }: { children: ReactNode }) {
   const { user, loading } = useAuth()
   const router = useRouter()
+  const userId = user?.id
 
   useEffect(() => {
     if (!loading && !user) {
@@ -22,41 +24,47 @@ export function MobileShell({ children }: { children: ReactNode }) {
     }
   }, [user, loading, router])
 
-  // Register service worker + trigger reminder check once user is authenticated
+  // 每个登录用户只注册一次 SW 并检查一次到期提醒（缓存用户 → 校验用户不会重复触发）
   useEffect(() => {
-    if (!user || loading) return
+    if (!userId) return
 
-    // Register SW
-    if ('serviceWorker' in navigator) {
-      // One-shot auto reload when a newly installed service worker takes
-      // control: fixes the stale-precache first load after each deploy.
-      let refreshing = false
-      navigator.serviceWorker.addEventListener('controllerchange', () => {
-        if (refreshing) return
-        refreshing = true
-        window.location.reload()
-      })
-      navigator.serviceWorker
-        .register('/sw.js', { scope: '/' })
-        .catch(err => console.warn('[SW] registration failed:', err))
+    // 新版本 SW 接管时自动刷新一次，修复每次部署后首屏命中旧预缓存的问题。
+    // 首次安装时的 clients.claim() 也会触发 controllerchange，那不是新版本，不刷新。
+    const sw = 'serviceWorker' in navigator ? navigator.serviceWorker : null
+    let hadController = !!sw?.controller
+    let refreshing = false
+    const onControllerChange = () => {
+      if (!hadController) {
+        hadController = true
+        return
+      }
+      if (refreshing) return
+      refreshing = true
+      window.location.reload()
+    }
+    if (sw) {
+      sw.addEventListener('controllerchange', onControllerChange)
+      sw.register('/sw.js', { scope: '/' }).catch(err => console.warn('[SW] registration failed:', err))
     }
 
-    // Check & send due reminders
-    checkAndSendReminders(user.id).catch(err =>
+    checkAndSendReminders(userId).catch(err =>
       console.warn('[reminders] check failed:', err)
     )
-  }, [user, loading])
+    return () => sw?.removeEventListener('controllerchange', onControllerChange)
+  }, [userId])
 
   // 加载状态显示全屏加载动画
   if (loading) {
     return (
-      <div className='obsidian-dashboard flex min-h-dvh flex-col items-center justify-center gap-3 bg-d-bg text-d-text'>
+      <div className='obsidian-dashboard flex min-h-dvh flex-col items-center justify-center gap-4 bg-d-bg text-d-text'>
+        <span className='wc-anim-rise-in flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-d-surface to-d-accent text-white shadow-2xl'>
+          <CardIcon size={26} />
+        </span>
         <span
           role='status'
           aria-label='正在加载'
-          className='h-10 w-10 animate-spin rounded-full border-2 border-d-border border-t-d-accent'
+          className='h-5 w-5 animate-spin rounded-full border-2 border-d-border border-t-d-accent-light'
         />
-        <p className='text-[13px] leading-5 text-d-muted'>正在加载 WorldCredit...</p>
       </div>
     )
   }

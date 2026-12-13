@@ -941,6 +941,11 @@ describe('CardForm 组件交互与回归验证 (#1, #2, #5)', () => {
     )
 
     await screen.findByRole('button', { name: '经典白金卡' })
+    // 等「产品目录 → 银行」首次回填 effect 生效（卡种列表只剩招行）再切换：下拉框没有空占位项，
+    // state 仍为空时 DOM 也显示首个选项，切换会与尚未执行的回填 effect 竞争，偶发被弹回招行
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: '牡丹白金卡' })).toBeNull()
+    })
 
     const bankSelect = screen.getByLabelText(/发卡银行/) as unknown as HTMLSelectElement
     expect(bankSelect.value).toBe('招商银行')

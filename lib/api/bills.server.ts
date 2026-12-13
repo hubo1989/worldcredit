@@ -1078,6 +1078,8 @@ export interface UnpaidBillLite {
   bill_amount_override: number | null;
   status: string;
   due_date: string;
+  /** 账单币种（卡产品币种）；缺卡产品时为 null，调用方回落默认币种。 */
+  currency: string | null;
 }
 
 /** Quick "record a payment" picker: unpaid bills ordered by due date.
@@ -1088,14 +1090,19 @@ export async function getUnpaidBills(limit = 50, holderIds?: string[]): Promise<
   if (holderIds && holderIds.length > 0) {
     const placeholders = holderIds.map(() => "?").join(",");
     sql =
-      "SELECT b.id, b.bill_month, b.bill_amount, b.bill_amount_override, b.status, b.due_date FROM bills b " +
+      "SELECT b.id, b.bill_month, b.bill_amount, b.bill_amount_override, b.status, b.due_date, cp.currency AS currency FROM bills b " +
       "JOIN credit_cards cc ON b.card_id = cc.id " +
+      "LEFT JOIN card_products cp ON cc.card_product_id = cp.id " +
       `WHERE b.status != 'paid' AND cc.holder_id IN (` +
       placeholders +
       `) ORDER BY b.due_date ASC LIMIT ?`;
     params = [...holderIds, limit];
   } else {
-    sql = `SELECT id, bill_month, bill_amount, bill_amount_override, status, due_date FROM bills WHERE status != 'paid' ORDER BY due_date ASC LIMIT ?`;
+    sql =
+      "SELECT b.id, b.bill_month, b.bill_amount, b.bill_amount_override, b.status, b.due_date, cp.currency AS currency FROM bills b " +
+      "LEFT JOIN credit_cards cc ON b.card_id = cc.id " +
+      "LEFT JOIN card_products cp ON cc.card_product_id = cp.id " +
+      "WHERE b.status != 'paid' ORDER BY b.due_date ASC LIMIT ?";
     params = [limit];
   }
   const { data, error } = await query<UnpaidBillLite>(sql, params);

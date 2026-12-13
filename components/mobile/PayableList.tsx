@@ -12,7 +12,7 @@ import {
 import { NEXT_BILL_LEAD_DAYS } from '@/lib/api/payables.shared'
 import { payableNextCycleStatus } from '@/lib/utils'
 import { badgeToneClass, type BillBadgeTone } from '@/lib/bills-view-model'
-import { currencySymbol } from '@/lib/fx'
+import { currencySymbol, formatAmount } from '@/lib/fx'
 import { ClockIcon } from '@/components/icons/WcIcon'
 
 export interface PayableRowProps {
@@ -75,7 +75,7 @@ function renderPayableHistory(
           </span>
           <span className='shrink-0 text-[11px] font-semibold text-d-text'>
             {currencySymbol(currency)}
-            {Number(record.amount).toLocaleString()}
+            {formatAmount(record.amount)}
           </span>
         </li>
       ))}
@@ -219,7 +219,7 @@ export function PayableRow({
             }
           >
             {currencySymbol(p.currency)}
-            {p.amount.toLocaleString()}
+            {formatAmount(p.amount)}
           </p>
         </div>
         {paid ? (

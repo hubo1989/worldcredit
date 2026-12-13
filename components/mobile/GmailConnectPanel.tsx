@@ -21,6 +21,7 @@ import {
   updateUserImportPreferences,
   type GmailConnectionItem,
 } from './omnibusApi'
+import { SyncIcon } from '@/components/icons/WcIcon'
 
 const MAX_GMAIL_CONNECTIONS = 10
 
@@ -235,9 +236,10 @@ export function GmailConnectPanel() {
           type='button'
           disabled={busyId !== null}
           onClick={() => void syncConnection(undefined)}
-          className='flex min-h-[40px] w-full items-center justify-center rounded-xl border border-d-accent/50 bg-d-surface text-[13px] font-semibold text-d-accent-light disabled:opacity-50'
+          className='wc-press flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-d-accent/50 bg-d-surface text-[13px] font-semibold text-d-accent-light disabled:opacity-50'
         >
-          {busyId === '__all__' ? '⚡ 全部邮箱同步中…' : `⚡ 立即同步全部邮箱 (${connections.length})`}
+          <SyncIcon size={15} className={busyId === '__all__' ? 'animate-spin' : undefined} />
+          {busyId === '__all__' ? '全部邮箱同步中…' : `立即同步全部邮箱 (${connections.length})`}
         </button>
       )}
 

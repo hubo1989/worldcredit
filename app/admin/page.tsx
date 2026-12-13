@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState, useCallback } from 'react'
+import { useRouter } from 'next/navigation'
 import { Skeleton } from '@/components/obsidian/feedback'
 import {
   PeopleIcon,
@@ -23,6 +24,7 @@ import {
 } from '@/lib/api/dashboard'
 
 export default function AdminDashboardPage() {
+  const router = useRouter()
   const [loading, setLoading] = useState(true)
   const [stats, setStats] = useState<DashboardStats | null>(null)
   const [activity, setActivity] = useState<UserActivity | null>(null)
@@ -116,22 +118,19 @@ export default function AdminDashboardPage() {
         <h2 className='mb-4 flex items-center gap-2 text-[18px] font-semibold'>核心管理模块</h2>
         <div className='grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-4'>
           {[
-            { title: '银行管理', path: '/admin/banks', icon: <BankIcon size={22} />, color: '#6ee7a0', desc: '维护支持的银行列表' },
-            { title: '卡产品管理', path: '/admin/card-products', icon: <CardIcon size={22} />, color: '#7aadff', desc: '管理信用卡产品及账期' },
-            { title: '优惠活动', path: '/admin/promos', icon: <PromoIcon size={22} />, color: '#ffc46b', desc: '全平台营销活动维护' },
-            { title: '权益管理', path: '/admin/benefits', icon: <BenefitIcon size={22} />, color: '#7aadff', desc: '卡权益库及限额维护' },
+            { title: '银行管理', path: '/admin/banks', icon: <BankIcon size={22} />, tone: 'bg-d-success-soft text-d-success-ink', desc: '维护支持的银行列表' },
+            { title: '卡产品管理', path: '/admin/card-products', icon: <CardIcon size={22} />, tone: 'bg-d-accent/15 text-d-accent-light', desc: '管理信用卡产品及账期' },
+            { title: '优惠活动', path: '/admin/promos', icon: <PromoIcon size={22} />, tone: 'bg-d-gold-soft text-d-warn-ink', desc: '全平台营销活动维护' },
+            { title: '权益管理', path: '/admin/benefits', icon: <BenefitIcon size={22} />, tone: 'bg-d-accent/15 text-d-accent-light', desc: '卡权益库及限额维护' },
           ].map(module => (
             <button
               key={module.path}
               type='button'
-              onClick={() => window.location.href = module.path}
-              className='rounded-2xl border border-d-border bg-d-surface p-4 text-left transition-colors hover:border-d-accent'
+              onClick={() => router.push(module.path)}
+              className='wc-press-soft rounded-2xl border border-d-border bg-d-surface p-4 text-left transition-colors hover:border-d-accent'
             >
               <div className='mb-2 flex items-center gap-2'>
-                <span
-                  className='flex rounded-lg p-2'
-                  style={{ backgroundColor: `${module.color}26`, color: module.color }}
-                >
+                <span className={'flex rounded-lg p-2 ' + module.tone}>
                   {module.icon}
                 </span>
                 <span className='text-[16px] font-bold'>{module.title}</span>

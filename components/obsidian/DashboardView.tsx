@@ -1,10 +1,12 @@
 'use client'
 
 import type { ReactNode } from 'react'
+import Link from 'next/link'
 import type { BillDashboardItem } from '@/lib/api/bills'
 import { categoryLabel, type PayableWithStatus } from '@/lib/api/payables'
 import type { MissingStatementSummary } from '@/components/mobile/supplementBillApi'
-import { BellIcon } from '@/components/icons/WcIcon'
+import { AlertCircleIcon, BellIcon, ChevronRightIcon, PromoIcon } from '@/components/icons/WcIcon'
+import { MoneyFlow } from './MoneyFlow'
 import {
   billCurrency,
   computeMetrics,
@@ -91,7 +93,7 @@ export function DashboardView(vm: DashboardViewProps) {
   const avatarInitial = (displayName.trim().charAt(0) || '我').toUpperCase()
 
   return (
-    <div className="obsidian-dashboard min-h-dvh bg-d-bg pb-4 text-d-text">
+    <div className="obsidian-dashboard wc-anim-rise-in min-h-dvh bg-d-bg pb-16 text-d-text">
       {/* 页头：问候 + 通知中心 + 隐私开关 */}
       <div className="flex items-center gap-3 px-5 pt-5">
         <div className="flex h-10 w-10 items-center justify-center rounded-full bg-d-accent text-sm font-bold text-white">{avatarInitial}</div>
@@ -104,7 +106,7 @@ export function DashboardView(vm: DashboardViewProps) {
             type="button"
             onClick={onNavNotifications}
             aria-label="通知中心"
-            className="relative flex h-11 w-11 items-center justify-center rounded-full border border-d-border bg-d-surface text-d-text"
+            className="wc-press relative flex h-11 w-11 items-center justify-center rounded-full border border-d-border bg-d-surface text-d-text"
           >
             <BellIcon size={20} />
             {unreadNotificationCount > 0 && (
@@ -115,9 +117,11 @@ export function DashboardView(vm: DashboardViewProps) {
           </button>
         )}
         <button
+          type="button"
           onClick={onTogglePrivacy}
           aria-label={privacyOn ? '显示金额' : '隐匿金额'}
-          className="flex h-11 w-11 items-center justify-center rounded-full border border-d-border bg-d-surface"
+          aria-pressed={privacyOn}
+          className="wc-press flex h-11 w-11 items-center justify-center rounded-full border border-d-border bg-d-surface"
         >
           {privacyIcon}
         </button>
@@ -126,8 +130,8 @@ export function DashboardView(vm: DashboardViewProps) {
       {/* 居中大余额 */}
       <div className="mt-4 flex flex-col items-center gap-2 px-5">
         <p className="text-xs text-d-muted">总待还款</p>
-        <p className={amountClass + ' text-[34px] font-bold leading-none'}>
-          {formatMoney(metrics.totalPending, displayCurrency)}
+        <p className={amountClass + ' text-[34px] font-bold leading-none tracking-[-0.02em]'}>
+          <MoneyFlow value={metrics.totalPending} currency={displayCurrency} />
         </p>
         <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-1.5">
           <div className="flex items-center gap-1.5">
@@ -165,14 +169,15 @@ export function DashboardView(vm: DashboardViewProps) {
       {/* 逾期风险条 */}
       {metrics.overdueBills.length > 0 && (
         <div className="mx-5 mt-4 flex items-center gap-3 rounded-xl bg-d-danger-soft p-3">
-          <span className="text-sm text-d-danger-ink">!</span>
+          <AlertCircleIcon size={20} className="shrink-0 text-d-danger-ink" />
           <div className="flex-1">
             <p className="text-xs font-bold text-d-danger-ink">{metrics.overdueBills.length} 笔账单已逾期</p>
             <p className="text-[11px] text-d-danger-ink">建议今日处理，避免逾期费用</p>
           </div>
           <button
+            type="button"
             onClick={() => onPayAllOpen()}
-            className="h-11 shrink-0 rounded-xl bg-d-danger px-4 text-xs font-semibold text-white"
+            className="wc-press h-11 shrink-0 rounded-xl bg-d-danger px-4 text-xs font-semibold text-white"
           >
             一键全部还款
           </button>
@@ -234,11 +239,13 @@ export function DashboardView(vm: DashboardViewProps) {
           return (
             <button
               key={p.value}
+              type="button"
               onClick={() => onHolderFilter(p.value)}
               title={p.fullName || p.label}
+              aria-pressed={active}
               className={
-                'shrink-0 rounded-full px-4 py-2 text-[13px] font-semibold ' +
-                (active ? 'bg-d-accent text-white' : 'border border-d-border bg-d-surface text-d-muted')
+                'wc-press shrink-0 rounded-full px-4 py-2 text-[13px] font-semibold ' +
+                (active ? 'bg-d-accent text-white' : 'border border-d-border bg-d-surface text-d-muted hover:text-d-text')
               }
             >
               {p.label}
@@ -249,10 +256,10 @@ export function DashboardView(vm: DashboardViewProps) {
 
       {/* 指标 2×2 */}
       <div className="mt-4 grid grid-cols-2 gap-3 px-5">
-        <button onClick={() => onNavBills()} className="rounded-2xl border border-d-border bg-d-surface p-3.5 text-left">
+        <button type="button" onClick={() => onNavBills()} className="wc-press-soft rounded-2xl border border-d-border bg-d-surface p-3.5 text-left">
           <p className="text-xs text-d-muted">已逾期</p>
           <p className={amountClass + ' mt-1 text-[22px] font-bold ' + (metrics.overdueAmount > 0 ? 'text-d-danger-ink' : 'text-d-success-ink')}>
-            {formatMoney(metrics.overdueAmount, displayCurrency)}
+            <MoneyFlow value={metrics.overdueAmount} currency={displayCurrency} />
           </p>
           <p className="mt-1 text-[11px] text-d-muted">
             {metrics.overdueAmount > 0 ? metrics.overdueBills.length + ' 笔待处理' : '暂无逾期'}
@@ -267,10 +274,12 @@ export function DashboardView(vm: DashboardViewProps) {
                 return (
                   <button
                     key={r}
+                    type="button"
                     onClick={() => onFutureRange(r)}
+                    aria-pressed={active}
                     className={
-                      'whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold ' +
-                      (active ? 'bg-d-gold-soft text-d-gold' : 'text-d-muted')
+                      'wc-press whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold transition-colors ' +
+                      (active ? 'bg-d-gold-soft text-d-gold' : 'text-d-muted hover:text-d-text')
                     }
                   >
                     {r}天
@@ -280,7 +289,7 @@ export function DashboardView(vm: DashboardViewProps) {
             </div>
           </div>
           <p className={amountClass + ' mt-1 text-[22px] font-bold'}>
-            {formatMoney(metrics.futureAmount, displayCurrency)}
+            <MoneyFlow value={metrics.futureAmount} currency={displayCurrency} />
           </p>
           <p className="mt-1 text-[11px] text-d-muted">{futureRange} 天内到期合计</p>
           {onNavCashflowForecast && (
@@ -294,18 +303,20 @@ export function DashboardView(vm: DashboardViewProps) {
           )}
         </div>
         <button
+          type="button"
           onClick={() => onDebtExpanded()}
-          className="rounded-2xl border border-d-border bg-d-surface p-3.5 text-left"
+          aria-expanded={debtExpanded}
+          className="wc-press-soft rounded-2xl border border-d-border bg-d-surface p-3.5 text-left"
         >
           <div className="flex items-center justify-between">
             <p className="text-xs text-d-muted">总欠款</p>
             <span className="text-xs text-d-muted">{debtExpanded ? '收起' : '展开'}</span>
           </div>
           <p className={amountClass + ' mt-1 text-[22px] font-bold'}>
-            {formatMoney(totalDebtValue, displayCurrency)}
+            <MoneyFlow value={totalDebtValue} currency={displayCurrency} />
           </p>
           {debtExpanded && (
-            <div className="mt-2 space-y-1 border-t border-d-border pt-2 text-[11px] text-d-muted">
+            <div className="wc-anim-rise-in mt-2 space-y-1 border-t border-d-border pt-2 text-[11px] text-d-muted">
               <div className="flex justify-between">
                 <span>分期剩余本金</span>
                 <span className={amountClass + ' font-semibold'}>{formatMoney(installmentOwedValue, displayCurrency)}</span>
@@ -354,7 +365,7 @@ export function DashboardView(vm: DashboardViewProps) {
               <button
                 type="button"
                 onClick={e => onPaySingle(e, b)}
-                className="h-11 shrink-0 rounded-xl bg-d-gold px-4 text-xs font-semibold text-d-bg"
+                className="wc-press h-11 shrink-0 rounded-xl bg-d-gold px-4 text-xs font-semibold text-d-bg"
               >
                 立即还款
               </button>
@@ -381,7 +392,7 @@ export function DashboardView(vm: DashboardViewProps) {
                     type="button"
                     disabled={isPaying}
                     onClick={e => onPayPayable(e, p)}
-                    className="h-11 shrink-0 rounded-xl border border-d-gold-deep bg-d-gold-soft px-4 text-xs font-semibold text-d-gold disabled:opacity-50"
+                    className="wc-press h-11 shrink-0 rounded-xl border border-d-gold-deep bg-d-gold-soft px-4 text-xs font-semibold text-d-gold disabled:opacity-50"
                   >
                     {isPaying ? '处理中…' : '标记已付'}
                   </button>
@@ -394,17 +405,20 @@ export function DashboardView(vm: DashboardViewProps) {
 
       {/* 优惠活动入口（P0 修订）：数量需待统一查询（Task 11）能证明持卡资格后再恢复 */}
       <button
+        type="button"
         onClick={() => onNavPromos()}
-        className="mx-5 mt-4 flex w-[calc(100%-40px)] items-center gap-3 rounded-2xl border border-d-border bg-d-surface p-3.5 text-left"
+        className="wc-press-soft mx-5 mt-4 flex w-[calc(100%-40px)] items-center gap-3 rounded-2xl border border-d-border bg-d-surface p-3.5 text-left"
       >
-        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-d-subtle text-d-gold">%</div>
+        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-d-subtle text-d-gold">
+          <PromoIcon size={20} />
+        </div>
         <div className="flex-1">
           <p className="text-[13px] font-bold">优惠活动</p>
           <p className="text-[11px] text-d-muted">
             {promoCount !== null ? '今天可用 ' + promoCount + ' 项' : '查看可用机会（暂无法获取数量）'}
           </p>
         </div>
-        <span className="text-d-muted">›</span>
+        <ChevronRightIcon size={18} className="shrink-0 text-d-muted" />
       </button>
 
       {/* 最紧急权益待办（≤3）：完整内容进入日历/提醒列表 */}
@@ -413,16 +427,16 @@ export function DashboardView(vm: DashboardViewProps) {
           <div className='rounded-2xl border border-d-border bg-d-surface p-4'>
             <div className='flex items-center justify-between'>
               <p className='text-[13px] font-bold'>权益待办</p>
-              <a href='/benefits/calendar' className='text-[12px] font-semibold text-d-accent-light'>
+              <Link href='/benefits/calendar' className='text-[12px] font-semibold text-d-accent-light'>
                 全部 ›
-              </a>
+              </Link>
             </div>
             <div className='mt-2 flex flex-col gap-1.5'>
               {urgentReminders.map((r) => (
-                <a
+                <Link
                   key={r.event.event_key}
                   href='/benefits/calendar'
-                  className='flex items-center justify-between rounded-xl bg-d-subtle px-3 py-2'
+                  className='wc-press-soft flex items-center justify-between gap-2 rounded-xl bg-d-subtle px-3 py-2'
                 >
                   <span className='min-w-0 flex-1'>
                     <span className='block truncate text-[13px] font-semibold'>{r.event.title}</span>
@@ -430,8 +444,8 @@ export function DashboardView(vm: DashboardViewProps) {
                       {r.event.local_date_on} · {r.event.action_hint}
                     </span>
                   </span>
-                  <span className='shrink-0 text-[12px] text-d-muted'>›</span>
-                </a>
+                  <ChevronRightIcon size={16} className='shrink-0 text-d-muted' />
+                </Link>
               ))}
             </div>
           </div>
@@ -471,8 +485,9 @@ export function DashboardView(vm: DashboardViewProps) {
         {quickActions.map(a => (
           <button
             key={a.key}
+            type="button"
             onClick={a.onClick}
-            className="flex min-h-[76px] flex-col items-center justify-center gap-1.5 rounded-2xl border border-d-border bg-d-surface py-3"
+            className="wc-press flex min-h-[76px] flex-col items-center justify-center gap-1.5 rounded-2xl border border-d-border bg-d-surface py-3"
           >
             {a.icon}
             <span className="text-xs font-semibold">{a.label}</span>
@@ -509,8 +524,9 @@ export function DashboardView(vm: DashboardViewProps) {
               </p>
             </div>
             <button
+              type="button"
               onClick={e => onPaySingle(e, b)}
-              className="h-11 rounded-xl bg-d-accent px-4 text-xs font-semibold text-white"
+              className="wc-press h-11 rounded-xl bg-d-accent px-4 text-xs font-semibold text-white"
             >
               全额结清
             </button>

@@ -164,7 +164,7 @@ export default function HolderDetailPage() {
           setEditingCard(undefined)
           setFormOpen(true)
         }}
-        className='fixed bottom-20 right-6 z-10 flex h-12 w-12 items-center justify-center rounded-full bg-d-accent text-white shadow-lg'
+        className='wc-press fixed bottom-[calc(env(safe-area-inset-bottom)_+_5rem)] right-[max(1.25rem,calc(50vw_-_300px_+_1.25rem))] z-10 flex h-12 w-12 items-center justify-center rounded-full bg-d-accent text-white shadow-lg'
       >
         <PlusIcon size={22} />
       </button>

@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react'
 import { Modal } from '@/components/obsidian/overlays'
 import { Button } from '@/components/obsidian/controls'
+import { Alert } from '@/components/obsidian/feedback'
 import { TextField, TextArea, SelectField } from '@/components/obsidian/fields'
 import type { Benefit } from '@/lib/types'
 
@@ -40,8 +41,10 @@ export function BenefitEditDialog({
   const [period, setPeriod] = useState<'yearly' | 'monthly' | 'one_time'>('yearly')
   const [resetMonth, setResetMonth] = useState<number>(1)
   const [submitting, setSubmitting] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
 
   useEffect(() => {
+    setSaveError(null)
     if (benefit) {
       setProductId(benefit.card_product_id)
       setName(benefit.name || '')
@@ -63,6 +66,7 @@ export function BenefitEditDialog({
   const handleSubmit = async () => {
     if (!name.trim() || !productId) return
     setSubmitting(true)
+    setSaveError(null)
     try {
       await onSave({
         card_product_id: productId,
@@ -75,7 +79,7 @@ export function BenefitEditDialog({
       onSaved()
       onClose()
     } catch (err) {
-      alert('保存权益失败: ' + (err instanceof Error ? err.message : String(err)))
+      setSaveError('保存权益失败: ' + (err instanceof Error ? err.message : String(err)))
     } finally {
       setSubmitting(false)
     }
@@ -98,6 +102,7 @@ export function BenefitEditDialog({
       }
     >
       <div className='flex flex-col gap-4'>
+        {saveError ? <Alert severity='error'>{saveError}</Alert> : null}
         <SelectField
           label='适用卡片产品'
           required

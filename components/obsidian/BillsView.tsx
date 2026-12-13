@@ -36,7 +36,7 @@ import {
 } from '@/lib/bills-view-model'
 import { PayableRow } from '@/components/mobile/PayableList'
 import type { PayableWithStatus, PayablePaymentRecord } from '@/lib/api/payables'
-import { currencySymbol } from '@/lib/fx'
+import { currencySymbol, formatAmount } from '@/lib/fx'
 import {
   AlertIcon,
   BankIcon,
@@ -302,14 +302,14 @@ function BillCard({
             }
           >
             {currencySymbol(rowCurrency)}
-            {item.unpaidAmount.toLocaleString()}
+            {formatAmount(item.unpaidAmount)}
           </p>
         </div>
         {!isCleared && payTarget && (
           <button
             type='button'
             onClick={e => { e.stopPropagation(); onOpenPayment(payTarget) }}
-            className='h-11 shrink-0 whitespace-nowrap rounded-xl bg-d-accent px-4 text-xs font-semibold text-white'
+            className='wc-press h-11 shrink-0 whitespace-nowrap rounded-xl bg-d-accent px-4 text-xs font-semibold text-white'
           >
             登记还款
           </button>
@@ -353,11 +353,11 @@ function BillCard({
             </span>
             <ChevronDownIcon
               size={16}
-              className={'transition-transform ' + (historyOpen ? 'rotate-180' : '')}
+              className={'transition-transform duration-200 ease-out-strong ' + (historyOpen ? 'rotate-180' : '')}
             />
           </button>
           {historyOpen && (
-            <div className='mt-1 flex flex-col gap-1.5'>
+            <div className='wc-anim-rise-in mt-1 flex flex-col gap-1.5'>
               {item.historyBills.map(b => {
                 const bPaid = b.computed_status === 'paid'
                 const bMonth = b.bill_month || (b.due_date ? b.due_date.slice(0, 7) : '账单')
@@ -393,7 +393,7 @@ function BillCard({
                       <span className='flex shrink-0 items-center gap-2'>
                         <span className='text-[12px] font-semibold text-d-text'>
                           {currencySymbol(rowCurrency)}
-                          {Number(b.bill_amount).toLocaleString()}
+                          {formatAmount(b.bill_amount)}
                         </span>
                         <span
                           className={
@@ -422,7 +422,7 @@ function BillCard({
                           <div key={sub.card_tail} className='flex justify-between items-center'>
                             <span>尾号 {sub.card_tail} 本期小计</span>
                             <span className='font-mono font-medium text-d-text'>
-                              {currencySymbol(rowCurrency)}{Number(sub.subtotal_amount).toLocaleString()}
+                              {currencySymbol(rowCurrency)}{formatAmount(sub.subtotal_amount)}
                             </span>
                           </div>
                         ))}
@@ -431,7 +431,7 @@ function BillCard({
                             <span>上期结转 / 账户级分期与调整</span>
                             <span className='font-mono'>
                               {b.unallocated_amount > 0 ? '+' : ''}
-                              {currencySymbol(rowCurrency)}{b.unallocated_amount.toLocaleString()}
+                              {currencySymbol(rowCurrency)}{formatAmount(b.unallocated_amount)}
                             </span>
                           </div>
                         )}
@@ -476,7 +476,7 @@ function BillCard({
                     e.stopPropagation()
                     onSupplementBill(item, missingInfo)
                   }}
-                  className='min-h-[44px] flex-1 rounded-xl bg-d-accent px-3 text-xs font-semibold text-white'
+                  className='wc-press min-h-[44px] flex-1 rounded-xl bg-d-accent px-3 text-xs font-semibold text-white'
                 >
                   补充账单
                 </button>
@@ -546,7 +546,7 @@ export function BillsView(vm: BillsViewProps) {
                 ) : null}
                 <p className='text-[12px] font-semibold text-d-muted'>
                   待还 {currencySymbol(displayCurrency)}
-                  {group.sumTotal.toLocaleString()}
+                  {formatAmount(group.sumTotal)}
                   {group.sumUnconverted.length > 0 &&
                     '（未含 ' + group.sumUnconverted.join('、') + '）'}
                 </p>
@@ -638,7 +638,7 @@ export function BillsView(vm: BillsViewProps) {
             <button
               type='button'
               onClick={onAddCard}
-              className='flex h-11 items-center gap-1 rounded-xl bg-d-accent px-3 text-[13px] font-semibold text-white active:opacity-90'
+              className='wc-press flex h-11 items-center gap-1 rounded-xl bg-d-accent px-3 text-[13px] font-semibold text-white'
             >
               <PlusIcon size={16} />
               <span>新增卡片</span>
@@ -696,7 +696,7 @@ export function BillsView(vm: BillsViewProps) {
               </p>
               <p className='mt-0.5 truncate text-[11px] leading-4 text-d-muted'>
                 待还合计：{currencySymbol(displayCurrency)}
-                {overdueTotal.toLocaleString()}
+                {formatAmount(overdueTotal)}
                 {overdueUnconverted.length > 0 &&
                   '（未含 ' + overdueUnconverted.join('、') + '）'}
               </p>
@@ -704,7 +704,7 @@ export function BillsView(vm: BillsViewProps) {
             <button
               type='button'
               onClick={onPayAllOpen}
-              className='h-11 shrink-0 whitespace-nowrap rounded-xl bg-d-danger px-3.5 text-xs font-semibold text-white'
+              className='wc-press h-11 shrink-0 whitespace-nowrap rounded-xl bg-d-danger px-3.5 text-xs font-semibold text-white'
             >
               一键还清
             </button>
@@ -767,7 +767,7 @@ export function BillsView(vm: BillsViewProps) {
             )}
             <ChevronDownIcon
               size={14}
-              className={'text-d-muted transition-transform ' + (filtersOpen ? 'rotate-180' : '')}
+              className={'text-d-muted transition-transform duration-200 ease-out-strong ' + (filtersOpen ? 'rotate-180' : '')}
             />
           </button>
           <span className='h-4 w-px shrink-0 bg-d-border' />
@@ -787,7 +787,7 @@ export function BillsView(vm: BillsViewProps) {
 
         {/* 筛选面板：展开态 */}
         {filtersOpen && (
-          <div id='bills-filter-panel' className='rounded-xl border border-d-border bg-d-surface p-4'>
+          <div id='bills-filter-panel' className='wc-anim-rise-in rounded-xl border border-d-border bg-d-surface p-4'>
             <SectionLabel>对象类型</SectionLabel>
             <div className='mb-4 flex gap-2 overflow-x-auto pb-1'>
               <FilterPill selected={entityType === 'all'} onClick={() => onEntityType('all')}>
@@ -885,7 +885,7 @@ export function BillsView(vm: BillsViewProps) {
             <button
               type='button'
               onClick={onRetry}
-              className='mt-2 rounded-xl bg-d-danger px-4 py-1.5 text-xs font-semibold text-white'
+              className='wc-press mt-2 rounded-xl bg-d-danger px-4 py-1.5 text-xs font-semibold text-white'
             >
               重试
             </button>
@@ -907,7 +907,7 @@ export function BillsView(vm: BillsViewProps) {
                 <button
                   type='button'
                   onClick={onAddCard}
-                  className='h-11 rounded-xl bg-d-accent px-5 text-xs font-semibold text-white'
+                  className='wc-press h-11 rounded-xl bg-d-accent px-5 text-xs font-semibold text-white'
                 >
                   新增卡片
                 </button>
@@ -931,7 +931,7 @@ export function BillsView(vm: BillsViewProps) {
         type='button'
         aria-label='录入账单'
         onClick={onAddBill}
-        className='fixed bottom-20 right-5 z-10 flex h-12 w-12 items-center justify-center rounded-full bg-d-accent text-white shadow-lg'
+        className='wc-press fixed bottom-[calc(env(safe-area-inset-bottom)_+_5rem)] right-[max(1.25rem,calc(50vw_-_300px_+_1.25rem))] z-10 flex h-12 w-12 items-center justify-center rounded-full bg-d-accent text-white shadow-lg'
       >
         <PlusIcon size={22} />
       </button>

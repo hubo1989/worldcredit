@@ -18,16 +18,7 @@ import { getBillImportDrafts } from '@/lib/api/billDrafts'
 import { listEmailRecognitionRules } from '@/lib/api/emailRules'
 import { getUnreadNotificationCount } from '@/lib/api/notifications'
 import { countEnabledNotificationItems } from '@/lib/notifications.shared'
-import {
-  UserIcon,
-  PromoIcon,
-  BenefitIcon,
-  ImportIcon,
-  BellIcon,
-  SettingsIcon,
-  ChevronRightIcon,
-  LockIcon,
-} from '@/components/icons/WcIcon'
+import { UserIcon, PromoIcon, BenefitIcon, ImportIcon, BellIcon, SettingsIcon, ChevronRightIcon, LockIcon, MoonIcon, SunIcon, MonitorIcon } from '@/components/icons/WcIcon'
 
 const DOMAIN = '20160325.xyz'
 
@@ -67,9 +58,15 @@ function SettingsMenuRow({
 }
 
 const THEME_LABELS: Record<ThemeMode, string> = {
-  dark: '🌙 暗色',
-  light: '☀️ 亮色',
-  system: '💻 跟随系统',
+  dark: '暗色',
+  light: '亮色',
+  system: '跟随系统',
+}
+
+const THEME_ICONS: Record<ThemeMode, React.ReactNode> = {
+  dark: <MoonIcon size={15} />,
+  light: <SunIcon size={15} />,
+  system: <MonitorIcon size={15} />,
 }
 
 function formatGmailSummary(
@@ -232,7 +229,7 @@ export default function SettingsPage() {
     }
   }
 
-  const themeLabel = THEME_LABELS[theme] ?? '💻 跟随系统'
+  const themeLabel = THEME_LABELS[theme] ?? '跟随系统'
 
   // 计算偏好摘要胶囊文案（映射表/函数化，去嵌套三元；完整展示已选节点）
   const gmailSummary =
@@ -254,8 +251,9 @@ export default function SettingsPage() {
           type='button'
           onClick={cycleTheme}
           aria-label='切换外观主题'
-          className='inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-d-border bg-d-surface px-3 py-1 text-[12px] font-semibold text-d-muted transition-colors active:bg-d-subtle hover:text-d-text'
+          className='wc-press inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-d-border bg-d-surface px-3 py-1 text-[12px] font-semibold text-d-muted active:bg-d-subtle hover:text-d-text'
         >
+          {THEME_ICONS[theme] ?? THEME_ICONS.system}
           {themeLabel}
         </button>
       </div>

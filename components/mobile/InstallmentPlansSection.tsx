@@ -6,7 +6,7 @@ import { Button } from '@/components/obsidian/controls'
 import { SelectField, TextField } from '@/components/obsidian/fields'
 import { Alert, ProgressBar } from '@/components/obsidian/feedback'
 import { PlusIcon, TrashIcon } from '@/components/icons/WcIcon'
-import { currencySymbol } from '@/lib/fx'
+import { currencySymbol, formatAmount } from '@/lib/fx'
 import { getLocalTodayString } from '@/lib/utils'
 import {
   generateInstallmentSchedule,
@@ -417,7 +417,7 @@ export function InstallmentPlansSection({
                       </span>
                       <span className='num-tabular font-semibold text-d-text'>
                         剩余未出本金 {planSym}
-                        {unbilledPrincipal.toLocaleString()}
+                        {formatAmount(unbilledPrincipal)}
                       </span>
                     </div>
                     <ProgressBar value={pct} />
@@ -428,11 +428,11 @@ export function InstallmentPlansSection({
                       下期（第 {nextPeriod.period_index} 期 · {nextPeriod.due_date}）：应还{' '}
                       <span className='num-tabular font-semibold text-d-gold'>
                         {planSym}
-                        {nextPeriod.total.toFixed(2)}
+                        {formatAmount(nextPeriod.total)}
                       </span>
                       （本金 {planSym}
-                      {nextPeriod.principal.toFixed(2)}
-                      {nextPeriod.fee > 0 ? ` + 手续费 ${planSym}${nextPeriod.fee.toFixed(2)}` : ''}）
+                      {formatAmount(nextPeriod.principal)}
+                      {nextPeriod.fee > 0 ? ` + 手续费 ${planSym}${formatAmount(nextPeriod.fee)}` : ''}）
                     </p>
                   )}
 
@@ -681,9 +681,9 @@ export function InstallmentPlansSection({
                     </span>
                     <span className='num-tabular font-semibold text-d-text'>
                       {sym}
-                      {p.total.toFixed(2)}（本 {sym}
-                      {p.principal.toFixed(2)}
-                      {p.fee > 0 ? ` + 费 ${sym}${p.fee.toFixed(2)}` : ''}）
+                      {formatAmount(p.total)}（本 {sym}
+                      {formatAmount(p.principal)}
+                      {p.fee > 0 ? ` + 费 ${sym}${formatAmount(p.fee)}` : ''}）
                     </span>
                   </div>
                 ))}

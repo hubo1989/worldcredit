@@ -6,7 +6,7 @@ import { Button, CheckRow } from '@/components/obsidian/controls'
 import { SelectField, TextField } from '@/components/obsidian/fields'
 import { Alert } from '@/components/obsidian/feedback'
 import { PlusIcon, TrashIcon } from '@/components/icons/WcIcon'
-import { currencySymbol } from '@/lib/fx'
+import { currencySymbol, formatAmount } from '@/lib/fx'
 import {
   categoryLabel,
   classifyBillItem,
@@ -274,9 +274,9 @@ export function BillItemsSection({
             <div className='mb-3'>
               <Alert severity='info'>
                 明细净额 {sym}
-                {discrepancy.itemsNetTotal.toLocaleString()} 与账单应还 {sym}
-                {effectiveAmount.toLocaleString()} 相差 {sym}
-                {Math.abs(discrepancy.diff).toLocaleString()}
+                {formatAmount(discrepancy.itemsNetTotal)} 与账单应还 {sym}
+                {formatAmount(effectiveAmount)} 相差 {sym}
+                {formatAmount(Math.abs(discrepancy.diff))}
                 （可能由上期结转、未录入消费、退款跨期或分期引起）
               </Alert>
             </div>
@@ -332,8 +332,8 @@ export function BillItemsSection({
                           }
                         >
                           {signed < 0
-                            ? `-${itemSym}${Math.abs(signed).toLocaleString()}`
-                            : `${itemSym}${signed.toLocaleString()}`}
+                            ? `-${itemSym}${formatAmount(Math.abs(signed))}`
+                            : `${itemSym}${formatAmount(signed)}`}
                         </span>
                         <button
                           type='button'
@@ -359,7 +359,7 @@ export function BillItemsSection({
               <div className='mt-2 flex items-center justify-between border-t border-d-border pt-2.5'>
                 <span className='text-[12px] text-d-muted'>
                   明细净额：{sym}
-                  {discrepancy.itemsNetTotal.toLocaleString()}
+                  {formatAmount(discrepancy.itemsNetTotal)}
                 </span>
                 <button
                   type='button'
@@ -506,7 +506,7 @@ export function BillItemsSection({
       >
         <p className='text-[13px] text-d-muted'>
           将删除「{deleteTarget?.description}」（{sym}
-          {deleteTarget ? Number(deleteTarget.amount).toLocaleString() : ''}），不会改变账单主金额。
+          {deleteTarget ? formatAmount(deleteTarget.amount) : ''}），不会改变账单主金额。
         </p>
         {error && <div className='mt-2'><Alert severity='error'>{error}</Alert></div>}
       </ConfirmDialog>

@@ -5,7 +5,7 @@ import { Button, Toggle } from '@/components/obsidian/controls'
 import { TextField, SelectField } from '@/components/obsidian/fields'
 import { Alert, Spinner } from '@/components/obsidian/feedback'
 import { Toast, ConfirmDialog } from '@/components/obsidian/overlays'
-import { CheckIcon } from '@/components/icons/WcIcon'
+import { CheckIcon, AlertIcon } from '@/components/icons/WcIcon'
 import { getSystemSettings, updateSystemSettings } from '@/lib/api/admin'
 import { CURRENCY_OPTIONS } from '@/components/settings/shared'
 
@@ -428,8 +428,9 @@ export default function AdminSettingsPage() {
           </div>
 
           <div className='mt-4 rounded-xl border border-d-border/60 bg-d-bg p-3'>
-            <p className='text-[12px] leading-5 text-d-muted'>
-              💡 准入开关直接作用于边缘 Worker 鉴权中间件，切换后无需点击上方「保存更改」即可全局即刻生效。
+            <p className='flex items-start gap-2 text-[12px] leading-5 text-d-muted'>
+              <AlertIcon size={15} className='mt-0.5 shrink-0 text-d-accent-light' />
+              <span>准入开关直接作用于边缘 Worker 鉴权中间件，切换后无需点击上方「保存更改」即可全局即刻生效。</span>
             </p>
           </div>
         </div>

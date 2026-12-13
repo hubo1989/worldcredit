@@ -4,7 +4,7 @@ import { useState, useEffect } from 'react'
 import { Button } from '@/components/obsidian/controls'
 import { Toggle } from '@/components/obsidian/controls'
 import { TextField, SelectField } from '@/components/obsidian/fields'
-import { Toast, Modal } from '@/components/obsidian/overlays'
+import { Toast, Modal, ConfirmDialog } from '@/components/obsidian/overlays'
 import { Spinner } from '@/components/obsidian/feedback'
 import { AdminPagination } from '@/components/admin/AdminShell'
 import { PlusIcon, SearchIcon, NoteIcon, TrashIcon, SyncIcon } from '@/components/icons/WcIcon'
@@ -196,22 +196,35 @@ export default function BanksPage() {
     setDialogOpen(true)
   }
 
-  const handleDelete = async (id: string) => {
-    if (!confirm('确定要删除这个银行吗？')) return
+  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState(false)
+
+  const handleDelete = (id: string) => setDeleteConfirmId(id)
+
+  const confirmDelete = async () => {
+    if (!deleteConfirmId) return
+    const targetId = deleteConfirmId
+    setDeleting(true)
     try {
-      await deleteBank(id)
-      setBanks(banks.filter(b => b.id !== id))
+      await deleteBank(targetId)
+      setBanks(prev => prev.filter(b => b.id !== targetId))
+      setDeleteConfirmId(null)
+      setNotice('已删除银行')
     } catch (error) {
       console.error('Failed to delete bank:', error)
+      setSaveError(error instanceof Error ? error.message : '删除失败，请重试')
+    } finally {
+      setDeleting(false)
     }
   }
 
   const handleToggleStatus = async (bank: Bank) => {
     try {
       await updateBank(bank.id, { is_active: !bank.is_active })
-      setBanks(banks.map(b => b.id === bank.id ? { ...b, is_active: !b.is_active } : b))
+      setBanks(prev => prev.map(b => b.id === bank.id ? { ...b, is_active: !b.is_active } : b))
     } catch (error) {
       console.error('Failed to toggle status:', error)
+      setSaveError(error instanceof Error ? error.message : '状态切换失败，请重试')
     }
   }
 
@@ -497,6 +510,20 @@ export default function BanksPage() {
           </div>
         </div>
       </Modal>
+
+      <ConfirmDialog
+        open={deleteConfirmId !== null}
+        title='确定删除这个银行？'
+        onClose={deleting ? () => {} : () => setDeleteConfirmId(null)}
+        actions={
+          <>
+            <Button variant='ghost' disabled={deleting} onClick={() => setDeleteConfirmId(null)}>取消</Button>
+            <Button variant='danger' loading={deleting} onClick={() => void confirmDelete()}>确认删除</Button>
+          </>
+        }
+      >
+        <p className='text-[13px] text-d-muted'>此操作不可撤销；该银行下的卡产品会保留，但不再关联到银行目录。</p>
+      </ConfirmDialog>
 
       <Toast
         open={Boolean(saveError)}

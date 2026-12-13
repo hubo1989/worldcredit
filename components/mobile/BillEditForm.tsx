@@ -24,6 +24,7 @@ import {
   type EditableFieldValues,
   type FieldErrors,
 } from './bill-editing-shared'
+import { formatAmount } from '@/lib/fx'
 
 const LOCK_CLS = 'text-[12px] leading-4 text-d-muted'
 
@@ -310,7 +311,7 @@ export function BillEditForm({
           {warnBelowPaid && (
             <Alert severity='warning'>
               新金额低于已还总额（{currency}
-              {totalPaid.toLocaleString()}）。保存后已还将超过账单金额，后续新增还款会被拒绝。
+              {formatAmount(totalPaid)}）。保存后已还将超过账单金额，后续新增还款会被拒绝。
             </Alert>
           )}
 
@@ -458,7 +459,7 @@ export function BillEditForm({
           将删除 {identityLabel} 的账单记录，
           {totalPaid > 0 && (
             <>
-              名下 <strong className='text-d-text'>{totalPaid.toLocaleString()}</strong> 已还记录将一并删除，
+              名下 <strong className='text-d-text'>{formatAmount(totalPaid)}</strong> 已还记录将一并删除，
             </>
           )}
           此操作不可恢复。

@@ -2,6 +2,7 @@
 // 与组件测试共用，保证「金额低于已还警告」「状态预览」口径单点一致。
 
 import { isValidCalendarDate } from '@/lib/utils'
+import { formatAmount } from '@/lib/fx'
 
 export { isValidCalendarDate }
 export type BillStatus = 'unpaid' | 'partial' | 'paid' | 'overdue'
@@ -123,10 +124,7 @@ export function formatSignedAmount(value: number | null | undefined, sym: string
   if (!isPresent(value) || !Number.isFinite(value)) return '—'
   const rounded = Math.round(value * 100) / 100
   const sign = rounded < 0 ? '-' : ''
-  return `${sign}${sym}${Math.abs(rounded).toLocaleString('zh-CN', {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 2,
-  })}`
+  return `${sign}${sym}${formatAmount(Math.abs(rounded))}`
 }
 
 export const STATUS_LABELS: Record<BillStatus, string> = {
