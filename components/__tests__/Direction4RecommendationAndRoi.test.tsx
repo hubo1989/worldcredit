@@ -408,7 +408,7 @@ describe('方向 4 前端：选卡助手、年费周期、ROI 看板与规则编
 
     // 打开补填估值弹窗并保存
     fireEvent.click(screen.getByRole('button', { name: '[去补填]' }))
-    const valInput = await screen.findByLabelText(/单次自用估值/)
+    const valInput = await screen.findByLabelText(/^单次自用估值/)
     fireEvent.change(valInput, { target: { value: '150' } })
     fireEvent.click(screen.getByRole('button', { name: '保存估值' }))
 

@@ -62,7 +62,11 @@ export function ProgressBar({ value, className }: { value?: number; className?: 
       className={'h-1.5 w-full overflow-hidden rounded-full bg-d-border ' + (className ?? '')}
     >
       {clamped !== undefined ? (
-        <div className='h-full rounded-full bg-d-accent transition-[width] duration-300' style={{ width: `${clamped}%` }} />
+        // 整条满宽、用 translateX 露出进度：只动 transform，前沿圆角不被压扁
+        <div
+          className='h-full w-full rounded-full bg-d-accent transition-transform duration-500 ease-out-strong'
+          style={{ transform: `translateX(${clamped - 100}%)` }}
+        />
       ) : (
         <div className='h-full w-1/2 animate-[wc-indeterminate_1.2s_ease-in-out_infinite] rounded-full bg-d-accent' />
       )}
@@ -84,7 +88,7 @@ export function Spinner({ size = 20, className }: { size?: number; className?: s
   )
 }
 
-/** 骨架占位块（对应 MUI Skeleton）。默认 14px 高的圆角条。 */
+/** 骨架占位块（对应 MUI Skeleton）。默认 14px 高的圆角条；扫光与配色见 globals.css 的 .wc-skeleton。 */
 export function Skeleton({ className }: { className?: string }) {
-  return <span aria-hidden='true' className={'block animate-pulse rounded-lg bg-d-subtle ' + (className ?? ' h-3.5 w-full')} />
+  return <span aria-hidden='true' className={'wc-skeleton block rounded-lg ' + (className ?? ' h-3.5 w-full')} />
 }
