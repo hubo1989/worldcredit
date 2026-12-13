@@ -87,6 +87,11 @@ struct CardDetailView: View {
                 }
             }
         }
+        .onChange(of: appState.reloadSequence) { _, _ in
+            Task {
+                await loadDetails()
+            }
+        }
         .refreshable {
             await appState.sync()
             await loadDetails()

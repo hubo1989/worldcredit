@@ -42,6 +42,11 @@ struct WorldCreditApp: App {
         // App-wide configuration
         // 登出时同步清除 GoogleSignIn SDK 保存的身份；SDK 依赖留在 App 入口，AppState 不链接它。
         appState.sessionIdentityCleanup = { GIDSignIn.sharedInstance.signOut() }
+        #if DEBUG
+        if UITestConfiguration.isEnabled {
+            UIView.setAnimationsEnabled(false)
+        }
+        #endif
     }
 
     private var shouldShowPrivacyShield: Bool {
@@ -54,8 +59,23 @@ struct WorldCreditApp: App {
     var body: some Scene {
         WindowGroup {
             ZStack {
+                #if DEBUG
+                if UITestConfiguration.isEnabled && !appState.isUITestBootstrapCompleted {
+                    ProgressView()
+                        .accessibilityIdentifier("uitest.loading")
+                        .task {
+                            // Launch notification permission prompt immediately without waiting for SQLite seeding.
+                            Task { await UITestConfiguration.requestLocalNotificationPermissionIfNeeded() }
+                            await appState.bootstrapUITestsIfNeeded()
+                        }
+                } else {
+                    ContentView()
+                        .environment(appState)
+                }
+                #else
                 ContentView()
                     .environment(appState)
+                #endif
 
                 if appState.isLocked {
                     LockScreenView()
@@ -70,8 +90,8 @@ struct WorldCreditApp: App {
                 }
             }
             .preferredColorScheme(appState.themeMode == .light ? .light : (appState.themeMode == .dark ? .dark : nil))
-            .animation(.easeInOut(duration: 0.25), value: appState.isLocked)
-            .animation(.easeInOut(duration: 0.2), value: shouldShowPrivacyShield)
+            .animation(UITestConfiguration.isEnabled ? nil : .easeInOut(duration: 0.25), value: appState.isLocked)
+            .animation(UITestConfiguration.isEnabled ? nil : .easeInOut(duration: 0.2), value: shouldShowPrivacyShield)
             .onChange(of: appState.isLoggedIn) { _, isLoggedIn in
                 if isLoggedIn {
                     PushNotificationManager.shared.requestAuthorizationAndRegister()
@@ -84,8 +104,7 @@ struct WorldCreditApp: App {
                 #if DEBUG
                 if UITestConfiguration.isEnabled {
                     Task {
-                        await appState.loadDemoData(onlyIfNeeded: true)
-                        await UITestConfiguration.requestLocalNotificationPermissionIfNeeded()
+                        await appState.bootstrapUITestsIfNeeded()
                     }
                 } else if CommandLine.arguments.contains("--demo-mode") {
                     Task {

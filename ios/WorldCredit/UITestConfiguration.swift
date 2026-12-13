@@ -21,34 +21,48 @@ enum UITestConfiguration {
         return documents.appendingPathComponent("UITests/\(id.uuidString)/worldcredit.sqlite")
     }
 
+    @MainActor private static var isRecordingMetadata = false
+    @MainActor private static var needsAnotherMetadataRecord = false
+
+    @MainActor
     static func recordMetadata() async {
         guard isEnabled else { return }
-        let settings = await UNUserNotificationCenter.current().notificationSettings()
-        let groupURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: WatchSnapshotManager.appGroupId)
-        let snapshotCopyURL = databaseURL.deletingLastPathComponent().appendingPathComponent("watch_snapshot.json")
-        let metadata: [String: Any] = [
-            "database_path": databaseURL.path,
-            "snapshot_path": WatchSnapshotManager.shared.snapshotURL?.path ?? "",
-            "snapshot_copy_path": snapshotCopyURL.path,
-            "app_group_path": groupURL?.path ?? "",
-            "notification_authorization": settings.authorizationStatus.rawValue,
-            "network": "blocked",
-            "apns_registration": "disabled",
-            "watch_connectivity": "disabled",
-        ]
-        do {
-            guard let snapshotURL = WatchSnapshotManager.shared.snapshotURL else {
-                throw NSError(domain: "WorldCredit.UITest", code: 1,
-                              userInfo: [NSLocalizedDescriptionKey: "Watch snapshot URL is unavailable"])
-            }
-            // Keep each scenario's final evidence after later scenarios replace the shared file.
-            let snapshotData = try Data(contentsOf: snapshotURL)
-            try snapshotData.write(to: snapshotCopyURL, options: .atomic)
-            let data = try JSONSerialization.data(withJSONObject: metadata, options: [.prettyPrinted, .sortedKeys])
-            try data.write(to: databaseURL.deletingLastPathComponent().appendingPathComponent("ui-test-metadata.json"), options: .atomic)
-        } catch {
-            preconditionFailure("UI test snapshot/metadata evidence could not be saved: \(error)")
+        if isRecordingMetadata {
+            needsAnotherMetadataRecord = true
+            return
         }
+        isRecordingMetadata = true
+        defer { isRecordingMetadata = false }
+
+        repeat {
+            needsAnotherMetadataRecord = false
+            let settings = await UNUserNotificationCenter.current().notificationSettings()
+            let groupURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: WatchSnapshotManager.appGroupId)
+            let snapshotCopyURL = databaseURL.deletingLastPathComponent().appendingPathComponent("watch_snapshot.json")
+            let metadata: [String: Any] = [
+                "database_path": databaseURL.path,
+                "snapshot_path": WatchSnapshotManager.shared.snapshotURL?.path ?? "",
+                "snapshot_copy_path": snapshotCopyURL.path,
+                "app_group_path": groupURL?.path ?? "",
+                "notification_authorization": settings.authorizationStatus.rawValue,
+                "network": "blocked",
+                "apns_registration": "disabled",
+                "watch_connectivity": "disabled",
+            ]
+            do {
+                guard let snapshotURL = WatchSnapshotManager.shared.snapshotURL else {
+                    throw NSError(domain: "WorldCredit.UITest", code: 1,
+                                  userInfo: [NSLocalizedDescriptionKey: "Watch snapshot URL is unavailable"])
+                }
+                // Keep each scenario's final evidence after later scenarios replace the shared file.
+                let snapshotData = try Data(contentsOf: snapshotURL)
+                try snapshotData.write(to: snapshotCopyURL, options: .atomic)
+                let data = try JSONSerialization.data(withJSONObject: metadata, options: [.prettyPrinted, .sortedKeys])
+                try data.write(to: databaseURL.deletingLastPathComponent().appendingPathComponent("ui-test-metadata.json"), options: .atomic)
+            } catch {
+                preconditionFailure("UI test snapshot/metadata evidence could not be saved: \(error)")
+            }
+        } while needsAnotherMetadataRecord
     }
 
     static func requestLocalNotificationPermissionIfNeeded() async {

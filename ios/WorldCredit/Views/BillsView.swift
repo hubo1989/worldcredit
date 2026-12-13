@@ -158,7 +158,7 @@ struct BillsView: View {
 
                 ScrollViewReader { scrollProxy in
                     ScrollView {
-                        LazyVStack(spacing: 14) {
+                        VStack(spacing: 14) {
                             sortTabs
                                 .padding(.horizontal, 16)
                                 .padding(.top, 4)
@@ -173,7 +173,6 @@ struct BillsView: View {
                             missingStatementBanner(scrollProxy: scrollProxy)
 
                             draftsBanner
-
                             if let error = appState.payablesError {
                                 HStack(spacing: 8) {
                                     Image(systemName: "wifi.exclamationmark")
@@ -303,7 +302,7 @@ struct BillsView: View {
                         }
                 }
             }
-            .animation(.spring(response: 0.35, dampingFraction: 0.78), value: isFilterDrawerPresented)
+            .animation(UITestConfiguration.isEnabled ? nil : .spring(response: 0.35, dampingFraction: 0.78), value: isFilterDrawerPresented)
             .navigationDestination(for: BillDetailRoute.self) { route in
                 BillDetailView(item: route.item)
             }
@@ -896,7 +895,7 @@ struct BillsView: View {
             let isMissingFilterActive = appState.selectedStatusFilters.contains(.missingStatement)
             let isMissingOnly = appState.selectedStatusFilters == [.missingStatement]
 
-            LazyVStack(spacing: 12) {
+            VStack(spacing: 12) {
                 if isMissingFilterActive && !presentation.detectedMissingStatements.isEmpty {
                     HStack {
                         Text("超期未出账（\(presentation.detectedMissingStatements.count)）")
@@ -1622,7 +1621,7 @@ struct BillsView: View {
     }
 
     private var interestCardsList: some View {
-        LazyVStack(spacing: 12) {
+        VStack(spacing: 12) {
             ForEach(presentation.interestRows) { row in
                 interestCard(group: row.group, item: row.item)
             }
@@ -1875,7 +1874,7 @@ private struct BillsSortButton: View {
             var transaction = Transaction()
             transaction.disablesAnimations = true
             withTransaction(transaction) { selection = mode }
-            guard !reduceMotion else { return }
+            guard !reduceMotion, !UITestConfiguration.isEnabled else { return }
             withAnimation(.easeIn(duration: 0.08)) { isCondensed = true }
             animationTask = Task { @MainActor in
                 do { try await Task.sleep(for: .milliseconds(80)) }
