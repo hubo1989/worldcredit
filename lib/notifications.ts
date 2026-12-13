@@ -219,7 +219,7 @@ export async function sendBrowserNotification(title: string, body: string, onCli
   if (Notification.permission !== 'granted') return false
   try {
     const notification = new Notification(title, {
-      body, icon: '/icon-192.png', badge: '/badge-72.png', tag: title,
+      body, icon: '/icon-192.png', badge: '/pwa-192x192.png', tag: title,
     })
     if (onClick) {
       notification.onclick = () => { window.focus(); onClick(); notification.close() }
