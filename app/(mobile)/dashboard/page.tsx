@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback, useMemo, useRef } from "react";
+import { useEffect, useState, useCallback, useMemo, useRef, lazy, Suspense } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -10,8 +10,7 @@ import {
   markAllOverdueBillsAsPaid,
   type BillDashboardItem,
 } from "@/lib/api/bills";
-import { SupplementBillDialog } from "@/components/mobile/SupplementBillDialog";
-import { BillImportDialog, type CardOption } from "@/components/mobile/BillImportDialog";
+import type { CardOption } from "@/components/mobile/BillImportDialog";
 import {
   attachMissingStatements,
   type CardWithMissingStatement,
@@ -41,7 +40,6 @@ import { resolveDisplayCurrency } from "@/lib/api/preferences.shared";
 import { useAuth } from "@/lib/auth";
 import { getOpportunityTodayCount } from "@/lib/api/dashboard";
 import { loadReminders } from "@/components/opportunities/ReminderList";
-import { QuickActionSheet } from "@/components/mobile/QuickActionSheet";
 import { consumeNativeQuickActionUrl, type NativeQuickAction } from "@/lib/native-action";
 import { DashboardView } from "@/components/obsidian/DashboardView";
 import { DashboardOverlays } from "@/components/obsidian/DashboardOverlays";
@@ -57,6 +55,18 @@ import {
   ImportIcon,
 } from "@/components/icons/WcIcon";
 import type { CardHolder } from "@/lib/types";
+
+// 体积最大的几个弹窗/面板按需拆包：不进所有页面共享的首屏包，页面渲染后再并行拉取。
+const SupplementBillDialog = lazy(() =>
+  import("@/components/mobile/SupplementBillDialog").then((m) => ({ default: m.SupplementBillDialog })),
+);
+const BillImportDialog = lazy(() =>
+  import("@/components/mobile/BillImportDialog").then((m) => ({ default: m.BillImportDialog })),
+);
+const QuickActionSheet = lazy(() =>
+  import("@/components/mobile/QuickActionSheet").then((m) => ({ default: m.QuickActionSheet })),
+);
+
 
 /** 金刚区项 */
 interface QuickAction {
@@ -183,7 +193,7 @@ export default function DashboardPage() {
       setUnreadNotificationCount(unreadCount);
     } catch (err) {
       console.error("Dashboard load failed:", err);
-      setError(err instanceof Error ? err.message : "加载失败，请下拉重试");
+      setError(err instanceof Error ? err.message : "首页数据加载失败，请稍后重试");
     } finally {
       if (!silent) {
         setLoading(false);
@@ -253,7 +263,7 @@ export default function DashboardPage() {
       // 单张账单金额用自己的币种展示，不能挂人民币符号
       setToast({
         open: true,
-        message: `🎉 已成功结清 ${bill.card?.card_product?.bank_name || ""} 账单（${formatMoney(amount, billCurrency(bill, displayCurrency))}）！`,
+        message: `已成功结清 ${bill.card?.card_product?.bank_name || ""} 账单（${formatMoney(amount, billCurrency(bill, displayCurrency))}）！`,
         severity: "success",
       });
       loadData();
@@ -276,7 +286,7 @@ export default function DashboardPage() {
       await payRecurringPayable(payable.id, remaining);
       setToast({
         open: true,
-        message: `🎉 已登记 ${payable.name} 本期付款（${formatMoney(remaining, payable.currency || displayCurrency)}）！`,
+        message: `已登记 ${payable.name} 本期付款（${formatMoney(remaining, payable.currency || displayCurrency)}）！`,
         severity: "success",
       });
       await loadData({ silent: true });
@@ -301,7 +311,7 @@ export default function DashboardPage() {
       // 仍是跨币种直接相加的老口径（那是 bills.server.ts，本次不改）。
       setToast({
         open: true,
-        message: `🎉 恭喜！已一键全额结清 ${res.count} 笔逾期账单（合计 ${formatMoney(metrics.overdueAmount, displayCurrency)}）！`,
+        message: `恭喜！已一键全额结清 ${res.count} 笔逾期账单（合计 ${formatMoney(metrics.overdueAmount, displayCurrency)}）！`,
         severity: "success",
       });
       await loadData();
@@ -557,6 +567,7 @@ export default function DashboardPage() {
         onRetry={() => void loadData()}
       />
 
+      <Suspense fallback={null}>
       <QuickActionSheet
         open={quickSheetOpen}
         onClose={closeQuickSheet}
@@ -603,18 +614,19 @@ export default function DashboardPage() {
           initialCardId={importInitialCardId}
         />
       )}
+      </Suspense>
 
       {/* 轻量智能选卡与年费 ROI 快捷胶囊入口 */}
       <div className="obsidian-dashboard fixed bottom-[calc(72px+env(safe-area-inset-bottom))] left-1/2 z-[900] flex -translate-x-1/2 items-center gap-2 rounded-full border border-d-border bg-d-surface/95 px-2.5 py-1.5 shadow-lg backdrop-blur">
         <Link
           href="/recommend"
-          className="flex min-h-[36px] items-center whitespace-nowrap rounded-full bg-d-accent px-3.5 text-[12px] font-semibold text-white"
+          className="wc-press flex min-h-[36px] items-center whitespace-nowrap rounded-full bg-d-accent px-3.5 text-[12px] font-semibold text-white"
         >
           消费前选卡
         </Link>
         <Link
           href="/cards/roi"
-          className="flex min-h-[36px] items-center whitespace-nowrap rounded-full border border-d-border bg-d-subtle px-3.5 text-[12px] font-semibold text-d-gold"
+          className="wc-press flex min-h-[36px] items-center whitespace-nowrap rounded-full border border-d-border bg-d-subtle px-3.5 text-[12px] font-semibold text-d-gold"
         >
           年费 ROI
         </Link>
