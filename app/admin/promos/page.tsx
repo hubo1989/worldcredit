@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react'
 import { Button, Toggle } from '@/components/obsidian/controls'
 import { TextField, TextArea, SelectField } from '@/components/obsidian/fields'
-import { Modal, Toast } from '@/components/obsidian/overlays'
+import { Modal, Toast, ConfirmDialog } from '@/components/obsidian/overlays'
 import { Alert, Spinner } from '@/components/obsidian/feedback'
 import { AdminPagination, AdminCheckbox } from '@/components/admin/AdminShell'
 import { PlusIcon, SearchIcon, NoteIcon, TrashIcon, SyncIcon, AiSparkleIcon } from '@/components/icons/WcIcon'
@@ -40,6 +40,9 @@ export default function PromosPage() {
   const [aiChecked, setAiChecked] = useState<boolean[]>([])
   const [aiSaving, setAiSaving] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
+  const [errorNotice, setErrorNotice] = useState<string | null>(null)
+  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState(false)
 
   const fetchData = async () => {
     setLoading(true)
@@ -90,25 +93,35 @@ export default function PromosPage() {
   const handleToggleStatus = async (promo: AdminPromoRow) => {
     try {
       await updatePromo(promo.id, { is_active: !promo.is_active })
-      setPromos(promos.map(p => p.id === promo.id ? { ...p, is_active: !promo.is_active } : p))
+      setPromos(prev => prev.map(p => p.id === promo.id ? { ...p, is_active: !promo.is_active } : p))
     } catch (error) {
       console.error('Failed to toggle status:', error)
+      setErrorNotice(error instanceof Error ? error.message : '状态切换失败，请重试')
     }
   }
 
-  const handleDelete = async (id: string) => {
-    if (!confirm('确定要删除这个优惠活动吗？')) return
+  const handleDelete = (id: string) => setDeleteConfirmId(id)
+
+  const confirmDelete = async () => {
+    if (!deleteConfirmId) return
+    const targetId = deleteConfirmId
+    setDeleting(true)
     try {
-      await deletePromo(id)
-      setPromos(promos.filter(p => p.id !== id))
+      await deletePromo(targetId)
+      setPromos(prev => prev.filter(p => p.id !== targetId))
+      setDeleteConfirmId(null)
+      setNotice('已删除优惠活动')
     } catch (error) {
       console.error('Failed to delete promo:', error)
+      setErrorNotice(error instanceof Error ? error.message : '删除失败，请重试')
+    } finally {
+      setDeleting(false)
     }
   }
 
   const handleSubmit = async () => {
     if (!currentPromo?.bank_name || !currentPromo?.title) {
-      alert('请填写必填项（银行名称、活动名称）')
+      setErrorNotice('请填写必填项（银行名称、活动名称）')
       return
     }
 
@@ -128,7 +141,7 @@ export default function PromosPage() {
       fetchData() // Refresh to get relations
     } catch (error) {
       console.error('Failed to save promo:', error)
-      alert('保存失败，请重试')
+      setErrorNotice(error instanceof Error ? `保存失败：${error.message}` : '保存失败，请重试')
     } finally {
       setSubmitting(false)
     }
@@ -445,6 +458,27 @@ export default function PromosPage() {
         autoHideMs={6000}
         onClose={() => setNotice(null)}
       />
+      <Toast
+        open={Boolean(errorNotice)}
+        message={errorNotice ?? ''}
+        severity='error'
+        autoHideMs={8000}
+        onClose={() => setErrorNotice(null)}
+      />
+
+      <ConfirmDialog
+        open={deleteConfirmId !== null}
+        title='确定删除这个优惠活动？'
+        onClose={deleting ? () => {} : () => setDeleteConfirmId(null)}
+        actions={
+          <>
+            <Button variant='ghost' disabled={deleting} onClick={() => setDeleteConfirmId(null)}>取消</Button>
+            <Button variant='danger' loading={deleting} onClick={() => void confirmDelete()}>确认删除</Button>
+          </>
+        }
+      >
+        <p className='text-[13px] text-d-muted'>此操作不可撤销。</p>
+      </ConfirmDialog>
 
       {/* 对话框 */}
       <Modal

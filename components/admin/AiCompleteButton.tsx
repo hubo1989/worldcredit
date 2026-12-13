@@ -42,7 +42,7 @@ export default function AiCompleteButton({
     // 基础校验：至少要有名称
     const nameField = type === 'bank' ? 'name' : 'card_name'
     if (!formData[nameField]) {
-      alert(`请先填写${type === 'bank' ? '银行' : '卡片'}名称`)
+      setErrorMsg(`请先填写${type === 'bank' ? '银行' : '卡片'}名称`)
       return
     }
 

@@ -177,7 +177,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
       <aside
         className={
           'sticky top-0 flex h-dvh shrink-0 flex-col overflow-hidden border-r border-d-border bg-d-surface ' +
-          'transition-[width] duration-300 ' +
+          'transition-[width] duration-300 ease-out-strong ' +
           (drawerOpen ? 'w-[260px]' : 'w-0 border-r-0')
         }
       >
