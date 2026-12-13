@@ -20,6 +20,19 @@
 - 部署：`npx vinext deploy`（本地构建 + 上传）；密钥用 `wrangler secret put`
 - `db/seed*.ts`、`scripts/*.mjs` 里残留的 `@insforge/sdk` 脚本是历史存档，SDK 已从依赖移除，跑不动了——别照着它们写新代码
 
+## 交互、动效与金额约定
+
+- 弹层一律用 `components/obsidian/overlays`（Modal / BottomSheet / ConfirmDialog / Toast：进出场动画、焦点管理、滚动锁、Esc 只关最上层）；禁止原生 `alert` / `confirm` / `prompt`，`lib/__tests__/no-native-dialogs.test.ts` 会拦
+- 动效走 `globals.css` 的 `--ease-*` / `--dur-*` 令牌和 `wc-anim-*`、`wc-press` 原语：只动 transform / opacity，退场快于进场；挂载式进出场用 `components/obsidian/presence.ts` 的 `usePresence` 延迟卸载；减弱动效时只保留淡入淡出
+- 容器里有 `fixed` 子元素（FAB 等）时不要给容器加 transform 动画（用 `wc-anim-fade-in`），否则 fixed 会改以容器定位
+- 金额数字统一 `formatAmount`（`lib/fx.ts`，固定 zh-CN 千分位、有分补足两位），整串用 `formatMoney`；不要裸 `toLocaleString()` / `toFixed(2)` 拼金额
+- 站内跳转用 `next/link` 或 `router.push`，不要 `<a href="/…">` / `window.location`（整页刷新、无预取）；登出这类需要清空内存状态的场景除外
+- 只在个别页面用到的重组件（recharts 图表、导入/草稿弹窗）用 `lazy()` + `<Suspense>` 拆包，别塞进所有页面共享的首屏包
+
+## 本地验证（代理 / TUN 网络）
+
+`scripts/opportunities-local.mjs` 每条迁移都起一次 wrangler，在代理环境下 wrangler 会卡在外网请求上。可改用：一次 `wrangler d1 execute --local --persist-to <dir>` 生成 D1 文件，再用 `sqlite3` 按序执行 `migrations/d1/*.sql` 与 seed，然后 `WC_LOCAL_WRANGLER_CONFIG=<dir>/wrangler.local.jsonc WC_LOCAL_PERSIST=<dir> npx vinext dev -p <port>`（dev 只监听 `localhost`）。
+
 ## 测试与门禁
 
 ```bash
