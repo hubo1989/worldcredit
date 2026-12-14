@@ -24,7 +24,7 @@ import {
   seedOpportunityFixtures,
   seedOpportunityLedgerWorld,
 } from "./helpers/opportunity-fixtures";
-import { createOpportunityDb, type SqliteD1 } from "./helpers/sqlite-d1";
+import { createOpportunityDb, type SqliteD1, autoVerifyTestUsers } from "./helpers/sqlite-d1";
 
 interface PullChange {
   tbl: string;
@@ -449,6 +449,7 @@ describe("Phase 2 /api/sync/pull", () => {
 
   beforeEach(async () => {
     db = createOpportunityDb();
+    autoVerifyTestUsers(db);
     setDb(db as unknown as D1Database);
     mountTestTriggers(db);
     await seedOpportunityFixtures(db);
@@ -654,6 +655,7 @@ describe("Phase 2 /api/sync/push", () => {
 
   beforeEach(async () => {
     db = createOpportunityDb();
+    autoVerifyTestUsers(db);
     setDb(db as unknown as D1Database);
     mountTestTriggers(db);
     await seedOpportunityFixtures(db);

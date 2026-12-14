@@ -18,6 +18,8 @@ export interface SessionUser {
   name: string | null;
   role: "admin" | "member";
   created_at: string;
+  /** 会话纪元（可选，缺省按 1 处理；改密/重置密码/销户递增，用于秒级吊销旧令牌） */
+  ep?: number;
 }
 
 export const SESSION_COOKIE = "wc_user";
@@ -71,6 +73,9 @@ export async function verifySessionValue(
       return null;
     }
     const email = typeof payload.email === "string" ? payload.email : "";
+    const ep = typeof payload.ep === "number" && Number.isInteger(payload.ep) && payload.ep >= 1
+      ? payload.ep
+      : undefined;
     return {
       id: payload.id,
       email,
@@ -81,6 +86,7 @@ export async function verifySessionValue(
       // 白名单是静态常量（不查库），所以这一步既安全又便宜。
       role: isAdminEmail(email) ? "admin" : "member",
       created_at: typeof payload.created_at === "string" ? payload.created_at : "",
+      ...(ep !== undefined ? { ep } : {}),
     };
   } catch (err) {
     console.log(

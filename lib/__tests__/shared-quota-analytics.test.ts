@@ -29,7 +29,8 @@ beforeEach(async () => {
 });
 
 describe("共享额度池去重统计 (E5/PRD 7.3)", () => {
-  it("同一持卡人名下招行两张共享额度卡，总额度不重复累加", async () => {
+  // 0048/0049 迁移新增的同步触发器让整套用例在并行跑全量测试时偶尔超过默认 5s，放宽单测超时
+  it("同一持卡人名下招行两张共享额度卡，总额度不重复累加", { timeout: 20_000 }, async () => {
     // 招行建立合并/共享账户，两张卡各填 50,000
     await db.exec(`
       INSERT INTO credit_accounts (id, holder_id, bank_id, bank_name, currency, quota_mode, statement_mode)
@@ -67,7 +68,7 @@ describe("共享额度池去重统计 (E5/PRD 7.3)", () => {
     expect(holderData.summary.totalLimit).toBe(80000);
   });
 
-  it("共享池额度与独立卡额度正确累加", async () => {
+  it("共享池额度与独立卡额度正确累加", { timeout: 20_000 }, async () => {
     // 招行 2 张卡共享 50,000；工行 1 张卡独立 30,000；总计应为 80,000
     await db.exec(`
       INSERT INTO credit_accounts (id, holder_id, bank_id, bank_name, currency, quota_mode, statement_mode)

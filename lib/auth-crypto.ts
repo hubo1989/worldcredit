@@ -72,3 +72,14 @@ export async function pbkdf2Verify(password: string, stored: string): Promise<bo
   for (let i = 0; i < expected.length; i++) diff |= expected[i] ^ actual[i];
   return diff === 0;
 }
+
+/**
+ * 纯第三方登录账号的 password_hash 占位前缀（写入端：google/callback 与 token 路由）。
+ * 判定「该账号没有可用密码」时必须走这里，避免各处散落魔法串导致口径漂移。
+ */
+export const OAUTH_PASSWORD_PREFIXES = ['google:', 'apple:'] as const
+
+export function isOAuthOnlyPasswordHash(hash: string | null | undefined): boolean {
+  if (!hash) return false
+  return OAUTH_PASSWORD_PREFIXES.some((prefix) => hash.startsWith(prefix))
+}

@@ -2,6 +2,7 @@ import webpush from 'web-push'
 import { isAdminEmail } from '../lib/admin-emails'
 import { addDays, isValidIanaTimeZone, localDateInZone } from '../lib/opportunities/dates'
 import { sendApnsToUser, type SendPushOptions } from '../lib/apns.server'
+import { hasDeviceApnsEnvColumn } from '../lib/apns-broadcast'
 import { currencySymbol } from '../lib/fx'
 import { parseRules } from '../lib/opportunities/catalog.server'
 import {
@@ -729,12 +730,17 @@ async function deliverJob(
     return
   }
 
+  const hasApnsEnvCol = deps.apnsSender ? await hasDeviceApnsEnvColumn(db) : false
   const [{ results: subs }, { results: devices }, { results: priorDeliveries }] = await Promise.all([
     db.prepare('SELECT id, user_id, endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = ?')
       .bind(job.user_id).all<PushSubscriptionRow>(),
     deps.apnsSender
-      ? db.prepare("SELECT id, user_id, token FROM device_tokens WHERE user_id = ? AND platform = 'ios'")
-        .bind(job.user_id).all<DeviceTokenRow>()
+      ? db.prepare(
+          hasApnsEnvCol
+            ? "SELECT id, user_id, token, apns_environment FROM device_tokens WHERE user_id = ? AND platform = 'ios'"
+            : "SELECT id, user_id, token FROM device_tokens WHERE user_id = ? AND platform = 'ios'",
+        )
+        .bind(job.user_id).all<DeviceTokenRow & { apns_environment?: 'development' | 'production' | null }>()
       : { results: [] },
     db.prepare('SELECT subscription_id, status FROM opportunity_notification_deliveries WHERE job_id = ?')
       .bind(job.id).all<{ subscription_id: string; status: string }>(),
@@ -779,12 +785,11 @@ async function deliverJob(
   if (deps.apnsSender && pendingDevices.length) {
     let outcomes: Map<string, SendOutcome>
     try {
+      // D6 / T5-1: 已注册 iOS 设备仅接收静默同步唤醒（不发可见弹窗）
       outcomes = await deps.apnsSender(job.user_id, pendingDevices, {
-        alert,
-        sound: 'default',
-        badge: 1,
+        isSilent: true,
         expirationSeconds: ttlSeconds,
-        customData: { type: category, url: message.url, delivery_key: job.delivery_key, event_key: job.event_key },
+        customData: { type: 'sync', category, url: message.url, delivery_key: job.delivery_key, event_key: job.event_key },
       })
     } catch (error) {
       outcomes = new Map(pendingDevices.map(device => [device.id, { ok: false, error: String(error) }]))
@@ -872,9 +877,22 @@ export function apnsCronSender(env: OpportunityCronEnv): ApnsBatchSender | undef
   const { APNS_KEY_P8: keyP8, APNS_KEY_ID: keyId, APNS_TEAM_ID: teamId } = env
   if (!keyP8 || !keyId || !teamId) return undefined
   return async (userId, devices, options) => {
-    const { outcomes } = await sendApnsToUser(userId, options, {
-      keyP8, keyId, teamId, bundleId: env.APNS_BUNDLE_ID, isProduction: env.APNS_ENVIRONMENT === 'production',
-    }, devices.map(device => device.token), true)
+    const { outcomes } = await sendApnsToUser(
+      userId,
+      options,
+      {
+        keyP8,
+        keyId,
+        teamId,
+        bundleId: env.APNS_BUNDLE_ID,
+        isProduction: env.APNS_ENVIRONMENT === 'production',
+      },
+      devices.map((device) => ({
+        token: device.token,
+        apns_environment: (device as DeviceTokenRow & { apns_environment?: 'development' | 'production' | null }).apns_environment ?? null,
+      })),
+      true,
+    )
     const byToken = new Map(outcomes.map(outcome => [outcome.token, outcome]))
     return new Map(devices.flatMap(device => {
       const result = byToken.get(device.token)

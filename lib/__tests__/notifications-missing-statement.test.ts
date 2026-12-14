@@ -34,9 +34,16 @@ describe('超期未获得账单通知引擎与偏好设置', () => {
         .bind('h-admin', 'u-admin', 'u-admin', null, '持卡人A'),
       db
         .prepare(
+          // W1：auth_user_id 隐式绑定已废弃，成员可见性只来自显式 holder_shares
           `INSERT INTO card_holders (id, created_by, managed_by, auth_user_id, name) VALUES (?, ?, ?, ?, ?)`,
         )
-        .bind('h-member', 'u-admin', 'u-admin', 'u-member', '持卡人B'),
+        .bind('h-member', 'u-admin', 'u-admin', null, '持卡人B'),
+      db
+        .prepare(
+          `INSERT INTO holder_shares (id, holder_id, grantee_user_id, granted_by_user_id, permission, status)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .bind('sh-member', 'h-member', 'u-member', 'u-admin', 'read', 'active'),
       db.prepare(`INSERT INTO banks (id, name) VALUES (?, ?)`).bind('bank-cmb', '招商银行'),
       db
         .prepare(

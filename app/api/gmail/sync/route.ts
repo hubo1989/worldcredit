@@ -2,16 +2,15 @@
 //
 // HUB-156 扩展（HUB-154 §3.3(3)）：可选 body { connectionId?, maxMessages? }。
 // 传 connectionId 只同步该邮箱；省略则轮询当前用户名下全部 active + sync_enabled 邮箱。
-import { readSession } from "@/lib/session";
+import { requireVerifiedActiveSession } from "@/lib/auth-guard.server";
 import { syncGmailConnection } from "@/lib/api/gmail.server";
 import { MemberScopeError } from "@/lib/api/member-scope";
 import { RpcDomainError } from "@/lib/api/errors";
 
 export async function POST(request: Request) {
-  const session = await readSession(request);
-  if (!session) {
-    return Response.json({ error: "未登录" }, { status: 401 });
-  }
+  const guard = await requireVerifiedActiveSession(request, { isWrite: true });
+  if (!guard.ok) return guard.response;
+  const session = guard.session;
   try {
     // 可选 body {maxMessages}：客户端分轮拉取（每封 LLM 解析 5–15s，
     // 单请求超 ~100s 会被 Cloudflare 524 掐断），返回值带 remaining 供续拉。

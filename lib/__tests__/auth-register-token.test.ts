@@ -1,11 +1,12 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { createOpportunityDb, type SqliteD1 } from "./helpers/sqlite-d1";
+import { createOpportunityDb, type SqliteD1, autoVerifyTestUsers } from "./helpers/sqlite-d1";
 import { setDb, setWorkerEnv } from "../db/client";
 import { verifySessionValue, SESSION_TTL_SECONDS, SESSION_COOKIE } from "../session";
 import { ADMIN_EMAILS } from "../admin-emails";
 import { POST as registerHandler } from "../../app/api/auth/register/route";
 import { POST as refreshHandler } from "../../app/api/auth/refresh/route";
 import { POST as pullHandler } from "../../app/api/sync/pull/route";
+import { setEmailSenderForTest } from "../email/sender.server";
 
 describe("POST /api/auth/register dual cookie and Bearer+refresh token flow", () => {
   let db: SqliteD1;
@@ -16,10 +17,19 @@ describe("POST /api/auth/register dual cookie and Bearer+refresh token flow", ()
 
   beforeEach(() => {
     db = createOpportunityDb();
+    autoVerifyTestUsers(db);
     setDb(db as unknown as D1Database);
+    // 注册会发验证邮件：注入测试发信器，避免依赖真实服务商配置
+    setEmailSenderForTest({
+      providerName: "test",
+      async send() {
+        return { ok: true, provider: "test", messageId: `msg-${Math.random()}` };
+      },
+    });
   });
 
   afterEach(() => {
+    setEmailSenderForTest(null);
     setDb(null);
     db.close();
   });
@@ -47,6 +57,7 @@ describe("POST /api/auth/register dual cookie and Bearer+refresh token flow", ()
     expect(setCookie).toContain("HttpOnly");
 
     const data = (await res.json()) as Record<string, unknown>;
+    // 0049 迁移后新注册账号一律未验证：响应带 verification_required 与 email_verified=false
     expect(data).toEqual({
       user: {
         id: expect.any(String),
@@ -54,7 +65,10 @@ describe("POST /api/auth/register dual cookie and Bearer+refresh token flow", ()
         name: "Web User",
         role: "member",
         created_at: expect.any(String),
+        ep: 1,
+        email_verified: false,
       },
+      verification_required: true,
     });
     expect(data.token).toBeUndefined();
     expect(data.refresh_token).toBeUndefined();
@@ -116,6 +130,8 @@ describe("POST /api/auth/register dual cookie and Bearer+refresh token flow", ()
       name: "iOS User",
       role: "member",
       created_at: expect.any(String),
+      ep: 1,
+      email_verified: false,
     });
 
     // Refresh token is stored hashed (never plaintext) in session_refresh_tokens

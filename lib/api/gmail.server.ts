@@ -12,6 +12,8 @@ import { query, queryOne, execute, batch } from "../db/helpers";
 import { getWorkerEnv } from "../db/client";
 import { syncUserGmail, type GmailSyncSummary } from "../gmail/sync.server";
 import { MemberScopeError } from "./member-scope";
+import { assertUserAiConsent } from "../ai-consent.server";
+import { decryptToken } from "../gmail/token-crypto";
 import { RpcDomainError } from "./errors";
 import { tableColumns } from "./schema-columns.server";
 
@@ -234,11 +236,43 @@ type SyncedConnection = {
   error?: string;
 };
 
+export async function revokeGoogleTokensBestEffort(
+  rows: Array<{ refresh_token_enc?: string | null; access_token_enc?: string | null }>,
+): Promise<'not_applicable' | 'revoked' | 'partial_failed'> {
+  if (!rows.length) return 'not_applicable';
+  const secret = String(getWorkerEnv().SESSION_SECRET ?? '');
+  if (!secret) return 'partial_failed';
+  let attempted = 0;
+  let failed = 0;
+  for (const row of rows) {
+    const encrypted = row.refresh_token_enc || row.access_token_enc;
+    if (!encrypted) continue;
+    attempted++;
+    try {
+      const plain = await decryptToken(encrypted, secret);
+      const res = await fetch('https://oauth2.googleapis.com/revoke', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ token: plain }),
+      });
+      // Google returns 200 on revoke, 400 when token was already revoked/expired (idempotent)
+      if (!res.ok && res.status !== 400) {
+        failed++;
+      }
+    } catch {
+      failed++;
+    }
+  }
+  if (attempted === 0) return 'not_applicable';
+  return failed === 0 ? 'revoked' : 'partial_failed';
+}
+
 export async function syncGmailConnection(
   opts?: { connectionId?: string; maxMessages?: number },
   userId?: string,
 ): Promise<GmailSyncSummary & { connections: SyncedConnection[] }> {
   if (!userId) throw new MemberScopeError("未登录，无法同步 Gmail");
+  await assertUserAiConsent(userId);
   const merged: GmailSyncSummary & { connections: SyncedConnection[] } = {
     scanned: 0,
     written: 0,
@@ -303,6 +337,7 @@ export async function syncGmailNow(
   opts?: { maxMessages?: number },
 ): Promise<GmailSyncSummary> {
   if (!userId) throw new Error("未登录，无法同步 Gmail");
+  await assertUserAiConsent(userId);
   return syncUserGmail(userId, opts);
 }
 
@@ -367,6 +402,17 @@ export async function disconnectGmailConnection(
     } while (cursor);
   }
 
+  const { data: tokenRow } = await queryOne<{
+    refresh_token_enc: string | null;
+    access_token_enc: string | null;
+  }>(
+    "SELECT refresh_token_enc, access_token_enc FROM gmail_connections WHERE user_id = ? AND id = ?",
+    params,
+  );
+  if (tokenRow) {
+    await revokeGoogleTokensBestEffort([tokenRow]);
+  }
+
   const { error } = await batch([
     {
       sql: "UPDATE gmail_sync_messages SET raw_r2_key = NULL WHERE user_id = ? AND connection_id = ?",
@@ -383,6 +429,16 @@ export async function disconnectGmailConnection(
  */
 export async function disconnectGmail(userId?: string): Promise<{ ok: true }> {
   if (!userId) return { ok: true };
+  const { data: tokenRows } = await query<{
+    refresh_token_enc: string | null;
+    access_token_enc: string | null;
+  }>(
+    "SELECT refresh_token_enc, access_token_enc FROM gmail_connections WHERE user_id = ?",
+    [userId],
+  );
+  if (tokenRows && tokenRows.length > 0) {
+    await revokeGoogleTokensBestEffort(tokenRows);
+  }
   const bucket = getWorkerEnv().ATTACHMENTS as R2Bucket | undefined;
   if (bucket) {
     let cursor: string | undefined;

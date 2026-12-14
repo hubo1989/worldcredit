@@ -13,7 +13,7 @@ import { binaries, ingestStatementEmail } from '../email-core/ingest'
 import type { RawAttachment } from '../email-core/types'
 import { decryptVaultPassword, encryptVaultPassword } from '../email-core/vault-crypto'
 import { parseMultimodalStatement } from '../email-core/multimodal'
-import { createOpportunityDb } from './helpers/sqlite-d1'
+import { createOpportunityDb, autoVerifyTestUsers } from './helpers/sqlite-d1'
 
 const password = 'fixture-7491'
 const secret = 'test-only-vault-secret'
@@ -71,6 +71,7 @@ describe('PDF preparation', () => {
 
   it('limits the dictionary to eight scoped entries and counts only the match', async () => {
     const db = createOpportunityDb()
+    autoVerifyTestUsers(db);
     try {
       db.exec(`INSERT INTO users (id, email, password_hash) VALUES ('u', 'u@example.test', 'x'), ('v', 'v@example.test', 'x');
         INSERT INTO card_holders (id, created_by, managed_by, name) VALUES ('h', 'u', 'u', 'Holder')`)
@@ -232,6 +233,7 @@ describe('PDF preparation', () => {
     expect(binaries([bigStmt1, bigStmt2, bigStmt3, bigStmt4], '')).toEqual([bigStmt1, bigStmt2, bigStmt3])
 
     const db = createOpportunityDb()
+    autoVerifyTestUsers(db);
     try {
       db.exec("INSERT INTO users (id, email, password_hash) VALUES ('u', 'u@example.test', 'x')")
       db.exec("INSERT INTO system_settings (key, value) VALUES ('ai_api_key', 'test-api-key')")

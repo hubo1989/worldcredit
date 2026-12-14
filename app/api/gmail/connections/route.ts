@@ -1,12 +1,11 @@
 // app/api/gmail/connections/route.ts — 多邮箱连接列表（Bearer / Cookie 双鉴权）。
-import { readSession } from "@/lib/session";
+import { requireVerifiedActiveSession } from "@/lib/auth-guard.server";
 import { getGmailConnections } from "@/lib/api/gmail.server";
 
 export async function GET(request: Request) {
-  const session = await readSession(request);
-  if (!session) {
-    return Response.json({ error: "未登录" }, { status: 401 });
-  }
+  const guard = await requireVerifiedActiveSession(request, { isWrite: false });
+  if (!guard.ok) return guard.response;
+  const session = guard.session;
   try {
     return Response.json({ data: await getGmailConnections(session.id), error: null });
   } catch (err) {

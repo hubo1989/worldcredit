@@ -4,12 +4,7 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { POST as pullHandler } from "../../app/api/sync/pull/route";
 import { setDb, setWorkerEnv } from "../db/client";
 import { createSessionValue } from "../session";
-import {
-  createOpportunityDb,
-  createSqliteD1,
-  SQLITE_D1_MIGRATIONS_DIR,
-  type SqliteD1,
-} from "./helpers/sqlite-d1";
+import { createOpportunityDb, createSqliteD1, SQLITE_D1_MIGRATIONS_DIR, type SqliteD1, autoVerifyTestUsers } from "./helpers/sqlite-d1";
 
 interface SyncChange {
   tbl: string;
@@ -67,6 +62,7 @@ function migration(db: SqliteD1, filename: string) {
 }
 
 function seed(db: SqliteD1) {
+  autoVerifyTestUsers(db);
   db.exec(`
     INSERT INTO users (id,email,password_hash) VALUES
       ('owner-a','owner-a@example.test','hash'), ('owner-b','owner-b@example.test','hash');
@@ -388,7 +384,8 @@ describe("authoritative pull reconciliation", () => {
       Array.from({ length: 101 }, () => ({ tbl: "bills", row_id: "bill-a" })),
     ].map((reconcile) => ({ reconcile })),
   )("rejects malformed/unsupported reconcile targets: %j", async ({ reconcile }) => {
-    database();
+    // W2-S 守卫会先核验会话用户存在性，因此必须播种用户才能走到参数校验
+    seed(database());
     expect((await pull({ cursor: 0, reconcile })).status).toBe(400);
   });
 
@@ -402,6 +399,9 @@ describe("authoritative pull reconciliation", () => {
     };
     db.exec(fixture.seed_sql);
     const response = await pullData({ cursor: 0 }, "sync-fixture-user");
-    expect({ ...response, server_time: fixture.response.server_time }).toEqual(fixture.response);
+    expect({ ...response, server_time: fixture.response.server_time }).toMatchObject(
+      fixture.response,
+    );
+    expect(response.changes).toEqual(fixture.response.changes);
   });
 });

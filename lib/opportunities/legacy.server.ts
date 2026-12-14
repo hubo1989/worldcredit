@@ -11,7 +11,7 @@
 import { getDb } from '../db/client'
 import type { OpportunityActor } from './types'
 import { OpportunityError, forbiddenOrNotFound } from './errors'
-import { holderScopePredicate } from './scope.server'
+import { holderScopePredicateAsync } from './scope.server'
 import { runOpportunityCommand, replayCommittedResult, type WriteAssertion } from './writes.server'
 import { isValidCivilDate } from './dates'
 
@@ -55,7 +55,7 @@ export async function getUnassignedLegacyUsages(
     UNASSIGNED_LIMIT_MAX,
   )
   const afterId = typeof input.cursor === 'string' && input.cursor.length > 0 ? input.cursor : null
-  const scope = holderScopePredicate(actor)
+  const scope = await holderScopePredicateAsync(actor)
 
   // benefit_usages: global rows; note never returned.
   const benefitRows = (
@@ -212,7 +212,7 @@ export async function assignLegacyUsage(
   if (replayed) return replayed
 
   // Scope first — a foreign account must look identical to a missing one.
-  const scope = holderScopePredicate(actor)
+  const scope = await holderScopePredicateAsync(actor)
   const account = await db
     .prepare(
       `SELECT a.id, a.holder_id, a.definition_id, a.status

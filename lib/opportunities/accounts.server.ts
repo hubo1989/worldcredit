@@ -13,7 +13,7 @@
 import { getDb } from '../db/client'
 import { getCycleWindow, isValidCivilDate, isValidRfc3339Utc, localDateInZone } from './dates'
 import { OpportunityError, forbiddenOrNotFound } from './errors'
-import { resolveOpportunityScope, assertAccountAccess } from './scope.server'
+import { resolveOpportunityScope, assertAccountAccess, holderScopePredicateAsync } from './scope.server'
 import { runOpportunityCommand } from './writes.server'
 import type { EventDraft } from './writes.server'
 import {
@@ -362,9 +362,11 @@ export async function createOpportunityAccount(
       }
     : null
 
-  const scopeBinds = actor.role === 'admin' ? [actor.user_id, actor.user_id] : [actor.user_id]
-  const scopePredicate =
-    actor.role === 'admin' ? '(h.created_by = ? OR h.managed_by = ?)' : 'h.auth_user_id = ?'
+  // W1：批内授权与读路径统一走 holder 作用域（managed_by ∪ active holder_shares），
+  // 不再按 role 分流，也不再认 auth_user_id（createHolder 已不再写该列）。
+  const holderScope = await holderScopePredicateAsync(actor)
+  const scopeBinds = holderScope.binds
+  const scopePredicate = holderScope.sql
 
   // Replay must return the committed account/cycle ids, not fresh random ones.
   return (
@@ -539,9 +541,11 @@ export async function confirmOpportunityEligibility(
     eligibleFrom = null
   }
 
-  const scopeBinds = actor.role === 'admin' ? [actor.user_id, actor.user_id] : [actor.user_id]
-  const scopePredicate =
-    actor.role === 'admin' ? '(h.created_by = ? OR h.managed_by = ?)' : 'h.auth_user_id = ?'
+  // W1：批内授权与读路径统一走 holder 作用域（managed_by ∪ active holder_shares），
+  // 不再按 role 分流，也不再认 auth_user_id（createHolder 已不再写该列）。
+  const holderScope = await holderScopePredicateAsync(actor)
+  const scopeBinds = holderScope.binds
+  const scopePredicate = holderScope.sql
 
   const result = { account_id: account.id, revision: input.expected_revision + 1 }
   const outcome = await runOpportunityCommand<{ account_id: string; revision: number }>(actor, {
@@ -727,9 +731,11 @@ export async function confirmOpeningBalance(
     : 0
   const balanceVerified: 0 | 1 = unassigned > 0 ? 0 : 1
 
-  const scopeBinds = actor.role === 'admin' ? [actor.user_id, actor.user_id] : [actor.user_id]
-  const scopePredicate =
-    actor.role === 'admin' ? '(h.created_by = ? OR h.managed_by = ?)' : 'h.auth_user_id = ?'
+  // W1：批内授权与读路径统一走 holder 作用域（managed_by ∪ active holder_shares），
+  // 不再按 role 分流，也不再认 auth_user_id（createHolder 已不再写该列）。
+  const holderScope = await holderScopePredicateAsync(actor)
+  const scopeBinds = holderScope.binds
+  const scopePredicate = holderScope.sql
 
   const result: ConfirmOpeningResult = {
     cycle_id: cycle.id,
@@ -887,9 +893,11 @@ export async function assignLegacyUsage(
         delta_reserved_count: 0, delta_reserved_minor: 0,
       }
 
-  const scopeBinds = actor.role === 'admin' ? [actor.user_id, actor.user_id] : [actor.user_id]
-  const scopePredicate =
-    actor.role === 'admin' ? '(h.created_by = ? OR h.managed_by = ?)' : 'h.auth_user_id = ?'
+  // W1：批内授权与读路径统一走 holder 作用域（managed_by ∪ active holder_shares），
+  // 不再按 role 分流，也不再认 auth_user_id（createHolder 已不再写该列）。
+  const holderScope = await holderScopePredicateAsync(actor)
+  const scopeBinds = holderScope.binds
+  const scopePredicate = holderScope.sql
 
   const assertions = [
     {
@@ -1089,9 +1097,11 @@ export async function updateOpportunityCycleWorkflow(
   if (input.claim_window) workflow.claim_window = input.claim_window
   if (input.booking_window) workflow.booking_window = input.booking_window
 
-  const scopeBinds = actor.role === 'admin' ? [actor.user_id, actor.user_id] : [actor.user_id]
-  const scopePredicate =
-    actor.role === 'admin' ? '(h.created_by = ? OR h.managed_by = ?)' : 'h.auth_user_id = ?'
+  // W1：批内授权与读路径统一走 holder 作用域（managed_by ∪ active holder_shares），
+  // 不再按 role 分流，也不再认 auth_user_id（createHolder 已不再写该列）。
+  const holderScope = await holderScopePredicateAsync(actor)
+  const scopeBinds = holderScope.binds
+  const scopePredicate = holderScope.sql
 
   const result = { cycle_id: cycle.id, revision: input.expected_revision + 1 }
   const outcome = await runOpportunityCommand<{ cycle_id: string; revision: number }>(actor, {

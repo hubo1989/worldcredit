@@ -3,6 +3,7 @@
 import { query, queryOne, execute, batch, now } from "../db";
 import type { CreditAccount, CreditCard, Bill, BillCardSubtotal } from "../types";
 import { RpcDomainError } from "./errors";
+import { buildHolderScopeSql } from "./member-scope";
 
 export interface CreditAccountDetail extends CreditAccount {
   cards: CreditCard[];
@@ -23,20 +24,16 @@ export type UpdateCreditAccountPatch = {
  * 获取当前用户可见的信用账户列表
  */
 export async function getCreditAccounts(userId?: string): Promise<CreditAccount[]> {
-  let condition = "";
-  const params: unknown[] = [];
-  if (userId) {
-    condition = "WHERE (ch.created_by = ? OR ch.auth_user_id = ?)";
-    params.push(userId, userId);
-  }
+  if (!userId) return [];
+  const scope = await buildHolderScopeSql("ch", userId);
 
   const { data, error } = await query<Record<string, unknown>>(
     `SELECT ca.*
      FROM credit_accounts ca
      JOIN card_holders ch ON ca.holder_id = ch.id
-     ${condition}
+     WHERE ${scope.sql}
      ORDER BY ca.created_at DESC`,
-    params,
+    scope.params,
   );
   if (error) throw new Error(error.message);
 

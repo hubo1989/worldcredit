@@ -7,7 +7,7 @@
 //   4) sync 未连接时把引擎错误透传成 400
 //   5) disconnect 幂等
 import { describe, it, expect, beforeAll, beforeEach, afterEach } from "vitest";
-import { createOpportunityDb } from "./helpers/sqlite-d1";
+import { createOpportunityDb, autoVerifyTestUsers } from "./helpers/sqlite-d1";
 import { setDb, setWorkerEnv } from "../db/client";
 import { createSessionValue, type SessionUser } from "../session";
 import { __setGmailSyncDeps } from "../gmail/sync.server";
@@ -55,6 +55,7 @@ describe("iOS /api/gmail/* endpoints", () => {
 
   beforeEach(async () => {
     db = createOpportunityDb();
+    autoVerifyTestUsers(db);
     setDb(db as unknown as D1Database);
     await db
       .prepare(
@@ -191,6 +192,7 @@ describe("多 Gmail 连接（HUB-156）", () => {
 
   beforeEach(async () => {
     db = createOpportunityDb();
+    autoVerifyTestUsers(db);
     ensureHub156Schema(db);
     setDb(db as unknown as D1Database);
     await db
@@ -385,6 +387,7 @@ describe("HUB-158 QA 返工 P1-2/P1-3", () => {
 
   beforeEach(async () => {
     db = createOpportunityDb();
+    autoVerifyTestUsers(db);
     ensureHub156Schema(db);
     setDb(db as unknown as D1Database);
     await db

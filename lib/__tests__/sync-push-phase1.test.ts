@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { createOpportunityDb, type SqliteD1 } from "./helpers/sqlite-d1";
+import { createOpportunityDb, type SqliteD1, autoVerifyTestUsers } from "./helpers/sqlite-d1";
 import { setDb, setWorkerEnv } from "../db/client";
 import { createSessionValue, type SessionUser } from "../session";
 import { ADMIN_EMAILS } from "../admin-emails";
@@ -55,6 +55,7 @@ describe("Phase 1 /api/sync/push OFFLINE_SYNC_MUTATIONS expansion", () => {
 
   beforeEach(() => {
     db = createOpportunityDb();
+    autoVerifyTestUsers(db);
     setDb(db as unknown as D1Database);
     db.exec(`
       INSERT INTO users (id, email, password_hash, role) VALUES
@@ -173,7 +174,7 @@ describe("Phase 1 /api/sync/push OFFLINE_SYNC_MUTATIONS expansion", () => {
       ok: false,
       permanent: true,
     });
-    expect(forbiddenUpdate.error).toContain("无权访问");
+    expect(forbiddenUpdate.error).toContain("无权");
 
     // Clear override restores status to paid since 1000 >= 1000
     const [cleared] = await push([
@@ -264,7 +265,7 @@ describe("Phase 1 /api/sync/push OFFLINE_SYNC_MUTATIONS expansion", () => {
       },
     ]);
     expect(forbidden).toMatchObject({ ok: false, permanent: true });
-    expect(forbidden.error).toContain("无权访问");
+    expect(forbidden.error).toContain("无权");
 
     const pulled = await pullSince(startCursor);
     expect(pulled.changes.some((c) => c.tbl === "payments" && c.row_id === "pay-a")).toBe(true);
@@ -457,7 +458,7 @@ describe("Phase 1 /api/sync/push OFFLINE_SYNC_MUTATIONS expansion", () => {
       },
     ]);
     expect(forbiddenHolder).toMatchObject({ ok: false, permanent: true });
-    expect(forbiddenHolder.error).toContain("无权访问");
+    expect(forbiddenHolder.error).toContain("无权");
 
     const pulled = await pullSince(startCursor);
     expect(
@@ -489,9 +490,9 @@ describe("Phase 1 /api/sync/push OFFLINE_SYNC_MUTATIONS expansion", () => {
       },
     ]);
     expect(forbidden).toMatchObject({ ok: false, permanent: true });
-    expect(forbidden.error).toContain("无权访问");
+    expect(forbidden.error).toContain("无权");
 
-    // Admin updating missing payable returns NOT_FOUND permanent failure
+    // W1: Admin also runs assertPayableAccess — missing payable fails closed with 403 FORBIDDEN (permanent)
     const [missing] = await push(
       [
         {
@@ -505,8 +506,8 @@ describe("Phase 1 /api/sync/push OFFLINE_SYNC_MUTATIONS expansion", () => {
     expect(missing).toMatchObject({
       ok: false,
       permanent: true,
-      code: "NOT_FOUND",
     });
+    expect(missing.error).toContain("无权");
 
     const pulled = await pullSince(startCursor);
     expect(

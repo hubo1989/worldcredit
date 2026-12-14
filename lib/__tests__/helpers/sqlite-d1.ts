@@ -212,3 +212,30 @@ export function wrapLegacyCatalog(db: SqliteD1, fakeNow?: string): void {
 export function createSqliteD1(): SqliteD1 {
   return new SqliteD1();
 }
+
+/**
+ * W2-S 测试夹具：为后续 INSERT 的用户自动补齐「邮箱已验证 + 已授予 AI 解析同意」。
+ *
+ * 0049 迁移上线后，业务端点统一要求邮箱已验证（否则 403 EMAIL_NOT_VERIFIED），
+ * 邮件入库 / 草稿解析链路还要求 AI 单独同意（否则只落待手动填写草稿）。
+ * 存量业务测试只关心业务语义，装一个 AFTER INSERT 触发器即可，不必逐个改播种语句；
+ * 账号合规链路本身的测试（w2-*）不要调用本函数。
+ */
+export function autoVerifyTestUsers(db: SqliteD1): void {
+  // 仅在 0049 迁移列已存在时安装（部分迁移回放测试会停在旧版本库上）
+  const cols = new Set(
+    (db.raw.prepare("PRAGMA table_info(users)").all() as Array<{ name: string }>).map((r) => r.name),
+  );
+  if (!cols.has("email_verified_at") || !cols.has("ai_consent_at")) return;
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS trg_test_users_w2_defaults
+    AFTER INSERT ON users
+    BEGIN
+      UPDATE users
+      SET email_verified_at = COALESCE(NEW.email_verified_at, NEW.created_at),
+          ai_consent_at = COALESCE(NEW.ai_consent_at, NEW.created_at),
+          ai_consent_revoked_at = NULL
+      WHERE id = NEW.id;
+    END;
+  `);
+}

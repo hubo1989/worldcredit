@@ -51,6 +51,8 @@
     // 会把 web 与 iOS 两个 client id 都当作合法 audience，ID token 的 aud 命中其一即可。
     // Client ID 不是密钥，与 GOOGLE_CLIENT_ID 一样放在 vars。
     "GOOGLE_IOS_CLIENT_ID": "752531640450-l3h029onesb3u51t3s40jok1j5stgnoc.apps.googleusercontent.com",
+    "APPLE_BUNDLE_ID": "com.chunfenshijie.worldcredit",
+    "APPLE_TEAM_ID": "27LU47J28S",
     "VAPID_SUBJECT": "mailto:hubo@worldcredit.app",
     "VAPID_PUBLIC_KEY": "BBtXBsGVcB6xC80wd33dTZmCtSDVesZZvI-X4kbMNL_Bdt-dsjY15Xxld-1WJ97nxvUzKjGq6EsGHB2vSRIrP7M"
   }

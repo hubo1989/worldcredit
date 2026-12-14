@@ -1,7 +1,7 @@
 // app/api/sync/push/route.ts — Offline mutation push endpoint.
 
 import { getDb } from "@/lib/db";
-import { readSession } from "@/lib/session";
+import { requireVerifiedActiveSession } from "@/lib/auth-guard.server";
 import { dispatchRpc } from "@/lib/api/rpc-dispatch";
 import { isValidUuid, parseIsoTimestampMs } from "@/lib/validation-patterns";
 
@@ -33,6 +33,8 @@ const OFFLINE_SYNC_MUTATIONS = new Set([
   "bills.clearOverride",
   "cards.updateCard",
   // Phase 2 (HUB-163): offline create + opportunity/notification replay.
+  "holders.createHolder",
+  "holders.updateHolder",
   "cards.createCard",
   "bills.createBill",
   "bills.supplementMissingBill",
@@ -90,7 +92,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function validateOfflineReplaySafety(mut: MutationItem): { error: string; code: string } | null {
-  if (mut.name === "payables.createRecurringPayable") {
+  if (mut.name === "holders.createHolder") {
+    const payload = mut.args[0];
+    if (!isRecord(payload) || !isValidUuid(payload.id)) {
+      return {
+        error: "离线创建持卡人必须提供合法的客户端 UUID id",
+        code: "VALIDATION_FAILED",
+      };
+    }
+  } else if (mut.name === "payables.createRecurringPayable") {
     const payload = mut.args[0];
     if (!isRecord(payload) || !isValidUuid(payload.id)) {
       return {
@@ -190,10 +200,11 @@ function validateOfflineReplaySafety(mut: MutationItem): { error: string; code: 
 }
 
 export async function POST(request: Request) {
-  const session = await readSession(request);
-  if (!session) {
-    return Response.json({ error: "未登录" }, { status: 401 });
+  const guard = await requireVerifiedActiveSession(request, { isWrite: true });
+  if (!guard.ok) {
+    return guard.response;
   }
+  const session = guard.session;
 
   const parsed: unknown = await request.json().catch(() => ({}));
   const body = isRecord(parsed) ? parsed : {};

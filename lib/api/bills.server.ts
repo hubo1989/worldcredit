@@ -19,7 +19,8 @@ import {
 } from "../utils";
 import { format } from "date-fns";
 import { RpcDomainError } from "./errors";
-import { MemberScopeError } from "./member-scope";
+import { buildHolderScopeSql } from "./member-scope";
+import { getWorkerEnv } from "../db/client";
 import { isValidUuid } from "../validation-patterns";
 import { validateAndNormalizeFxLock } from "./direction3.shared";
 import { currencySymbol } from "../fx";
@@ -289,14 +290,10 @@ export async function getBillDashboardItems(
   limit = 100,
   userId?: string,
 ): Promise<BillDashboardItem[]> {
-  const conditions: string[] = [];
-  const params: unknown[] = [];
-  if (userId) {
-    // Admin sees holders they created; a member sees holders bound to their account.
-    conditions.push("(ch.created_by = ? OR ch.auth_user_id = ?)");
-    params.push(userId, userId);
-  }
-  const where = conditions.length > 0 ? ` WHERE ${conditions.join(" AND ")}` : "";
+  if (!userId) return [];
+  const scope = await buildHolderScopeSql("ch", userId);
+  const where = ` WHERE ${scope.sql}`;
+  const params: unknown[] = [...scope.params];
 
   const { data: bills, error } = await query<BillJoinRow>(
     `SELECT b.*, cc.id AS cc_id, cc.holder_id AS cc_holder_id, cc.card_product_id AS cc_card_product_id,
@@ -451,13 +448,10 @@ export interface CardWithBillsSummary {
 }
 
 export async function getCardsWithBillsSummary(userId?: string): Promise<CardWithBillsSummary[]> {
-  const conditions: string[] = [];
-  const params: unknown[] = [];
-  if (userId) {
-    conditions.push("(ch.created_by = ? OR ch.auth_user_id = ?)");
-    params.push(userId, userId);
-  }
-  const where = conditions.length > 0 ? ` WHERE ${conditions.join(" AND ")}` : "";
+  if (!userId) return [];
+  const scope = await buildHolderScopeSql("ch", userId);
+  const where = ` WHERE ${scope.sql}`;
+  const params: unknown[] = [...scope.params];
   const { data: rawCards, error: cardError } = await query<Record<string, unknown>>(
     `SELECT cc.* FROM credit_cards cc JOIN card_holders ch ON cc.holder_id = ch.id${where} ORDER BY cc.created_at DESC`,
     params,
@@ -1085,26 +1079,19 @@ export interface UnpaidBillLite {
 /** Quick "record a payment" picker: unpaid bills ordered by due date.
  * holderIds scopes the result to the RPC member context. */
 export async function getUnpaidBills(limit = 50, holderIds?: string[]): Promise<UnpaidBillLite[]> {
-  let sql: string;
-  let params: unknown[];
-  if (holderIds && holderIds.length > 0) {
-    const placeholders = holderIds.map(() => "?").join(",");
-    sql =
-      "SELECT b.id, b.bill_month, b.bill_amount, b.bill_amount_override, b.status, b.due_date, cp.currency AS currency FROM bills b " +
-      "JOIN credit_cards cc ON b.card_id = cc.id " +
-      "LEFT JOIN card_products cp ON cc.card_product_id = cp.id " +
-      `WHERE b.status != 'paid' AND cc.holder_id IN (` +
-      placeholders +
-      `) ORDER BY b.due_date ASC LIMIT ?`;
-    params = [...holderIds, limit];
-  } else {
-    sql =
-      "SELECT b.id, b.bill_month, b.bill_amount, b.bill_amount_override, b.status, b.due_date, cp.currency AS currency FROM bills b " +
-      "LEFT JOIN credit_cards cc ON b.card_id = cc.id " +
-      "LEFT JOIN card_products cp ON cc.card_product_id = cp.id " +
-      "WHERE b.status != 'paid' ORDER BY b.due_date ASC LIMIT ?";
-    params = [limit];
+  // W1 安全硬规则：空或未传 holderIds 直接返回空列表，严禁退化为全表扫描。
+  if (!Array.isArray(holderIds) || holderIds.length === 0) {
+    return [];
   }
+  const placeholders = holderIds.map(() => "?").join(",");
+  const sql =
+    "SELECT b.id, b.bill_month, b.bill_amount, b.bill_amount_override, b.status, b.due_date, cp.currency AS currency FROM bills b " +
+    "JOIN credit_cards cc ON b.card_id = cc.id " +
+    "LEFT JOIN card_products cp ON cc.card_product_id = cp.id " +
+    `WHERE b.status != 'paid' AND cc.holder_id IN (` +
+    placeholders +
+    `) ORDER BY b.due_date ASC LIMIT ?`;
+  const params: unknown[] = [...holderIds, limit];
   const { data, error } = await query<UnpaidBillLite>(sql, params);
   if (error) throw new Error(error.message);
   // 这两个投影专门喂给「选择账单 / 还款 / 表单回填」，用的都是生效金额，
@@ -2001,7 +1988,31 @@ export async function deleteBill(billId: string): Promise<void> {
   if (existing.error) throw new Error(existing.error.message);
   if (!existing.data) throw new RpcDomainError("NOT_FOUND", "账单不存在");
 
-  const { error } = await batch([{ sql: "DELETE FROM bills WHERE id = ?", params: [billId] }]);
+  // 先清理关联 R2 附件对象（对象不存在视为幂等成功）
+  const { data: attRows } = await query<{ storage_path: string }>(
+    "SELECT storage_path FROM record_attachments WHERE record_type = 'bill' AND record_id = ?",
+    [billId],
+  );
+  const bucket = getWorkerEnv().ATTACHMENTS as R2Bucket | undefined;
+  if (bucket && attRows && attRows.length > 0) {
+    const keys = Array.from(new Set(attRows.map((r) => r.storage_path).filter(Boolean)));
+    for (let i = 0; i < keys.length; i += 500) {
+      const chunk = keys.slice(i, i + 500);
+      try {
+        await bucket.delete(chunk);
+      } catch {
+        for (const k of chunk) await bucket.delete(k).catch(() => undefined);
+      }
+    }
+  }
+
+  const { error } = await batch([
+    {
+      sql: "DELETE FROM record_attachments WHERE record_type = 'bill' AND record_id = ?",
+      params: [billId],
+    },
+    { sql: "DELETE FROM bills WHERE id = ?", params: [billId] },
+  ]);
   if (error) throw new Error(error.message);
 }
 
@@ -2083,35 +2094,27 @@ export async function supplementMissingBill(
   }
 
   const clientId = normalizeClientBillId(input.id);
+  // W1 统一口径：持卡人归属只认 managed_by ∪ active holder_shares（不再认 auth_user_id / created_by），
+  // 与 RPC 侧 assertWritableCardAccess 保持同一语义，避免两套判断后续回退。
+  const scope = input.user_id ? await buildHolderScopeSql("h", input.user_id) : null;
   const { data: card, error: cardError } = await queryOne<{
     id: string;
     account_id: string | null;
     holder_id: string;
-    created_by: string | null;
     managed_by: string | null;
-    auth_user_id: string | null;
     currency: string | null;
   }>(
     `SELECT cc.id, cc.account_id, cc.holder_id,
-            h.created_by, h.managed_by, h.auth_user_id, cp.currency
+            h.managed_by, cp.currency
      FROM credit_cards cc
      JOIN card_holders h ON h.id = cc.holder_id
      LEFT JOIN card_products cp ON cp.id = cc.card_product_id
-     WHERE cc.id = ?`,
-    [input.card_id],
+     WHERE cc.id = ?${scope ? ` AND ${scope.sql}` : ""}`,
+    scope ? [input.card_id, ...scope.params] : [input.card_id],
   );
   if (cardError) throw new Error(cardError.message);
+  // 越权与不存在统一返回 NOT_FOUND，不泄露他人卡片是否存在
   if (!card) throw new RpcDomainError("NOT_FOUND", "卡片不存在");
-
-  if (input.user_id) {
-    const owned =
-      card.created_by === input.user_id ||
-      card.managed_by === input.user_id ||
-      card.auth_user_id === input.user_id;
-    if (!owned) {
-      throw new MemberScopeError("无权操作其他用户的卡片");
-    }
-  }
 
   const accountId = card.account_id;
   let anchorCardId = card.id;

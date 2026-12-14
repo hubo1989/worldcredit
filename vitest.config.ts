@@ -27,6 +27,9 @@ export default defineConfig({
   },
   test: {
     globals: true,
+    // 全量并行跑时，0048/0049 迁移带来的触发器与守卫探测会让个别 DB 密集用例
+    // 在 12 核机器上超过默认 5s（单独跑只要几百毫秒）。放宽默认超时消除这类负载抖动。
+    testTimeout: 20_000,
     include: ['lib/__tests__/**/*.test.ts', 'components/__tests__/**/*.test.{ts,tsx}'],
     // 组件测试用文件级 `@vitest-environment jsdom` 注解声明 DOM 环境
     //（vitest 4 移除了 environmentMatchGlobs）；lib 纯函数测试仍是 node 环境。

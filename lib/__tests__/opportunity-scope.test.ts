@@ -10,7 +10,7 @@
 //      {code, details, request_id}; RpcError surfaces the same on the client
 
 import { describe, it, expect, beforeEach, beforeAll, afterEach, afterAll } from 'vitest'
-import { createOpportunityDb, type SqliteD1 } from './helpers/sqlite-d1'
+import { createOpportunityDb, type SqliteD1, autoVerifyTestUsers } from './helpers/sqlite-d1'
 import {
   seedOpportunityFixtures,
   seedOpportunityLedgerWorld,
@@ -38,6 +38,7 @@ const l = LEDGER_IDS
 
 beforeEach(async () => {
   db = createOpportunityDb()
+  autoVerifyTestUsers(db);
   await seedOpportunityFixtures(db)
   await seedOpportunityLedgerWorld(db)
   setDb(db as unknown as D1Database)

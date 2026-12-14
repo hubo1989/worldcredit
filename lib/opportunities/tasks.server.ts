@@ -8,7 +8,7 @@
 import { getDb } from '../db/client'
 import type { OpportunityActor } from './types'
 import { OpportunityError, forbiddenOrNotFound, revisionConflict } from './errors'
-import { holderScopePredicate } from './scope.server'
+import { holderScopePredicateAsync } from './scope.server'
 import { runOpportunityCommand, replayCommittedResult } from './writes.server'
 import {
   evaluateTask,
@@ -162,7 +162,7 @@ export async function saveOpportunityTask(
   }
 
   // Holder must be in scope; every card must belong to that holder (SQL, not JSON).
-  const scope = holderScopePredicate(actor)
+  const scope = await holderScopePredicateAsync(actor)
   const holder = await db
     .prepare(`SELECT id FROM card_holders h WHERE h.id = ? AND ${scope.sql}`)
     .bind(input.holder_id, ...scope.binds)
@@ -345,7 +345,7 @@ interface TaskCycleRow {
 }
 
 async function loadScopedTask(actor: OpportunityActor, taskId: string): Promise<TaskRow> {
-  const scope = holderScopePredicate(actor)
+  const scope = await holderScopePredicateAsync(actor)
   const row = await getDb()
     .prepare(
       `SELECT t.* FROM opportunity_tasks t
@@ -471,7 +471,7 @@ export async function updateManualTaskProgress(
     groups: evaluation.groups,
   }
 
-  const scope = holderScopePredicate(actor)
+  const scope = await holderScopePredicateAsync(actor)
   return (
     await runOpportunityCommand<UpdateProgressResult>(
       actor,
@@ -570,7 +570,7 @@ export async function getOpportunityTasks(
 ): Promise<TaskView[]> {
   const now = opts.now ?? new Date().toISOString()
   const db = getDb()
-  const scope = holderScopePredicate(actor)
+  const scope = await holderScopePredicateAsync(actor)
   const conditions = [scope.sql]
   const binds: unknown[] = [...scope.binds]
   if (input.holder_id) {

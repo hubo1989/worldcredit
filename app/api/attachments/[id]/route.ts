@@ -10,7 +10,7 @@ import {
   deleteRecordAttachment,
 } from '@/lib/api/attachments.server'
 import { getWorkerEnv } from '@/lib/db/client'
-import { readSession } from '@/lib/session'
+import { requireVerifiedActiveSession } from '@/lib/auth-guard.server'
 import {
   assertDraftAttachmentAccess,
   assertRecordAccess,
@@ -18,16 +18,12 @@ import {
   MemberScopeError,
 } from '@/lib/api/member-scope'
 
-async function sessionFrom(request: Request) {
-  return readSession(request)
-}
-
 function r2Bucket(): R2Bucket | undefined {
   const env = getWorkerEnv()
   return env.ATTACHMENTS as R2Bucket | undefined
 }
 
-/** 归属校验：草稿附件对所有角色生效，其余类型只对 member 生效。 */
+/** 归属校验（W1）：全角色（admin 与 member）统一执行附件归属校验。 */
 async function authorizeRecord(
   record: { id: string; record_type: string; record_id: string },
   session: { id: string; role: 'admin' | 'member' },
@@ -37,10 +33,8 @@ async function authorizeRecord(
       await assertDraftAttachmentAccess(record.id, session.id)
       return null
     }
-    if (session.role === 'member') {
-      const ctx = await buildMemberContext(session)
-      await assertRecordAccess(record.record_type, record.record_id, ctx)
-    }
+    const ctx = await buildMemberContext(session)
+    await assertRecordAccess(record.record_type, record.record_id, ctx)
     return null
   } catch (err) {
     if (err instanceof MemberScopeError) {
@@ -54,8 +48,9 @@ export async function GET(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const session = await sessionFrom(request)
-  if (!session) return Response.json({ error: '未登录' }, { status: 401 })
+  const guard = await requireVerifiedActiveSession(request, { isWrite: false })
+  if (!guard.ok) return guard.response
+  const session = guard.session
   const { id } = await params
   const record = await getAttachmentById(id)
   if (!record) return Response.json({ error: '附件不存在' }, { status: 404 })
@@ -80,8 +75,9 @@ export async function DELETE(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const session = await sessionFrom(request)
-  if (!session) return Response.json({ error: '未登录' }, { status: 401 })
+  const guard = await requireVerifiedActiveSession(request, { isWrite: true })
+  if (!guard.ok) return guard.response
+  const session = guard.session
   const { id } = await params
   const record = await getAttachmentById(id)
   if (!record) return Response.json({ error: '附件不存在' }, { status: 404 })

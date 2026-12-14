@@ -1,7 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { setDb, setWorkerEnv } from "../db/client";
 import { pbkdf2Hash, pbkdf2Verify } from "../auth-crypto";
-import { createOpportunityDb, type SqliteD1 } from "./helpers/sqlite-d1";
+import { createOpportunityDb, type SqliteD1, autoVerifyTestUsers } from "./helpers/sqlite-d1";
 import { POST as tokenLogin } from "../../app/api/auth/token/route";
 import { POST as cookieLogin } from "../../app/api/auth/login/route";
 
@@ -14,6 +14,7 @@ beforeAll(() => {
 beforeEach(async () => {
   vi.restoreAllMocks();
   db = createOpportunityDb();
+  autoVerifyTestUsers(db);
   setDb(db as unknown as D1Database);
   const hash = await pbkdf2Hash("correct-password");
   await db
