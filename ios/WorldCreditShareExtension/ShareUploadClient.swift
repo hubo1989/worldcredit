@@ -268,7 +268,24 @@ enum ShareMediaProcessor {
 // MARK: - Network Client (Streaming Multipart + RPC)
 
 final class ShareUploadClient: Sendable {
-    static let baseURL = URL(string: "https://app.all-bill.com")!
+    private static let defaultBaseURL = URL(string: "https://app.all-bill.com")!
+    private static let appGroupId = "group.com.chunfenshijie.worldcredit"
+    private static let customBaseURLKey = "worldcredit_custom_base_url"
+
+    static var baseURL: URL {
+        let defaults = UserDefaults(suiteName: appGroupId) ?? .standard
+        guard let raw = defaults.string(forKey: customBaseURLKey)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              let url = URL(string: raw),
+              let scheme = url.scheme?.lowercased(),
+              (scheme == "https" || scheme == "http"),
+              url.user == nil,
+              url.password == nil,
+              let host = url.host, !host.isEmpty else {
+            return defaultBaseURL
+        }
+        return url
+    }
     private let session: URLSession
 
     init(session: URLSession = .shared) {

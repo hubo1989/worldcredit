@@ -5,6 +5,7 @@ import WorldCreditCore
 struct SettingsView: View {
     @Environment(AppState.self) private var appState
     @State private var showingLogoutAlert: Bool = false
+    @State private var showingServerURLSheet: Bool = false
     @State private var copiedForwardEmail: Bool = false
     @State private var copyFeedbackTrigger: Int = 0
     @State private var displayFeedbackTrigger: Int = 0
@@ -24,7 +25,24 @@ struct SettingsView: View {
                 }
 
                 Section("数据同步") {
-                    LabeledContent("服务器地址", value: "app.all-bill.com")
+                    Button {
+                        showingServerURLSheet = true
+                    } label: {
+                        HStack {
+                            Text("服务器地址")
+                                .foregroundStyle(WCColors.textPrimary)
+                            Spacer()
+                            Text(appState.serverBaseURLDisplay)
+                                .font(.footnote)
+                                .foregroundStyle(WCColors.textSecondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .accessibilityIdentifier("settings.serverBaseURL")
 
                     LabeledContent("上次同步时间") {
                         if let lastSynced = appState.lastSyncedAt {
@@ -362,12 +380,11 @@ struct SettingsView: View {
                             .font(.footnote)
                             .foregroundStyle(.secondary)
 
-                        if let adminURL = URL(string: "https://app.all-bill.com/admin") {
-                            Link(destination: adminURL) {
-                                Label("打开管理后台（浏览器）", systemImage: "safari")
-                            }
-                            .accessibilityIdentifier("settings.adminLink")
+                        let adminURL = appState.serverBaseURL.appendingPathComponent("admin")
+                        Link(destination: adminURL) {
+                            Label("打开管理后台（浏览器）", systemImage: "safari")
                         }
+                        .accessibilityIdentifier("settings.adminLink")
                     } header: {
                         Text("管理后台（桌面 Web 优先）")
                     }
@@ -391,6 +408,9 @@ struct SettingsView: View {
             .sensoryFeedback(.selection, trigger: displayFeedbackTrigger)
             .onDisappear {
                 copyResetTask?.cancel()
+            }
+            .sheet(isPresented: $showingServerURLSheet) {
+                ServerBaseURLSheet()
             }
             .confirmationDialog("确定退出登录？", isPresented: $showingLogoutAlert, titleVisibility: .visible) {
                 Button("退出登录", role: .destructive) {

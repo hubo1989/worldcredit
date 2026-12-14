@@ -225,6 +225,18 @@ public final class AppState {
         }
     }
 
+    // MARK: - Server Base URL
+    public private(set) var serverBaseURL: URL
+    @ObservationIgnored private let baseURLDefaults: UserDefaults?
+
+    public var isUsingCustomBaseURL: Bool {
+        ServerBaseURLConfig.isCustomURL(serverBaseURL)
+    }
+
+    public var serverBaseURLDisplay: String {
+        ServerBaseURLConfig.displayText(for: serverBaseURL)
+    }
+
     // MARK: - Biometric Security
     public var isBiometricsEnabled: Bool {
         get {
@@ -239,9 +251,12 @@ public final class AppState {
 
     public init(
         dbManager: DatabaseManager? = nil,
-        baseURL: URL = URL(string: "https://app.all-bill.com")!,
-        apiClient injectedClient: ApiClient? = nil
+        baseURL: URL? = nil,
+        apiClient injectedClient: ApiClient? = nil,
+        baseURLDefaults: UserDefaults? = nil
     ) {
+        self.baseURLDefaults = baseURLDefaults
+        let resolvedBaseURL = baseURL ?? ServerBaseURLConfig.currentURL(defaults: baseURLDefaults)
         let db: DatabaseManager
         #if DEBUG
         if UITestConfiguration.isEnabled {
@@ -283,13 +298,14 @@ public final class AppState {
                 client = ApiClient(baseURL: URL(string: "https://ui-tests.invalid")!,
                                    session: OfflineUITestNetworkSession(), token: "ui-test-session", useKeychain: false)
             } else {
-                client = ApiClient(baseURL: baseURL)
+                client = ApiClient(baseURL: resolvedBaseURL)
             }
             #else
-            client = ApiClient(baseURL: baseURL)
+            client = ApiClient(baseURL: resolvedBaseURL)
             #endif
         }
         self.apiClient = client
+        self.serverBaseURL = client.baseURL
         self.syncEngine = SyncEngine(dbManager: db, apiClient: client)
         self.paymentService = PaymentService(dbManager: db)
         self.billEditService = BillEditService(dbManager: db)
@@ -325,9 +341,15 @@ public final class AppState {
         watchSnapshots: WatchSnapshotManager = .shared,
         sendWatchSnapshot: @escaping @MainActor (WatchSnapshot) throws -> Void = { _ in },
         clearUserData: (@Sendable () async throws -> Void)? = nil,
-        syncCoordinator: SyncCoordinator? = nil
+        syncCoordinator: SyncCoordinator? = nil,
+        baseURLDefaults: UserDefaults? = nil
     ) {
-        self.init(dbManager: dbManager, baseURL: URL(string: "https://app.all-bill.com")!, apiClient: apiClient)
+        self.init(
+            dbManager: dbManager,
+            baseURL: apiClient.baseURL,
+            apiClient: apiClient,
+            baseURLDefaults: baseURLDefaults
+        )
         self.watchSnapshots = watchSnapshots
         self.saveWatchSnapshot = { _ in }
         self.sendWatchSnapshot = sendWatchSnapshot
@@ -338,13 +360,42 @@ public final class AppState {
     public convenience init(
         dbURL: URL,
         networkSession: some NetworkSession,
-        baseURL: URL = URL(string: "https://app.all-bill.com")!
+        baseURL: URL = ServerBaseURLConfig.defaultURL
     ) throws {
         let db = try DatabaseManager.file(at: dbURL)
         let client = ApiClient(baseURL: baseURL, session: networkSession, token: nil, useKeychain: false)
         self.init(dbManager: db, baseURL: baseURL, apiClient: client)
     }
     #endif
+
+    /// 探测目标服务器 `/api/app-config` 是否可达，不携带任何认证凭据。
+    public func testServerConnection(_ rawInput: String) async throws -> URL {
+        let normalized = try ServerBaseURLConfig.normalize(rawInput)
+        try await apiClient.probeServerConfig(at: normalized)
+        return normalized
+    }
+
+    /// 更新后端 Base URL：已登录时先登出并清空本地缓存，防止旧凭据发送到新服务器或跨服数据混杂。
+    @discardableResult
+    public func updateServerBaseURL(_ rawInput: String) async throws -> URL {
+        let normalized = try ServerBaseURLConfig.normalize(rawInput)
+        if normalized.absoluteString == serverBaseURL.absoluteString {
+            return normalized
+        }
+        if isLoggedIn {
+            try await logout()
+        }
+        let saved = try ServerBaseURLConfig.save(normalized.absoluteString, defaults: baseURLDefaults)
+        apiClient.baseURL = saved
+        serverBaseURL = saved
+        return saved
+    }
+
+    /// 恢复默认生产服务器地址（`https://app.all-bill.com`）。
+    @discardableResult
+    public func resetServerBaseURL() async throws -> URL {
+        try await updateServerBaseURL(ServerBaseURLConfig.defaultURLString)
+    }
 
     /// 盘库不可用时的内存库兜底。进程内 SQLite 也创建失败属环境级故障，
     /// 所有服务都依赖 DB，无可恢复 UI 可退——带原因终止，而不是裸 `!` 崩在隐晦位置。

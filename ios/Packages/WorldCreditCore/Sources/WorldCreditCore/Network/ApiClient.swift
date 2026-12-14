@@ -242,7 +242,11 @@ public final class ApiClient: @unchecked Sendable {
 
     /// Most recent persistence failure. Contains only an operation and OSStatus, never credentials.
     public var lastKeychainFailure: KeychainFailure? { stateLock.withLock { keychainFailure } }
-    public let baseURL: URL
+    private var _baseURL: URL
+    public var baseURL: URL {
+        get { stateLock.withLock { _baseURL } }
+        set { stateLock.withLock { _baseURL = newValue } }
+    }
     public let session: NetworkSession
     private var inMemoryToken: String?
     private let useKeychain: Bool
@@ -254,7 +258,7 @@ public final class ApiClient: @unchecked Sendable {
 
     init(baseURL: URL, session: NetworkSession = URLSession.shared, token: String? = nil,
          useKeychain: Bool = true, keychain: any TokenKeychain) {
-        self.baseURL = baseURL
+        self._baseURL = baseURL
         self.session = session
         self.inMemoryToken = token
         self.useKeychain = useKeychain
@@ -1673,6 +1677,34 @@ public final class ApiClient: @unchecked Sendable {
         }
         if let stored { return try await stored.value }
         return try await task.value
+    }
+
+    /// 探测目标服务器 `/api/app-config` 是否可达且返回有效 JSON 配置；不携带任何认证凭据。
+    public func probeServerConfig(at url: URL) async throws {
+        var req = URLRequest(url: url.appendingPathComponent("api/app-config"))
+        req.httpMethod = "GET"
+        req.timeoutInterval = 10
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        let (data, response) = try await session.data(for: req)
+        guard let httpRes = response as? HTTPURLResponse else {
+            throw URLError(.badServerResponse)
+        }
+        guard (200...299).contains(httpRes.statusCode) else {
+            throw NSError(
+                domain: "ApiClient",
+                code: httpRes.statusCode,
+                userInfo: [NSLocalizedDescriptionKey: "服务器返回异常状态码（HTTP \(httpRes.statusCode)）"]
+            )
+        }
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              !json.isEmpty else {
+            throw NSError(
+                domain: "ApiClient",
+                code: -1,
+                userInfo: [NSLocalizedDescriptionKey: "目标地址未返回有效的 WorldCredit 配置响应"]
+            )
+        }
     }
 
     /// Called only while stateLock is held. Preserve failures until a later successful persistence operation.

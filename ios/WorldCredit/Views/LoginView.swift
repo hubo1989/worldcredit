@@ -11,6 +11,7 @@ struct LoginView: View {
     @State private var isGoogleLoading: Bool = false
     @State private var errorMessage: String?
     @State private var showingRegisterSheet: Bool = false
+    @State private var showingServerURLSheet: Bool = false
 
     private enum Field: Hashable { case email, password }
     @FocusState private var focusedField: Field?
@@ -149,6 +150,31 @@ struct LoginView: View {
                         .foregroundStyle(WCColors.textSecondary)
                         .frame(maxWidth: .infinity, minHeight: 44)
                         .disabled(isAnyLoading)
+
+                        Button {
+                            showingServerURLSheet = true
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "server.rack")
+                                    .font(.caption)
+                                Text("服务器：\(appState.serverBaseURLDisplay)")
+                                    .font(.caption)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2)
+                            }
+                            .foregroundStyle(appState.isUsingCustomBaseURL ? WCColors.primaryAccent : WCColors.textSecondary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(WCColors.surface, in: Capsule())
+                            .overlay(
+                                Capsule()
+                                    .stroke(WCColors.border, lineWidth: 1)
+                            )
+                        }
+                        .disabled(isAnyLoading)
+                        .accessibilityIdentifier("login.serverBaseURL")
                     }
                     .padding(.horizontal)
 
@@ -161,6 +187,9 @@ struct LoginView: View {
             .background(WCColors.canvas.ignoresSafeArea())
             .sheet(isPresented: $showingRegisterSheet) {
                 RegisterView()
+            }
+            .sheet(isPresented: $showingServerURLSheet) {
+                ServerBaseURLSheet()
             }
         }
     }

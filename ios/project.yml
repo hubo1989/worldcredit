@@ -119,6 +119,8 @@ targets:
               - worldcredit
         UIBackgroundModes:
           - remote-notification
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
     entitlements:
       path: WorldCredit/WorldCredit.entitlements
       properties:
@@ -175,6 +177,8 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleDisplayName: 导入账单
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
         NSExtension:
           NSExtensionPointIdentifier: com.apple.share-services
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
