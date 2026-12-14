@@ -10,6 +10,7 @@ import { isExactDueDate } from './due-date'
 import { MAX_ATTACHMENT_BYTES, MAX_BODY_CHARS, MAX_TOTAL_ATTACHMENT_BYTES, windowBodyText } from './mime'
 import { hasPdfHeader, prepareStatementPdf } from './pdf'
 import type { AiConfig, MultimodalParseEnvelope, ParsedStatementItem } from './types'
+import { buildHolderScopeSql } from '../api/member-scope'
 
 export interface StatementFile {
   bytes: Uint8Array
@@ -229,19 +230,21 @@ function buildPromptIntro(instruction: string, metadata: string, bodySummary: st
 export async function loadUserBankNames(db: D1Database, userId: string): Promise<string[]> {
   if (!userId) return []
   try {
+    // W1 统一口径：managed_by ∪ active holder_shares，不再认 auth_user_id / admin created_by
+    const scope = await buildHolderScopeSql('h', userId, db)
     const rows = await db.prepare(
       `SELECT DISTINCT COALESCE(NULLIF(trim(b.name), ''), trim(p.bank_name)) AS bank_name
        FROM credit_cards c
        JOIN card_products p ON p.id = c.card_product_id
        JOIN card_holders h ON h.id = c.holder_id
        LEFT JOIN banks b ON b.id = p.bank_id
-       WHERE (h.auth_user_id = ? OR (h.created_by = ? AND EXISTS (SELECT 1 FROM users WHERE id = ? AND role = 'admin')))
+       WHERE ${scope.sql}
          AND c.status != 'cancelled'
          AND c.card_type = 'credit'
          AND trim(COALESCE(b.name, p.bank_name, '')) <> ''
        ORDER BY bank_name ASC
        LIMIT 50`,
-    ).bind(userId, userId, userId).all<{ bank_name: string }>()
+    ).bind(...scope.params).all<{ bank_name: string }>()
     return [...new Set((rows.results || []).map(row => row.bank_name.trim()).filter(Boolean))]
   } catch {
     return []

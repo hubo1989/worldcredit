@@ -58,12 +58,17 @@ export async function POST(request: Request) {
           { status: 400, headers: NO_STORE_HEADERS },
         );
       }
-      const maint = await checkMaintenanceMode(isAdminEmail(email) ? "admin" : "member");
-      if (maint) return maint;
-
+      // 维护闸门不得在验密前按邮箱白名单分流（否则可用 503/401 差异枚举管理员邮箱，
+      // 且白名单邮箱在维护期仍可无限试密）。与 /api/auth/login 一致：
+      // 先按 member 口径判定，凭据校验通过且确认为管理员后才放行。
+      const maint = await checkMaintenanceMode();
       const result = await verifyPasswordLoginDetailed(email, password, request);
       if (result instanceof Response) return result;
-      if (!result) return passwordLoginFailure();
+      if (!result) {
+        // 凭据错误时统一返回维护期 503，不区分账号是否存在
+        return maint ?? passwordLoginFailure();
+      }
+      if (maint && !isAdminEmail(result.user.email)) return maint;
       if (!result.emailVerified) {
         return Response.json(
           {
@@ -85,11 +90,12 @@ export async function POST(request: Request) {
           { status: 400, headers: NO_STORE_HEADERS },
         );
       }
-      const maint = await checkMaintenanceMode(isAdminEmail(email) ? "admin" : "member");
-      if (maint) return maint;
-
+      // 同 password 分支：先按 member 口径判维护，验证码消费成功并确认管理员身份后才放行
+      const maint = await checkMaintenanceMode();
       const verified = await verifyAndConsumeAuthCode({ email, purpose: "login_otp", code });
       if (!verified.ok) {
+        // 验证码错误时统一返回维护期 503，不泄露账号是否存在
+        if (maint) return maint;
         return Response.json(
           { error: verified.message, code: verified.reason.toUpperCase() },
           { status: verified.status, headers: NO_STORE_HEADERS },
@@ -115,11 +121,13 @@ export async function POST(request: Request) {
           session_epoch?: number;
         }>();
       if (!row) {
-        return Response.json(
-          { error: "该邮箱尚未注册，请先创建账号", code: "USER_NOT_FOUND" },
-          { status: 404, headers: NO_STORE_HEADERS },
-        );
+        return maint ??
+          Response.json(
+            { error: "该邮箱尚未注册，请先创建账号", code: "USER_NOT_FOUND" },
+            { status: 404, headers: NO_STORE_HEADERS },
+          );
       }
+      if (maint && !isAdminEmail(row.email)) return maint;
       if (hasEmailVerified) {
         await db
           .prepare("UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?")

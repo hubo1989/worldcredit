@@ -20,6 +20,7 @@ import {
 } from './holders'
 import { decodeMimeHeaderValue, extractHeaderDisplayName, parseRawMessage } from './mime'
 import { effectiveBillAmount, hasManualBillAmount } from '../utils'
+import { buildHolderScopeSql } from '../api/member-scope'
 
 interface HolderRow {
   id: string
@@ -54,14 +55,17 @@ export interface HolderScope {
 }
 
 /**
- * 管理员可识别自己创建的持卡人，成员只可识别绑定到本账号的持卡人。
+ * 邮件账单归属的持卡人范围（W1 统一口径）：
+ * managed_by = userId ∪ active holder_shares（grantee_user_id = userId）。
+ * 不再认 auth_user_id（createHolder 已不再写该列），也不再给 admin 保留 created_by 跨用户可见。
  */
 export async function loadHolderScope(db: D1Database, userId: string): Promise<HolderScope> {
+  const scope = await buildHolderScopeSql('card_holders', userId, db)
   const rows = await db.prepare(
-     `SELECT id, name, aliases, email FROM card_holders WHERE auth_user_id = ?
-      OR (created_by = ? AND EXISTS (SELECT 1 FROM users WHERE id = ? AND role = 'admin'))
+     `SELECT id, name, aliases, email FROM card_holders
+      WHERE ${scope.sql}
       ORDER BY created_at ASC, id ASC`
-  ).bind(userId, userId, userId).all<HolderRow>()
+  ).bind(...scope.params).all<HolderRow>()
 
   const holders: HolderRecord[] = (rows.results || []).map(row => ({
     id: row.id,

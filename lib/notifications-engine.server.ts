@@ -5,6 +5,7 @@
 //   - 每日 Cron 扫表时补发 Web Push / APNs（跳过已读、已删、已推送、免打扰时段），并写入 push_sent_at。
 
 import { buildAnnualFeeDecisionCandidates } from './annual-fee-notifications.server'
+import { buildHolderScopeSql } from './api/member-scope'
 import { categoryLabel, type PayableCategory, type PayableCycleType } from './api/payables.shared'
 import {
   computeCardGraceWindowOnDate,
@@ -334,6 +335,10 @@ export async function buildDailyNotificationCandidates(
   const advanceDays = new Set(context.remindDaysBefore.filter(d => Number.isInteger(d) && d > 0))
   const candidates: DailyNotificationCandidate[] = []
 
+  // W1 统一口径：持卡人范围 = managed_by ∪ active holder_shares
+  // （不再认 auth_user_id——createHolder 已不写该列；也不再给 admin 保留 created_by 跨用户可见）
+  const holderScope = await buildHolderScopeSql('ch', userId, db)
+
   // 1-2 & 4-5. 并发读取未结清账单、活跃固定支出、最长免息期候选卡与超期未出账候选集
   const [billStmt, payableStmt, cardsStmt, missingCardsStmt, missingBillsStmt] = await Promise.all([
     db
@@ -354,10 +359,10 @@ export async function buildDailyNotificationCandidates(
          JOIN card_holders ch ON cc.holder_id = ch.id
          LEFT JOIN card_products cp ON cc.card_product_id = cp.id
          LEFT JOIN credit_accounts ca ON (b.account_id = ca.id OR (b.account_id IS NULL AND cc.account_id = ca.id))
-         WHERE (ch.created_by = ? OR ch.managed_by = ? OR ch.auth_user_id = ?)
+         WHERE ${holderScope.sql}
            AND b.status IN ('unpaid', 'partial', 'overdue')`
       )
-      .bind(userId, userId, userId)
+      .bind(...holderScope.params)
       .all<BillQueryRow>(),
     db
       .prepare(
@@ -380,11 +385,11 @@ export async function buildDailyNotificationCandidates(
              JOIN card_holders ch ON cc.holder_id = ch.id
              LEFT JOIN card_products cp ON cc.card_product_id = cp.id
              LEFT JOIN credit_accounts ca ON cc.account_id = ca.id
-             WHERE (ch.created_by = ? OR ch.managed_by = ? OR ch.auth_user_id = ?)
+             WHERE ${holderScope.sql}
                AND cc.status = 'active'
                AND COALESCE(cc.card_type, 'credit') = 'credit'`
           )
-          .bind(userId, userId, userId)
+          .bind(...holderScope.params)
           .all<CreditCardGraceRow>()
       : Promise.resolve(null),
     switches.bill_missing_statement
@@ -403,9 +408,9 @@ export async function buildDailyNotificationCandidates(
              JOIN card_holders ch ON cc.holder_id = ch.id
              LEFT JOIN card_products cp ON cc.card_product_id = cp.id
              LEFT JOIN credit_accounts ca ON cc.account_id = ca.id
-             WHERE (ch.created_by = ? OR ch.managed_by = ? OR ch.auth_user_id = ?)`
+             WHERE ${holderScope.sql}`
           )
-          .bind(userId, userId, userId)
+          .bind(...holderScope.params)
           .all<MissingStatementCardQueryRow>()
       : Promise.resolve(null),
     switches.bill_missing_statement
@@ -415,9 +420,9 @@ export async function buildDailyNotificationCandidates(
              FROM bills b
              JOIN credit_cards cc ON b.card_id = cc.id
              JOIN card_holders ch ON cc.holder_id = ch.id
-             WHERE (ch.created_by = ? OR ch.managed_by = ? OR ch.auth_user_id = ?)`
+             WHERE ${holderScope.sql}`
           )
-          .bind(userId, userId, userId)
+          .bind(...holderScope.params)
           .all<MissingStatementBillQueryRow>()
       : Promise.resolve(null),
   ])

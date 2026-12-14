@@ -16,7 +16,7 @@ import { createBill } from './bills.server'
 import type { BillItemInput } from './bills.server'
 import { createCard } from './cards.server'
 import { prepareBillItemInserts } from './billItems.server'
-import { MemberScopeError } from './member-scope'
+import { MemberScopeError, buildHolderScopeSql } from './member-scope'
 import { assertUserAiConsent } from '../ai-consent.server'
 import { RpcDomainError } from './errors'
 import { extractValidCreditLimit, isExactDueDate } from '../email-core/due-date'
@@ -424,13 +424,16 @@ async function loadSuggestionCatalog(userId: string): Promise<SuggestionCatalog>
     query<SuggestionProductRow>(
       'SELECT id, bank_id, bank_name, card_name, currency FROM card_products WHERE is_active = 1 ORDER BY created_at ASC, id ASC',
     ),
-    query<{ id: string; name: string; aliases: unknown; email: string | null }>(
-      `SELECT id, name, aliases, email FROM card_holders
-       WHERE auth_user_id = ?
-          OR (created_by = ? AND EXISTS (SELECT 1 FROM users WHERE id = ? AND role = 'admin'))
-       ORDER BY created_at ASC, id ASC`,
-      [userId, userId, userId],
-    ),
+    (async () => {
+      // W1 统一口径：managed_by ∪ active holder_shares（不再认 auth_user_id / admin created_by）
+      const scope = await buildHolderScopeSql('card_holders', userId)
+      return query<{ id: string; name: string; aliases: unknown; email: string | null }>(
+        `SELECT id, name, aliases, email FROM card_holders
+         WHERE ${scope.sql}
+         ORDER BY created_at ASC, id ASC`,
+        scope.params,
+      )
+    })(),
   ])
 
   let holdersRaw = holdersRes.data ?? []

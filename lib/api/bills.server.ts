@@ -19,7 +19,7 @@ import {
 } from "../utils";
 import { format } from "date-fns";
 import { RpcDomainError } from "./errors";
-import { buildHolderScopeSql, MemberScopeError } from "./member-scope";
+import { buildHolderScopeSql } from "./member-scope";
 import { getWorkerEnv } from "../db/client";
 import { isValidUuid } from "../validation-patterns";
 import { validateAndNormalizeFxLock } from "./direction3.shared";
@@ -2094,35 +2094,27 @@ export async function supplementMissingBill(
   }
 
   const clientId = normalizeClientBillId(input.id);
+  // W1 统一口径：持卡人归属只认 managed_by ∪ active holder_shares（不再认 auth_user_id / created_by），
+  // 与 RPC 侧 assertWritableCardAccess 保持同一语义，避免两套判断后续回退。
+  const scope = input.user_id ? await buildHolderScopeSql("h", input.user_id) : null;
   const { data: card, error: cardError } = await queryOne<{
     id: string;
     account_id: string | null;
     holder_id: string;
-    created_by: string | null;
     managed_by: string | null;
-    auth_user_id: string | null;
     currency: string | null;
   }>(
     `SELECT cc.id, cc.account_id, cc.holder_id,
-            h.created_by, h.managed_by, h.auth_user_id, cp.currency
+            h.managed_by, cp.currency
      FROM credit_cards cc
      JOIN card_holders h ON h.id = cc.holder_id
      LEFT JOIN card_products cp ON cp.id = cc.card_product_id
-     WHERE cc.id = ?`,
-    [input.card_id],
+     WHERE cc.id = ?${scope ? ` AND ${scope.sql}` : ""}`,
+    scope ? [input.card_id, ...scope.params] : [input.card_id],
   );
   if (cardError) throw new Error(cardError.message);
+  // 越权与不存在统一返回 NOT_FOUND，不泄露他人卡片是否存在
   if (!card) throw new RpcDomainError("NOT_FOUND", "卡片不存在");
-
-  if (input.user_id) {
-    const owned =
-      card.created_by === input.user_id ||
-      card.managed_by === input.user_id ||
-      card.auth_user_id === input.user_id;
-    if (!owned) {
-      throw new MemberScopeError("无权操作其他用户的卡片");
-    }
-  }
 
   const accountId = card.account_id;
   let anchorCardId = card.id;

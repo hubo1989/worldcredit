@@ -30,6 +30,7 @@ import {
   revisionConflict,
 } from '../opportunities/errors'
 import type { OpportunityActor } from '../opportunities/types'
+import { holderScopePredicate } from '../opportunities/scope.server'
 
 let db: SqliteD1
 const f = FIXTURE_IDS
@@ -52,11 +53,12 @@ beforeEach(async () => {
 // events carry the six-dimension deltas, statements are the mutable rows.
 // ---------------------------------------------------------------------------
 
-/** Server-side scope predicate for the in-batch authorization assertion. */
+/**
+ * 批内授权断言用的作用域谓词：直接复用服务端的 W1 统一谓词
+ * （managed_by ∪ active holder_shares），测试不再固化旧的 role/auth_user_id 语义。
+ */
 function holderScope(actor: OpportunityActor): { sql: string; binds: unknown[] } {
-  return actor.role === 'admin'
-    ? { sql: '(h.created_by = ? OR h.managed_by = ?)', binds: [actor.user_id, actor.user_id] }
-    : { sql: 'h.auth_user_id = ?', binds: [actor.user_id] }
+  return holderScopePredicate(actor)
 }
 
 let usageSeq = 0
