@@ -6,6 +6,17 @@ options:
     watchOS: "27.0"
   xcodeVersion: "27.1"
   generateEmptyDirectories: true
+  # 应用级依赖锁定：project.yml 里 GoogleSignIn 是 `from: 10.0.0` 范围依赖，
+  # 不锁定的话每次解析都会漂到最新版本（CI 已实测漂移）。把已提交的 ios/Package.resolved
+  # 拷进生成的工程，让解析结果可复现。
+  postGenCommand: |
+    if [ -f "ios/Package.resolved" ]; then
+      mkdir -p ios/WorldCredit.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
+      cp ios/Package.resolved ios/WorldCredit.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+    elif [ -f "Package.resolved" ]; then
+      mkdir -p WorldCredit.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
+      cp Package.resolved WorldCredit.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+    fi
 
 packages:
   WorldCreditCore:
