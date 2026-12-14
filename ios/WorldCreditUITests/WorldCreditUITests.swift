@@ -80,9 +80,16 @@ final class WorldCreditUITests: XCTestCase {
         attachScreenshot(app, name: "03-cards")
 
         tab("我的", in: app)
-        let databaseRow = app.staticTexts.matching(NSPredicate(
-            format: "label == %@ OR label == %@", "SQLite (GRDB)", "本地数据库, SQLite (GRDB)"
+        // 存储行现收在默认折叠的「技术与安全架构」分组内，文案为「本地存储 / 离线优先本地数据库」：
+        // 先展开分组，再滚动校验该行可见可点。
+        let databaseRow = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label CONTAINS %@", "离线优先本地数据库"
         )).firstMatch
+        if !databaseRow.waitForExistence(timeout: UITimeout.short) {
+            let architectureGroup = app.buttons["技术与安全架构"]
+            scrollTo(architectureGroup, in: app)
+            architectureGroup.tap()
+        }
         scrollTo(databaseRow, in: app)
         XCTAssertTrue(databaseRow.isHittable)
         attachScreenshot(app, name: "04-settings")
