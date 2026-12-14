@@ -172,16 +172,19 @@ struct CardEditSheetView: View {
                 if let errorMessage {
                     Section {
                         Text(errorMessage)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(WCColors.dangerInk)
                             .font(.footnote)
                     }
                 }
             }
             .navigationTitle("编辑卡片")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isSubmitting)
+            .wcKeyboardDoneToolbar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
+                        .disabled(isSubmitting)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(action: save) {
@@ -286,8 +289,10 @@ struct CardEditSheetView: View {
         Task {
             do {
                 try await onSave(input)
+                HapticManager.success()
                 dismiss()
             } catch {
+                HapticManager.error()
                 errorMessage = error.localizedDescription
                 isSubmitting = false
             }

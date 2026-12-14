@@ -68,7 +68,7 @@ struct BenefitsHubView: View {
             }
             .background(WCColors.canvas.ignoresSafeArea())
             .navigationTitle("权益")
-            .navigationBarTitleDisplayMode(.large)
+            .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: String.self) { accountId in
                 OpportunityDetailView(accountId: accountId)
             }

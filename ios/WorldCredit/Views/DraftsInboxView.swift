@@ -392,6 +392,7 @@ struct DraftsInboxView: View {
                     Text(DashboardMoney.format(amount, currency: currency))
                         .font(.subheadline.bold())
                         .foregroundStyle(WCColors.textPrimary)
+                        .wcPrivacyBlur(appState.dashboardPrivacy)
                 } else {
                     Text("金额待补")
                         .font(.caption.bold())

@@ -76,88 +76,44 @@ struct BillsFilterDrawerView: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            ZStack(alignment: .trailing) {
-                Color.black.opacity(0.4)
-                    .ignoresSafeArea()
-                    .onTapGesture {
-                        withAnimation(.easeOut(duration: 0.25)) {
-                            isPresented = false
-                        }
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    Text("状态可多选；持卡人与银行单维度生效")
+                        .font(.caption)
+                        .foregroundStyle(WCColors.textSecondary)
+                    entitySection
+                    statusSection
+                    scopeSection
+                    optionsSection
+                }
+                .padding(20)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .background(WCColors.surface.ignoresSafeArea())
+            .navigationTitle("筛选")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button {
+                        isPresented = false
+                    } label: {
+                        Text("关闭")
                     }
-
-                let drawerWidth = min(356.0, geometry.size.width)
-
+                    .accessibilityLabel("关闭筛选")
+                    .accessibilityIdentifier("bills.filter.close")
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 0) {
-                    headerView
-                        .padding(.horizontal, 20)
-                        .padding(.top, 16)
-                        .padding(.bottom, 12)
-
                     Divider()
                         .background(WCColors.border)
-
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 24) {
-                            entitySection
-                            statusSection
-                            scopeSection
-                            optionsSection
-                        }
-                        .padding(20)
-                    }
-
-                    Divider()
-                        .background(WCColors.border)
-
                     footerView
                         .padding(.horizontal, 20)
-                        .padding(.vertical, 14)
+                        .padding(.vertical, 12)
                 }
-                .frame(width: drawerWidth)
                 .background(WCColors.surface)
-                .clipShape(RoundedRectangle(cornerRadius: 16))
-                .shadow(color: Color.black.opacity(0.2), radius: 16, x: -4, y: 0)
-                .ignoresSafeArea(.keyboard, edges: .bottom)
-                .gesture(
-                    DragGesture()
-                        .onEnded { value in
-                            if value.translation.width > 50 {
-                                withAnimation(.easeOut(duration: 0.25)) {
-                                    isPresented = false
-                                }
-                            }
-                        }
-                )
             }
-        }
-    }
-
-    // MARK: - Header
-    private var headerView: some View {
-        HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("筛选")
-                    .font(.title2.bold())
-                    .foregroundStyle(WCColors.textPrimary)
-                Text("状态可多选；持卡人与银行单维度生效")
-                    .font(.caption)
-                    .foregroundStyle(WCColors.textSecondary)
-            }
-            Spacer()
-            Button(action: {
-                withAnimation(.easeOut(duration: 0.25)) {
-                    isPresented = false
-                }
-            }) {
-                Image(systemName: "xmark")
-                    .font(.footnote.weight(.bold))
-                    .foregroundStyle(WCColors.textSecondary)
-                    .padding(8)
-                    .background(WCColors.subtle, in: Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("bills.filter.close")
         }
     }
 
@@ -459,9 +415,7 @@ struct BillsFilterDrawerView: View {
 
             Button(action: {
                 onApply(draftEntity, draftStatuses, draftHolderId, draftBankName)
-                withAnimation(.easeOut(duration: 0.25)) {
-                    isPresented = false
-                }
+                isPresented = false
             }) {
                 Text("查看账单")
                     .font(.subheadline.weight(.semibold))

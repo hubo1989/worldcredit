@@ -253,6 +253,7 @@ struct AccountMergeWizardSheet: View {
                             }
                             .buttonStyle(.plain)
                             .disabled(isDisabled)
+                            .accessibilityAddTraits(isSelected ? .isSelected : [])
                             .accessibilityIdentifier("merge.card.\(card.id)")
                         }
                     }
@@ -271,6 +272,7 @@ struct AccountMergeWizardSheet: View {
             }
             .navigationTitle("合并为统一账单账户")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isSubmitting)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") {

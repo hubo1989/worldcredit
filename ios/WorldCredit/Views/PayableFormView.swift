@@ -28,6 +28,7 @@ struct PayableFormView: View {
     @State private var errorMessage: String?
     @State private var confirmDelete = false
     @State private var saving = false
+    @State private var isDeleting = false
     @State private var showingDueDayPicker = false
     @State private var successTrigger = 0
     @State private var errorTrigger = 0
@@ -181,37 +182,55 @@ struct PayableFormView: View {
                     }
                     .accessibilityIdentifier("payable.form.bank")
                     TextField("备注", text: $note)
-                    TextField("收款银行账号（展示层一键复制）", text: $bankAccount)
+                    TextField("收款银行账号（可选，便于快捷复制）", text: $bankAccount)
                         .keyboardType(.numberPad)
                 }
 
                 if existing != nil {
                     Section {
-                        Button("删除该固定支出", role: .destructive) {
+                        Button(role: .destructive) {
                             confirmDelete = true
+                        } label: {
+                            HStack {
+                                Text("删除该固定支出")
+                                Spacer()
+                                if isDeleting {
+                                    ProgressView()
+                                }
+                            }
                         }
+                        .disabled(saving || isDeleting)
                     }
                 }
 
                 if let errorMessage {
                     Section {
                         Text(errorMessage)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(WCColors.dangerInk)
                             .font(.footnote)
                     }
                 }
             }
             .navigationTitle(existing == nil ? "添加固定支出" : "编辑固定支出")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(saving || isDeleting)
+            .wcKeyboardDoneToolbar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
+                        .disabled(saving || isDeleting)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
+                    Button {
                         Task { await save() }
+                    } label: {
+                        if saving {
+                            ProgressView()
+                        } else {
+                            Text("保存").bold()
+                        }
                     }
-                    .disabled(saving || name.trimmingCharacters(in: .whitespaces).isEmpty || Double(amountText) == nil)
+                    .disabled(saving || isDeleting || name.trimmingCharacters(in: .whitespaces).isEmpty || Double(amountText) == nil)
                 }
             }
             .onAppear(perform: populate)
@@ -443,11 +462,15 @@ struct PayableFormView: View {
 
     private func deleteExisting() async {
         guard let existing else { return }
+        isDeleting = true
+        defer { isDeleting = false }
         do {
             try await appState.deletePayable(existing)
+            successTrigger += 1
             dismiss()
         } catch {
             errorMessage = error.localizedDescription
+            errorTrigger += 1
         }
     }
 }

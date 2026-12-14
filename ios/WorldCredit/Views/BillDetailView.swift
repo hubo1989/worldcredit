@@ -104,7 +104,7 @@ struct BillDetailView: View {
                 let limit = matchedCard?.card.effectiveCreditLimit ?? item.card.effectiveCreditLimit
                 LabeledContent("信用额度") {
                     Text("\(limitSymbol)\(String(format: "%.0f", limit))")
-                        .blur(radius: appState.displayConfig.privacyMode ? 5 : 0)
+                        .wcPrivacyBlur(appState.dashboardPrivacy)
                 }
                 let bDay = matchedCard?.card.overrideBillingDay ?? matchedCard?.card.billingDay ?? item.card.overrideBillingDay ?? item.card.billingDay
                 LabeledContent("每月账单日", value: "\(bDay) 日")
@@ -175,7 +175,7 @@ struct BillDetailView: View {
                             Text(DashboardMoney.format(sub.subtotalAmount, currency: sub.currency ?? item.currency))
                                 .font(.subheadline.bold())
                                 .foregroundStyle(WCColors.textPrimary)
-                                .blur(radius: appState.displayConfig.privacyMode ? 5 : 0)
+                                .wcPrivacyBlur(appState.dashboardPrivacy)
                         }
                     }
                 }
@@ -186,17 +186,17 @@ struct BillDetailView: View {
                 if item.bill.billAmountOverride != nil {
                     LabeledContent("应还金额 (已调整)") {
                         Text(money(item.bill.effectiveAmount))
-                            .blur(radius: appState.displayConfig.privacyMode ? 5 : 0)
+                            .wcPrivacyBlur(appState.dashboardPrivacy)
                     }
                     .accessibilityIdentifier("bill.detail.amount")
                     LabeledContent("原始出账金额") {
                         Text(money(item.bill.billAmount))
-                            .blur(radius: appState.displayConfig.privacyMode ? 5 : 0)
+                            .wcPrivacyBlur(appState.dashboardPrivacy)
                     }
                 } else {
                     LabeledContent("账单金额") {
                         Text(money(item.bill.effectiveAmount))
-                            .blur(radius: appState.displayConfig.privacyMode ? 5 : 0)
+                            .wcPrivacyBlur(appState.dashboardPrivacy)
                     }
                     .accessibilityIdentifier("bill.detail.amount")
                 }
@@ -204,18 +204,18 @@ struct BillDetailView: View {
                 if let minP = item.bill.effectiveMinPayment, minP > 0 {
                     LabeledContent(item.bill.minPaymentOverride != nil ? "最低还款 (已调整)" : "最低还款") {
                         Text(money(minP))
-                            .blur(radius: appState.displayConfig.privacyMode ? 5 : 0)
+                            .wcPrivacyBlur(appState.dashboardPrivacy)
                     }
                 }
                 LabeledContent("已还金额") {
                     Text(money(item.totalPaid))
-                        .blur(radius: appState.displayConfig.privacyMode ? 5 : 0)
+                        .wcPrivacyBlur(appState.dashboardPrivacy)
                 }
                 LabeledContent("剩余应还") {
                     Text(money(item.remainingAmount))
                         .bold()
                         .foregroundStyle(item.isOverdue ? WCColors.dangerInk : (item.remainingAmount <= 0.01 ? WCColors.successInk : WCColors.textPrimary))
-                        .blur(radius: appState.displayConfig.privacyMode ? 5 : 0)
+                        .wcPrivacyBlur(appState.dashboardPrivacy)
                         .accessibilityIdentifier("bill.detail.remaining")
                 }
                 LabeledContent("状态") {
@@ -284,7 +284,7 @@ struct BillDetailView: View {
                                     Text(money(p.amount))
                                         .font(.headline)
                                         .foregroundStyle(WCColors.textPrimary)
-                                        .blur(radius: appState.displayConfig.privacyMode ? 5 : 0)
+                                        .wcPrivacyBlur(appState.dashboardPrivacy)
                                     Text("\(p.paidAt) · \(p.channel ?? "手动还款")")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
@@ -328,6 +328,7 @@ struct BillDetailView: View {
             }
         }
         .navigationTitle(item.cardTitle)
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if item.remainingAmount > 0.01 {
                 ToolbarItem(placement: .primaryAction) {
@@ -371,10 +372,11 @@ struct BillDetailView: View {
                 }
             )
         }
-        .sheet(isPresented: $showingAmountOverrideSheet) {
-            // onSave 只负责业务写入；详情刷新交给 appState.isSyncing 变更后的
-            // onChange / .task。若把 await loadDetails() 放进回调，它一慢就会
-            // 阻塞弹窗 dismiss()，表现为「提交转圈永不结束」。
+        .sheet(isPresented: $showingAmountOverrideSheet, onDismiss: {
+            Task { await loadDetails() }
+        }) {
+            // onSave 只负责业务写入；详情刷新交给 reloadSequence/onDismiss/isSyncing，
+            // 避免把 await loadDetails() 放进回调导致弹窗 dismiss 被阻塞。
             BillAmountOverrideSheetView(item: item) { newAmount in
                 try await appState.setBillAmountOverride(billId: item.bill.id, amount: newAmount)
             }
@@ -395,12 +397,11 @@ struct BillDetailView: View {
                 await loadDetails()
             }
         }
-        .sheet(isPresented: $showingCardEditSheet) {
+        .sheet(isPresented: $showingCardEditSheet, onDismiss: {
+            Task { await loadDetails() }
+        }) {
             CardEditSheetView(card: matchedCard ?? fallbackCard) { input in
-                // 回调只做写入：reloadData+loadDetails 交给已有的
-                // onChange(of: appState.isSyncing)/.task 路径，避免重载阻塞弹窗 dismiss
                 try await appState.updateCard(cardId: item.card.id, input: input)
-                Task { await appState.reloadData() }
             }
         }
         .confirmationDialog(
@@ -430,6 +431,9 @@ struct BillDetailView: View {
             if !isSyncing {
                 Task { await loadDetails() }
             }
+        }
+        .onChange(of: appState.reloadSequence) { _, _ in
+            Task { await loadDetails() }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {

@@ -3,13 +3,13 @@ import SwiftUI
 public struct LockScreenView: View {
     @Environment(AppState.self) private var appState
     @State private var showingLogoutConfirm = false
+    @State private var unlockError: String?
 
     public init() {}
 
     public var body: some View {
         ZStack {
-            // Obsidian 深黑背景
-            Color(red: 0.05, green: 0.06, blue: 0.08)
+            WCColors.canvas
                 .ignoresSafeArea()
 
             VStack(spacing: 32) {
@@ -19,21 +19,34 @@ public struct LockScreenView: View {
                 VStack(spacing: 16) {
                     ZStack {
                         Circle()
-                            .fill(Color(red: 0.12, green: 0.14, blue: 0.18))
+                            .fill(WCColors.surface)
                             .frame(width: 88, height: 88)
+                            .overlay(
+                                Circle()
+                                    .stroke(WCColors.border, lineWidth: 1)
+                            )
 
                         Image(systemName: "lock.shield.fill")
-                            .font(.system(size: 40))
-                            .foregroundStyle(Color(red: 0.85, green: 0.65, blue: 0.25)) // 琥珀金
+                            .font(.largeTitle)
+                            .foregroundStyle(WCColors.goldAccent)
+                            .accessibilityHidden(true)
                     }
 
                     Text("WorldCredit")
                         .font(.title2.bold())
-                        .foregroundStyle(.white)
+                        .foregroundStyle(WCColors.textPrimary)
 
                     Text("财务数据已受生物识别保护")
                         .font(.footnote)
-                        .foregroundStyle(Color(red: 0.55, green: 0.58, blue: 0.65))
+                        .foregroundStyle(WCColors.textSecondary)
+
+                    if let unlockError {
+                        Text(unlockError)
+                            .font(.caption)
+                            .foregroundStyle(WCColors.dangerInk)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 24)
+                    }
                 }
 
                 Spacer()
@@ -41,8 +54,12 @@ public struct LockScreenView: View {
                 // 解锁按钮
                 VStack(spacing: 16) {
                     Button {
+                        unlockError = nil
                         Task {
                             await appState.unlockWithBiometrics()
+                            if appState.isLocked {
+                                unlockError = "验证未通过，请重试或退出当前账号"
+                            }
                         }
                     } label: {
                         HStack(spacing: 8) {
@@ -50,30 +67,33 @@ public struct LockScreenView: View {
                             Text("点击使用 \(BiometricAuthManager.shared.biometryName) 解锁")
                         }
                         .font(.body.weight(.medium))
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                        .background(Color(red: 0.16, green: 0.18, blue: 0.24))
-                        .cornerRadius(12)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12)
-                                .stroke(Color(red: 0.25, green: 0.28, blue: 0.35), lineWidth: 1)
-                        )
+                        .foregroundStyle(Color.white)
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .background(WCColors.primaryAccent, in: RoundedRectangle(cornerRadius: 12))
                     }
 
                     Button("退出当前账号", role: .destructive) {
                         showingLogoutConfirm = true
                     }
-                    .font(.footnote)
+                    .font(.subheadline)
+                    .frame(minHeight: 44)
                 }
                 .padding(.horizontal, 32)
                 .padding(.bottom, 48)
             }
+            .wcReadableContainer(maxWidth: 480)
         }
         .confirmationDialog("退出当前账号？", isPresented: $showingLogoutConfirm, titleVisibility: .visible) {
             Button("退出登录", role: .destructive) {
-                // 清库失败时抛错：保持锁屏可见，避免带着旧账号数据进入登录页。
-                Task { try? await appState.logout() }
+                // 清库失败时抛错：保持锁屏可见，并明确告知用户原因。
+                Task {
+                    do {
+                        try await appState.logout()
+                    } catch {
+                        HapticManager.error()
+                        unlockError = "退出失败：\(error.localizedDescription)"
+                    }
+                }
             }
             Button("取消", role: .cancel) {}
         }

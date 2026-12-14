@@ -262,6 +262,8 @@ struct PaymentEditSheetView: View {
             }
             .navigationTitle("编辑还款记录")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isSubmitting || isDeleting)
+            .wcKeyboardDoneToolbar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }

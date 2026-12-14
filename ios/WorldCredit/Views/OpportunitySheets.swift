@@ -26,7 +26,7 @@ struct OpportunityUsageEditorSheet: View {
             Form {
                 if let err = errorMessage {
                     Section {
-                        Text(err).font(.caption).foregroundStyle(.red)
+                        Text(err).font(.caption).foregroundStyle(WCColors.dangerInk)
                     }
                 }
 
@@ -64,15 +64,18 @@ struct OpportunityUsageEditorSheet: View {
             }
             .navigationTitle(editingUsage == nil ? "记录权益使用" : "更正使用记录")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isSubmitting)
+            .wcKeyboardDoneToolbar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
+                        .disabled(isSubmitting)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(isSubmitting ? "保存中…" : "保存") {
                         Task { await submit() }
                     }
-                    .disabled(isSubmitting)
+                    .disabled(isSubmitting || (editingUsage != nil && reason.trimmingCharacters(in: .whitespaces).isEmpty))
                 }
             }
             .onAppear {
@@ -180,12 +183,13 @@ struct OpportunityReasonSheet: View {
                 }
                 if let err = errorMessage {
                     Section {
-                        Text(err).font(.caption).foregroundStyle(.red)
+                        Text(err).font(.caption).foregroundStyle(WCColors.dangerInk)
                     }
                 }
             }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isSubmitting)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -229,7 +233,7 @@ struct OpportunityClaimSheet: View {
         NavigationStack {
             Form {
                 if let err = errorMessage {
-                    Section { Text(err).font(.caption).foregroundStyle(.red) }
+                    Section { Text(err).font(.caption).foregroundStyle(WCColors.dangerInk) }
                 }
                 Section("领取信息") {
                     Picker("领取卡片", selection: $selectedCardId) {
@@ -243,6 +247,7 @@ struct OpportunityClaimSheet: View {
             }
             .navigationTitle("记录已领取")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isSubmitting)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -307,7 +312,7 @@ struct OpportunityBookingSheet: View {
         NavigationStack {
             Form {
                 if let err = errorMessage {
-                    Section { Text(err).font(.caption).foregroundStyle(.red) }
+                    Section { Text(err).font(.caption).foregroundStyle(WCColors.dangerInk) }
                 }
                 Section("预约信息") {
                     Picker("预约卡片", selection: $selectedCardId) {
@@ -331,6 +336,8 @@ struct OpportunityBookingSheet: View {
             }
             .navigationTitle("记录预约")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isSubmitting)
+            .wcKeyboardDoneToolbar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -397,7 +404,7 @@ struct OpportunityBookingSettlementSheet: View {
         NavigationStack {
             Form {
                 if let err = errorMessage {
-                    Section { Text(err).font(.caption).foregroundStyle(.red) }
+                    Section { Text(err).font(.caption).foregroundStyle(WCColors.dangerInk) }
                 }
                 Section("取消后额度结算方式") {
                     Picker("结算结果", selection: $settlement) {
@@ -413,6 +420,7 @@ struct OpportunityBookingSettlementSheet: View {
             }
             .navigationTitle("预约取消与结算")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isSubmitting)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -479,11 +487,12 @@ struct OpportunityEligibilitySheet: View {
                     TextField("说明（选填）", text: $note)
                 }
                 if let err = errorMessage {
-                    Section { Text(err).font(.caption).foregroundStyle(.red) }
+                    Section { Text(err).font(.caption).foregroundStyle(WCColors.dangerInk) }
                 }
             }
             .navigationTitle("确认个人资格")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isSubmitting)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -552,11 +561,13 @@ struct OpportunityOpeningBalanceSheet: View {
                     DatePicker("统计截至", selection: $asOfDate, displayedComponents: .date)
                 }
                 if let err = errorMessage {
-                    Section { Text(err).font(.caption).foregroundStyle(.red) }
+                    Section { Text(err).font(.caption).foregroundStyle(WCColors.dangerInk) }
                 }
             }
             .navigationTitle("核对期初余额")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isSubmitting)
+            .wcKeyboardDoneToolbar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -659,15 +670,20 @@ struct OpportunityAccountSetupSheet: View {
                                 }
                             }
                             .buttonStyle(.plain)
+                            .accessibilityAddTraits(selectedCardIds.contains(card.id) ? .isSelected : [])
                         }
                     }
                 }
                 if let err = errorMessage {
-                    Section { Text(err).font(.caption).foregroundStyle(.red) }
+                    Section { Text(err).font(.caption).foregroundStyle(WCColors.dangerInk) }
                 }
             }
             .navigationTitle("新建权益账户")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isSubmitting)
+            .onChange(of: selectedHolderId) { _, _ in
+                selectedCardIds.removeAll()
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
