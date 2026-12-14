@@ -5,7 +5,7 @@
 // HUB-156 扩展（HUB-154 §3.3(3)）：可选 { defaultHolderId?, displayLabel? }。
 //   - member 传他人 holder → 403；
 //   - 单用户最多 10 条连接，超限拒绝（AC-05）。
-import { readSession } from "@/lib/session";
+import { requireVerifiedActiveSession } from "@/lib/auth-guard.server";
 import { exchangeCodeAndSaveConnection } from "@/lib/gmail/connect.server";
 import {
   applyGmailConnectionDefaults,
@@ -19,10 +19,9 @@ import {
 import { RpcDomainError } from "@/lib/api/errors";
 
 export async function POST(request: Request) {
-  const session = await readSession(request);
-  if (!session) {
-    return Response.json({ error: "未登录" }, { status: 401 });
-  }
+  const guard = await requireVerifiedActiveSession(request, { isWrite: true });
+  if (!guard.ok) return guard.response;
+  const session = guard.session;
 
   let body: { serverAuthCode?: string; defaultHolderId?: string; displayLabel?: string };
   try {
@@ -45,7 +44,7 @@ export async function POST(request: Request) {
       : null;
 
   try {
-    if (defaultHolderId && session.role === "member") {
+    if (defaultHolderId) {
       const ctx = await buildMemberContext(session);
       assertHolderAccess(defaultHolderId, ctx);
     }

@@ -11,7 +11,7 @@ import { beforeAll, beforeEach, afterEach, describe, expect, it, vi } from "vite
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setDb, setWorkerEnv } from "../db/client";
-import { createOpportunityDb, type SqliteD1 } from "./helpers/sqlite-d1";
+import { createOpportunityDb, type SqliteD1, autoVerifyTestUsers } from "./helpers/sqlite-d1";
 import { encryptToken } from "../gmail/token-crypto";
 import {
   syncUserGmail,
@@ -110,6 +110,7 @@ beforeAll(() => {
 
 beforeEach(async () => {
   db = createOpportunityDb();
+  autoVerifyTestUsers(db);
   setDb(db as unknown as D1Database);
   await seedUser("u1");
   await seedConnection("u1");

@@ -1,6 +1,11 @@
 // APNs operations for the main app Worker, including stale device cleanup.
 import { getDb } from "./db";
-import { broadcastApnsToUser, broadcastSilentSync, type ApnsBroadcastResult } from "./apns-broadcast";
+import {
+  broadcastApnsToUser,
+  broadcastSilentSync,
+  type ApnsBroadcastResult,
+  type ApnsDeviceTarget,
+} from "./apns-broadcast";
 import {
   sendApnsNotification as sendNotification,
   type ApnsConfig,
@@ -39,20 +44,20 @@ export function sendApnsToUser(
   userId: string,
   options: SendPushOptions,
   config: ApnsConfig,
-  prefetchedTokens: string[] | undefined,
+  prefetchedTokens: ApnsDeviceTarget[] | undefined,
   includeOutcomes: true,
 ): Promise<ApnsSummaryWithOutcomes>;
 export function sendApnsToUser(
   userId: string,
   options: SendPushOptions,
   config: ApnsConfig,
-  prefetchedTokens?: string[],
+  prefetchedTokens?: ApnsDeviceTarget[],
 ): Promise<ApnsSummary>;
 export async function sendApnsToUser(
   userId: string,
   options: SendPushOptions,
   config: ApnsConfig,
-  prefetchedTokens?: string[],
+  prefetchedTokens?: ApnsDeviceTarget[],
   includeOutcomes = false,
 ): Promise<ApnsSummary | ApnsSummaryWithOutcomes> {
   const { total, sent, failed, outcomes } = await broadcastApnsToUser(

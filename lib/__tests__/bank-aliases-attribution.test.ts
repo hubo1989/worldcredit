@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createOpportunityDb, type SqliteD1 } from './helpers/sqlite-d1'
+import { createOpportunityDb, type SqliteD1, autoVerifyTestUsers } from './helpers/sqlite-d1'
 import {
   extractSenderDomain,
   inferBankFromSenderEmail,
@@ -84,6 +84,7 @@ describe('resolveBillAttribution & no-last4 auto-commit', () => {
 
   beforeEach(() => {
     sqlite = createOpportunityDb()
+    autoVerifyTestUsers(sqlite);
     db = sqlite as unknown as D1Database
     sqlite.exec(`
       INSERT INTO users (id, email, name, role, password_hash) VALUES ('${USER_ID}', 'owner@example.com', 'Owner', 'admin', 'hash');

@@ -27,12 +27,7 @@ import {
   payablePeriodOf,
   payableToSortCard,
 } from '../utils'
-import {
-  SQLITE_D1_MIGRATIONS_DIR,
-  createOpportunityDb,
-  createSqliteD1,
-  type SqliteD1,
-} from './helpers/sqlite-d1'
+import { SQLITE_D1_MIGRATIONS_DIR, createOpportunityDb, createSqliteD1, type SqliteD1, autoVerifyTestUsers } from './helpers/sqlite-d1'
 
 const fmt = (d: Date) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
@@ -50,6 +45,7 @@ describe('payable cycles (monthly / every_n_months / yearly) & custom categories
 
   function mountDb(): SqliteD1 {
     const db = createOpportunityDb()
+    autoVerifyTestUsers(db);
     openDbs.push(db)
     db.exec(`
       INSERT INTO users (id, email, password_hash) VALUES

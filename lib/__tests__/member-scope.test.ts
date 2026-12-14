@@ -51,8 +51,13 @@ function makeDb(tables: Tables) {
       const run = (args: unknown[]): Row[] => {
         const eq = (a: unknown, b: unknown) => a === b;
         const is = (re: RegExp) => re.test(norm);
-        if (is(/FROM card_holders WHERE auth_user_id = \?/i)) {
-          return tables.card_holders.filter((r) => eq(r.auth_user_id, args[0]));
+        if (is(/FROM card_holders WHERE managed_by = \?/i)) {
+          return tables.card_holders
+            .filter((r) => eq(r.managed_by, args[0]))
+            .map((r) => ({ id: r.id, is_owner: 1, permission: "write" }));
+        }
+        if (is(/FROM sqlite_master/i)) {
+          return [];
         }
         if (is(/SELECT holder_id FROM credit_cards WHERE id = \?/i)) {
           return tables.credit_cards
@@ -103,8 +108,9 @@ function makeDb(tables: Tables) {
 
 const TABLES: Tables = {
   card_holders: [
-    { id: "h-mine", auth_user_id: "u-member" },
-    { id: "h-other", auth_user_id: null },
+    { id: "h-mine", managed_by: "u-member" },
+    { id: "h-admin", managed_by: "u-admin" },
+    { id: "h-other", managed_by: "u-other" },
   ],
   credit_cards: [
     { id: "c-mine", holder_id: "h-mine" },
@@ -222,10 +228,10 @@ describe("bill list guard fails closed", () => {
 });
 
 describe("analytics scoping", () => {
-  it("rewrites an unscoped filter to the member's holder", async () => {
+  it("rewrites an unscoped filter to the user's accessible holder_ids", async () => {
     const filters: Record<string, unknown> = {};
     await applyAnalyticsScope(filters, ctx);
-    expect(filters.holder_id).toBe("h-mine");
+    expect(filters.holder_ids).toEqual(["h-mine"]);
   });
   it("rejects a filter naming another holder", async () => {
     await expect(applyAnalyticsScope({ holder_id: "h-other" }, ctx)).rejects.toBeInstanceOf(
@@ -235,9 +241,11 @@ describe("analytics scoping", () => {
   it("rejects a non-object filter", async () => {
     await expect(applyAnalyticsScope(null, ctx)).rejects.toBeInstanceOf(MemberScopeError);
   });
-  it("requires a holder binding when one cannot be inferred", async () => {
+  it("sets empty holder_ids for a brand-new user with zero holders (no 403 on empty state)", async () => {
     const unbound: MemberContext = { userId: "u-nobody", role: "member", holderIds: [] };
-    await expect(applyAnalyticsScope({}, unbound)).rejects.toBeInstanceOf(MemberScopeError);
+    const filters: Record<string, unknown> = {};
+    await expect(applyAnalyticsScope(filters, unbound)).resolves.toBeUndefined();
+    expect(filters.holder_ids).toEqual([]);
   });
 });
 
@@ -306,26 +314,23 @@ describe("benefit guard against real SQLite", () => {
   });
 });
 
-describe("admin posture", () => {
-  it("resolves admin context without looking up holder bindings", async () => {
-    // Admins skip guards entirely, so buildMemberContext must not need a
-    // holder binding for them; the route only consults it for members.
-    setDb({
-      prepare() {
-        throw new Error("admin path must not query the database");
-      },
-    } as unknown as D1Database);
+describe("admin posture (W1 unified isolation)", () => {
+  it("resolves admin context using the same managed_by scope as member (no admin bypass)", async () => {
     const admin = await buildMemberContext({ id: "u-admin", role: "admin" });
-    expect(admin).toEqual({ userId: "u-admin", role: "admin", holderIds: [] });
+    expect(admin).toEqual({
+      userId: "u-admin",
+      role: "admin",
+      holderIds: ["h-admin"],
+      ownedHolderIds: ["h-admin"],
+      writableHolderIds: ["h-admin"],
+    });
   });
 
-  it("the RPC route only runs memberGuard for members", () => {
-    // Source-level invariant: the admin bypass lives in the shared RPC
-    // dispatcher called by the route, so every guard can assume a member context.
+  it("the RPC dispatcher runs memberGuard for ALL non-admin RPCs regardless of caller role", () => {
     const route = readFileSync(join(ROOT, "app/api/rpc/[module]/[fn]/route.ts"), "utf8");
     const dispatch = readFileSync(join(ROOT, "lib/api/rpc-dispatch.ts"), "utf8");
     expect(route).toContain("dispatchRpc(module, fn, body.args, session)");
-    expect(dispatch).toMatch(/if \(session\.role === ['"]member['"]\)/);
+    expect(dispatch).toMatch(/if \(!entry\.admin\)/);
     expect(dispatch).toMatch(/entry\.admin && session\.role !== ['"]admin['"]/);
   });
 });

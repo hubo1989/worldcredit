@@ -49,6 +49,8 @@ export interface AnalyticsFilters {
   from_month?: string  // YYYY-MM
   to_month?: string
   holder_id?: string
+  /** 服务端守卫注入的当前用户可访问持卡人集合（严禁由无 WHERE 全表查询兜底）。 */
+  holder_ids?: string[]
   bank_name?: string
   card_id?: string
   /** 折算目标币种（来自用户偏好 display_config.default_currency），缺省回落 CNY。 */
@@ -176,7 +178,12 @@ async function getFilteredCardIds(filters: AnalyticsFilters): Promise<string[]> 
   if (filters.card_id) return [filters.card_id]
   const conditions: string[] = []
   const params: unknown[] = []
-  if (filters.holder_id) {
+  if (Array.isArray(filters.holder_ids)) {
+    if (filters.holder_ids.length === 0) return []
+    const placeholders = filters.holder_ids.map(() => '?').join(',')
+    conditions.push(`cc.holder_id IN (${placeholders})`)
+    params.push(...filters.holder_ids)
+  } else if (filters.holder_id) {
     conditions.push('cc.holder_id = ?')
     params.push(filters.holder_id)
   }
@@ -868,6 +875,7 @@ export async function getCashflowForecast(
 
   const analyticsFilters: AnalyticsFilters = {
     holder_id: filters.holder_id,
+    holder_ids: (filters as AnalyticsFilters).holder_ids,
     card_id: filters.card_id,
     display_currency: displayCurrency,
   }
@@ -902,21 +910,15 @@ export async function getCashflowForecast(
             WHERE ip.card_id IN (${placeholders}) AND ip.status = 'active'`,
       params: chunk,
     })),
-    query<PayableRow>(
-      `SELECT * FROM recurring_payables
-       WHERE is_active = 1
-         AND (
-           (? IS NOT NULL AND (holder_id = ? OR (created_by = ? AND holder_id IS NULL)))
-           OR (? IS NULL AND created_by = ?)
-         )`,
-      [
-        filters.holder_id ?? null,
-        filters.holder_id ?? null,
-        scopedUserId,
-        filters.holder_id ?? null,
-        scopedUserId,
-      ],
-    ),
+    scopedUserId
+      ? query<PayableRow>(
+          `SELECT * FROM recurring_payables
+           WHERE is_active = 1
+             AND created_by = ?
+             AND (? IS NULL OR holder_id = ? OR holder_id IS NULL)`,
+          [scopedUserId, filters.holder_id ?? null, filters.holder_id ?? null],
+        )
+      : Promise.resolve({ data: [] as PayableRow[], error: null }),
   ])
   if (paymentsResult.error) throw new Error(paymentsResult.error.message)
   if (installmentsResult.error) throw new Error(installmentsResult.error.message)

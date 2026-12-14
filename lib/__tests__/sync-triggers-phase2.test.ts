@@ -102,9 +102,9 @@ describe('Phase 2 D1 migrations', () => {
     try {
       const since = cursor()
       db.exec(sql(syncMigration))
-      const pull = async (email: string, from: number) => {
+      const pull = async (userId: string, email: string, from: number, role: 'admin' | 'member' = 'admin') => {
         const token = await createSessionValue({
-          id: users.adminA, email, name: null, role: 'admin', created_at: NOW,
+          id: userId, email, name: null, role, created_at: NOW,
         })
         const response = await syncPull(new Request('https://app.all-bill.com/api/sync/pull', {
           method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ cursor: from }),
@@ -112,22 +112,28 @@ describe('Phase 2 D1 migrations', () => {
         expect(response.status).toBe(200)
         return response.json() as Promise<{ cursor: number; changes: unknown[] }>
       }
-      const admin = await pull('hubo1989@gmail.com', since)
+      const admin = await pull(users.adminA, 'hubo1989@gmail.com', since, 'admin')
       expect(admin.changes).toEqual(expect.arrayContaining([
         expect.objectContaining({ tbl: 'opportunity_accounts', row_id: accounts.self, op: 'upsert' }),
         expect.objectContaining({
           tbl: 'opportunity_user_states', row_id: JSON.stringify([users.adminA, accounts.self]), op: 'upsert',
         }),
       ]))
-      const member = await pull('demoted@example.test', since)
-      expect(member.changes).toContainEqual({ tbl: 'opportunity_accounts', row_id: accounts.self, op: 'delete' })
-      expect(member.cursor).toBeGreaterThan(since)
+      const other = await pull(users.adminB, 'other@example.test', since, 'member')
+      // W1: adminB must never see adminA's private opportunity_accounts row
+      expect(
+        other.changes.some((c) => {
+          const item = c as { tbl?: string; row_id?: string }
+          return item.tbl === 'opportunity_accounts' && item.row_id === accounts.self
+        }),
+      ).toBe(false)
+      expect(other.cursor).toBeGreaterThan(since)
 
-      db.raw.prepare('UPDATE card_holders SET created_by = ?, managed_by = ?, auth_user_id = ? WHERE id = ?')
-        .run(users.adminB, users.adminB, users.adminA, holders.self)
-      expect((await pull('hubo1989@gmail.com', admin.cursor)).changes)
+      db.raw.prepare('UPDATE card_holders SET created_by = ?, managed_by = ?, auth_user_id = NULL WHERE id = ?')
+        .run(users.adminB, users.adminB, holders.self)
+      expect((await pull(users.adminA, 'hubo1989@gmail.com', admin.cursor, 'admin')).changes)
         .toContainEqual({ tbl: 'opportunity_accounts', row_id: accounts.self, op: 'delete' })
-      expect((await pull('demoted@example.test', member.cursor)).changes).toEqual(expect.arrayContaining([
+      expect((await pull(users.adminB, 'other@example.test', other.cursor, 'member')).changes).toEqual(expect.arrayContaining([
         expect.objectContaining({ tbl: 'opportunity_accounts', row_id: accounts.self, op: 'upsert' }),
       ]))
     } finally {

@@ -2,6 +2,7 @@
 
 import { query, execute, uuid, now } from '../db'
 import type { Promo } from '../types'
+import { buildHolderScopeSql } from './member-scope'
 
 export interface PromosWithBanks {
   promos: Promo[]
@@ -32,17 +33,18 @@ export async function getPromosWithBanks(userId?: string, nowOn?: string): Promi
 
   let userBanks: string[] = []
   if (userId) {
+    const scope = await buildHolderScopeSql('ch', userId)
     const { data: bankRows, error: banksError } = await query<{ bank_name: string }>(
       `SELECT DISTINCT cp.bank_name AS bank_name
        FROM card_holders ch
        JOIN credit_cards cc ON cc.holder_id = ch.id
        JOIN card_products cp ON cp.id = cc.card_product_id
-       WHERE (ch.created_by = ? OR ch.auth_user_id = ?)
+       WHERE ${scope.sql}
          AND cc.status = 'active'
          AND cc.card_type = 'credit'
          AND cp.bank_name IS NOT NULL AND cp.bank_name != ''
        ORDER BY cp.bank_name`,
-      [userId, userId]
+      scope.params
     )
     if (banksError) throw new Error(banksError.message)
     userBanks = Array.from(new Set((bankRows || []).map((r) => r.bank_name.trim()).filter(Boolean)))

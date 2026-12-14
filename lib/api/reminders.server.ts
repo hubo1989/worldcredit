@@ -5,6 +5,7 @@
 
 import { query, queryOne, execute, uuid } from '../db'
 import { getLoanNextDueDate } from '../utils'
+import { buildHolderScopeSql } from './member-scope'
 
 export interface DueBillRow {
   id: string
@@ -25,6 +26,8 @@ export async function getDueBillsForReminders(
   todayStr: string,
   maxStr: string
 ): Promise<DueBillRow[]> {
+  if (!userId) return []
+  const scope = await buildHolderScopeSql('ch', userId)
   const { data, error } = await query<DueBillRow>(
     `SELECT b.id, b.due_date, b.bill_amount, b.card_id,
             cc.card_product_id, cc.name_override, cp.bank_name, cp.card_name, cp.currency
@@ -32,9 +35,9 @@ export async function getDueBillsForReminders(
      JOIN credit_cards cc ON b.card_id = cc.id
      JOIN card_holders ch ON cc.holder_id = ch.id
      LEFT JOIN card_products cp ON cc.card_product_id = cp.id
-     WHERE (ch.created_by = ? OR ch.auth_user_id = ?) AND b.status IN ('unpaid', 'partial', 'overdue')
+     WHERE ${scope.sql} AND b.status IN ('unpaid', 'partial', 'overdue')
        AND b.due_date >= ? AND b.due_date <= ?`,
-    [userId, userId, todayStr, maxStr]
+    [...scope.params, todayStr, maxStr]
   )
   if (error) throw new Error(error.message)
   return data || []
@@ -72,12 +75,17 @@ export interface ActiveLoanCard {
   name_override: string | null
 }
 
-export async function getActiveLoanCards(): Promise<ActiveLoanCard[]> {
+export async function getActiveLoanCards(userId?: string): Promise<ActiveLoanCard[]> {
+  if (!userId) return []
+  const scope = await buildHolderScopeSql('ch', userId)
   const { data, error } = await query<ActiveLoanCard>(
     `SELECT cc.id, cc.holder_id, cc.card_product_id, cc.loan_due_day,
             cc.name_override, cp.bank_name, cp.card_name, cp.currency
-     FROM credit_cards cc LEFT JOIN card_products cp ON cc.card_product_id = cp.id
-     WHERE cc.card_type = 'loan' AND cc.status = 'active'`
+     FROM credit_cards cc
+     JOIN card_holders ch ON cc.holder_id = ch.id
+     LEFT JOIN card_products cp ON cc.card_product_id = cp.id
+     WHERE ${scope.sql} AND cc.card_type = 'loan' AND cc.status = 'active'`,
+    scope.params,
   )
   if (error) throw new Error(error.message)
   return data || []

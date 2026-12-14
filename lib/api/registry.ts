@@ -43,25 +43,36 @@ import { getTodayAvailableCount } from '../opportunities/queries.server'
 import * as pushServer from './push.server'
 import * as remindersServer from './reminders.server'
 import * as syncGmailServer from './sync-gmail.server'
+import { RpcDomainError } from './errors'
 import {
   applyAnalyticsScope,
   assertAccountAccess,
   assertBenefitAccess,
   assertBillAccess,
-  assertBillListAccess,
   assertCardAccess,
+  assertCatalogAccess,
   assertDraftAccess,
   assertDraftsAccess,
   assertInstallmentAccess,
+  assertWritableAccountAccess,
+  assertWritableAttachmentAccessById,
+  assertWritableBillItemAccess,
+  assertWritableInstallmentAccess,
+  assertWritableBillListAccess,
   assertHolderAccess,
   assertHolderIdsAccess,
   assertLedgerAccess,
+  assertOwnedHolderAccess,
   assertRecordAccess,
   assertPayableAccess,
+  assertWritableBillAccess,
+  assertWritableCardAccess,
+  assertWritableHolderAccess,
   filterCardsByHolder,
   filterHolders,
   guardFamilyExport,
   guardRecommendationScope,
+  memberAssert,
   MemberScopeError,
   type MemberContext,
 } from './member-scope'
@@ -87,8 +98,16 @@ type Guard = NonNullable<RpcEntry['memberGuard']>
 
 // Shorthand guards keeping the table below readable.
 const guardHolder = (index: number): Guard => async (args, ctx) => assertHolderAccess(args[index], ctx)
+const guardOwnedHolder = (index: number): Guard => async (args, ctx) => assertOwnedHolderAccess(args[index], ctx)
+const guardWritableHolder = (index: number): Guard => async (args, ctx) => assertWritableHolderAccess(args[index], ctx)
 const guardCard = (index: number): Guard => async (args, ctx) => assertCardAccess(args[index], ctx)
+const guardWritableCard = (index: number): Guard => async (args, ctx) => assertWritableCardAccess(args[index], ctx)
 const guardBill = (index: number): Guard => async (args, ctx) => assertBillAccess(args[index], ctx)
+const guardWritableBill = (index: number): Guard => async (args, ctx) => assertWritableBillAccess(args[index], ctx)
+const guardAnalytics = (): Guard => async (args, ctx) => {
+  if (args[0] === undefined || args[0] === null) args[0] = {}
+  await applyAnalyticsScope(args[0], ctx)
+}
 const guardObjField =
   (index: number, field: string, check: (value: unknown, ctx: MemberContext) => Promise<void>): Guard =>
   async (args, ctx) => {
@@ -132,15 +151,33 @@ export const RPC_REGISTRY: Record<string, Record<string, RpcEntry>> = {
     deleteBenefit: { impl: adminServer.deleteBenefit, admin: true },
     getSystemSettings: { impl: adminServer.getSystemSettings, admin: true },
     updateSystemSettings: { impl: adminServer.updateSystemSettings, admin: true },
-    getEmailParseLogs: { impl: adminServer.getEmailParseLogs, admin: true },
-    getEmailParseLogHolders: { impl: adminServer.getEmailParseLogHolders, admin: true },
-    discardEmailParseLog: { impl: adminServer.discardEmailParseLog, admin: true },
-    createCardFromEmailParseLog: { impl: adminServer.createCardFromEmailParseLog, admin: true },
+    getEmailParseLogs: { impl: adminServer.getEmailParseLogs, admin: true, bindUser: 1 },
+    getEmailParseLogHolders: { impl: adminServer.getEmailParseLogHolders, admin: true, bindUser: 1 },
+    discardEmailParseLog: { impl: adminServer.discardEmailParseLog, admin: true, bindUser: 1 },
+    createCardFromEmailParseLog: { impl: adminServer.createCardFromEmailParseLog, admin: true, bindUser: 1 },
     // 方向 4：AI 生成卡产品结构化规则草稿（只预览，写库由 updateCardProduct 人工确认）
     previewCardProductRules: { impl: aiServer.aiPreviewCardProductRules, admin: true },
   },
   ai: {
-    aiComplete: { impl: aiServer.aiComplete },
+    aiComplete: {
+      impl: aiServer.aiComplete,
+      bindUser: 1,
+      memberGuard: async (args, ctx) => {
+        const req = args[0] as { type?: unknown } | undefined | null
+        if (!req || typeof req !== 'object' || Array.isArray(req)) {
+          throw new MemberScopeError('缺少 AI 补全请求参数')
+        }
+        if (req.type === 'bank' || req.type === 'card_product') {
+          if (ctx.role !== 'admin') {
+            throw new MemberScopeError('仅管理员可使用平台目录 AI 补全')
+          }
+          return
+        }
+        if (req.type !== 'bill_text' && req.type !== 'card_text') {
+          throw new MemberScopeError('不支持的 AI 补全类型')
+        }
+      },
+    },
     // 后台「按真实内容补全」：抓官网页面为证。只写 /tmp 无关，会读外网但绝不写库
     // （写库由调用方在界面上确认后走 admin.updateBank）。仅管理员可用。
     enrichBankFromWeb: { impl: aiServer.enrichBankFromWeb, admin: true },
@@ -155,35 +192,34 @@ export const RPC_REGISTRY: Record<string, Record<string, RpcEntry>> = {
     mergeCardsIntoAccount: {
       impl: accountsServer.mergeCardsIntoAccount,
       memberGuard: async (args, ctx) => {
-        await assertAccountAccess(args[0], ctx);
-        const cardIds = args[1] as string[];
-        if (Array.isArray(cardIds)) {
-          for (const cid of cardIds) {
-            await assertCardAccess(cid, ctx);
-          }
+        await assertWritableAccountAccess(args[0], ctx);
+        const cardIds = args[1];
+        memberAssert(Array.isArray(cardIds) && cardIds.length > 0, '参数必须是卡片 ID 数组');
+        for (const cid of cardIds as unknown[]) {
+          await assertWritableCardAccess(cid, ctx);
         }
       },
     },
     splitCardFromAccount: {
       impl: accountsServer.splitCardFromAccount,
-      memberGuard: async (args, ctx) => assertCardAccess(args[0], ctx),
+      memberGuard: async (args, ctx) => assertWritableCardAccess(args[0], ctx),
     },
     updateCreditAccount: {
       impl: accountsServer.updateCreditAccount,
-      memberGuard: async (args, ctx) => assertAccountAccess(args[0], ctx),
+      memberGuard: async (args, ctx) => assertWritableAccountAccess(args[0], ctx),
     },
   },
   analytics: {
-    getAnalyticsSummary: { impl: analyticsServer.getAnalyticsSummary, memberGuard: (args, ctx) => applyAnalyticsScope(args[0], ctx) },
-    getMonthlyDebtTrend: { impl: analyticsServer.getMonthlyDebtTrend, memberGuard: (args, ctx) => applyAnalyticsScope(args[0], ctx) },
-    getCategoryBreakdown: { impl: analyticsServer.getCategoryBreakdown, memberGuard: (args, ctx) => applyAnalyticsScope(args[0], ctx) },
-    getCategoryBreakdownReport: { impl: analyticsServer.getCategoryBreakdownReport, memberGuard: (args, ctx) => applyAnalyticsScope(args[0], ctx) },
-    getCategoryDrilldownItems: { impl: analyticsServer.getCategoryDrilldownItems, memberGuard: (args, ctx) => applyAnalyticsScope(args[0], ctx) },
+    getAnalyticsSummary: { impl: analyticsServer.getAnalyticsSummary, memberGuard: guardAnalytics() },
+    getMonthlyDebtTrend: { impl: analyticsServer.getMonthlyDebtTrend, memberGuard: guardAnalytics() },
+    getCategoryBreakdown: { impl: analyticsServer.getCategoryBreakdown, memberGuard: guardAnalytics() },
+    getCategoryBreakdownReport: { impl: analyticsServer.getCategoryBreakdownReport, memberGuard: guardAnalytics() },
+    getCategoryDrilldownItems: { impl: analyticsServer.getCategoryDrilldownItems, memberGuard: guardAnalytics() },
     // 现金流预测：第 2 个参数由 bindUser 注入会话用户 id（固定支出隐私过滤依赖它）。
     getCashflowForecast: {
       impl: analyticsServer.getCashflowForecast,
       bindUser: 1,
-      memberGuard: (args, ctx) => applyAnalyticsScope(args[0], ctx),
+      memberGuard: guardAnalytics(),
     },
     getAnalyticsByHolder: { impl: analyticsServer.getAnalyticsByHolder, memberGuard: guardHolder(0) },
   },
@@ -198,23 +234,23 @@ export const RPC_REGISTRY: Record<string, Record<string, RpcEntry>> = {
     },
     createInstallmentPlan: {
       impl: installmentsServer.createInstallmentPlan,
-      memberGuard: guardObjField(0, 'card_id', assertCardAccess),
+      memberGuard: guardObjField(0, 'card_id', assertWritableCardAccess),
     },
     updateInstallmentPlan: {
       impl: installmentsServer.updateInstallmentPlan,
-      memberGuard: async (args, ctx) => assertInstallmentAccess(args[0], ctx),
+      memberGuard: async (args, ctx) => assertWritableInstallmentAccess(args[0], ctx),
     },
     advanceInstallmentPeriod: {
       impl: installmentsServer.advanceInstallmentPeriod,
-      memberGuard: async (args, ctx) => assertInstallmentAccess(args[0], ctx),
+      memberGuard: async (args, ctx) => assertWritableInstallmentAccess(args[0], ctx),
     },
     settleInstallmentEarly: {
       impl: installmentsServer.settleInstallmentEarly,
-      memberGuard: async (args, ctx) => assertInstallmentAccess(args[0], ctx),
+      memberGuard: async (args, ctx) => assertWritableInstallmentAccess(args[0], ctx),
     },
     deleteInstallmentPlan: {
       impl: installmentsServer.deleteInstallmentPlan,
-      memberGuard: async (args, ctx) => assertInstallmentAccess(args[0], ctx),
+      memberGuard: async (args, ctx) => assertWritableInstallmentAccess(args[0], ctx),
     },
     getInstallmentSchedule: {
       impl: installmentsServer.getInstallmentSchedule,
@@ -244,7 +280,7 @@ export const RPC_REGISTRY: Record<string, Record<string, RpcEntry>> = {
       memberGuard: async (args, ctx) => {
         const obj = args[0] as Record<string, unknown> | undefined | null
         if (!obj || typeof obj !== 'object') throw new MemberScopeError('参数缺少附件信息')
-        await assertRecordAccess(obj.record_type, obj.record_id, ctx)
+        await assertWritableAttachmentAccessById(obj.id, ctx)
       },
     },
   },
@@ -259,7 +295,16 @@ export const RPC_REGISTRY: Record<string, Record<string, RpcEntry>> = {
   billDrafts: {
     // HUB-156（HUB-154 §3.3）：统一账单导入草稿箱。
     // 约定：bindUser 的位置 = impl 收到 userId 的参数位；客户端永远不传 userId。
-    createBillImportDraft: { impl: billDraftsServer.createBillImportDraft, bindField: { arg: 0, field: "created_by" }, memberGuard: guardObjField(0, "card_id", async (cardId, ctx) => { if (cardId) await assertCardAccess(cardId, ctx) }) },
+    createBillImportDraft: {
+      impl: billDraftsServer.createBillImportDraft,
+      bindField: { arg: 0, field: "created_by" },
+      memberGuard: async (args, ctx) => {
+        const obj = args[0] as { card_id?: unknown; holder_id?: unknown } | undefined | null
+        if (!obj || typeof obj !== 'object') throw new MemberScopeError('参数缺少必需对象')
+        if (obj.card_id) await assertWritableCardAccess(obj.card_id, ctx)
+        if (obj.holder_id) assertWritableHolderAccess(obj.holder_id, ctx)
+      },
+    },
     importAndParseBill: {
       impl: billDraftsServer.importAndParseBill,
       // 附件二进制走 /api/attachments/upload，RPC 只收 attachment_ids + 元数据。
@@ -267,8 +312,8 @@ export const RPC_REGISTRY: Record<string, Record<string, RpcEntry>> = {
       memberGuard: async (args, ctx) => {
         const input = args[0] as { card_id?: string | null; holder_id?: string | null } | undefined
         if (!input || typeof input !== 'object') throw new MemberScopeError('参数缺少必需对象')
-        if (input.card_id) await assertCardAccess(input.card_id, ctx)
-        if (input.holder_id) assertHolderAccess(input.holder_id, ctx)
+        if (input.card_id) await assertWritableCardAccess(input.card_id, ctx)
+        if (input.holder_id) assertWritableHolderAccess(input.holder_id, ctx)
       },
     },
     unlockEncryptedDraft: {
@@ -277,7 +322,7 @@ export const RPC_REGISTRY: Record<string, Record<string, RpcEntry>> = {
       memberGuard: async (args, ctx) => {
         await assertDraftAccess(args[0], ctx)
         const input = args[1] as { vault_holder_id?: string | null } | undefined
-        if (input?.vault_holder_id) assertHolderAccess(input.vault_holder_id, ctx)
+        if (input?.vault_holder_id) assertWritableHolderAccess(input.vault_holder_id, ctx)
       },
     },
     retryParseDraft: {
@@ -302,9 +347,9 @@ export const RPC_REGISTRY: Record<string, Record<string, RpcEntry>> = {
           patch?: { card_id?: string | null; holder_id?: string | null }
         } | undefined
         const quickHolder = opts?.quick_create_card?.holder_id
-        if (quickHolder) assertHolderAccess(quickHolder, ctx)
-        if (opts?.patch?.card_id) await assertCardAccess(opts.patch.card_id, ctx)
-        if (opts?.patch?.holder_id) assertHolderAccess(opts.patch.holder_id, ctx)
+        if (quickHolder) assertWritableHolderAccess(quickHolder, ctx)
+        if (opts?.patch?.card_id) await assertWritableCardAccess(opts.patch.card_id, ctx)
+        if (opts?.patch?.holder_id) assertWritableHolderAccess(opts.patch.holder_id, ctx)
       },
     },
     discardBillImportDraft: {
@@ -336,8 +381,8 @@ export const RPC_REGISTRY: Record<string, Record<string, RpcEntry>> = {
         // member 只能把草稿改绑到自己有权的卡/持卡人
         await assertDraftAccess(args[0], ctx)
         const updates = args[1] as { card_id?: string; holder_id?: string | null } | undefined
-        if (updates?.card_id) await assertCardAccess(updates.card_id, ctx)
-        if (updates?.holder_id) assertHolderAccess(updates.holder_id, ctx)
+        if (updates?.card_id) await assertWritableCardAccess(updates.card_id, ctx)
+        if (updates?.holder_id) assertWritableHolderAccess(updates.holder_id, ctx)
       },
     },
   },
@@ -348,7 +393,7 @@ export const RPC_REGISTRY: Record<string, Record<string, RpcEntry>> = {
       bindUser: 1,
       memberGuard: async (args, ctx) => {
         const input = args[0] as { target_card_id?: string | null } | undefined
-        if (input?.target_card_id) await assertCardAccess(input.target_card_id, ctx)
+        if (input?.target_card_id) await assertWritableCardAccess(input.target_card_id, ctx)
       },
     },
     deleteEmailRecognitionRule: { impl: emailRulesServer.deleteEmailRecognitionRule, bindUser: 1 },
@@ -361,7 +406,7 @@ export const RPC_REGISTRY: Record<string, Record<string, RpcEntry>> = {
       impl: passwordVaultServer.createPasswordRule,
       bindField: { arg: 0, field: 'user_id' },
       memberGuard: guardObjField(0, 'holder_id', async (holderId, ctx) => {
-        if (holderId) assertHolderAccess(holderId, ctx)
+        if (holderId) assertWritableHolderAccess(holderId, ctx)
       }),
     },
     updatePasswordRule: {
@@ -369,7 +414,7 @@ export const RPC_REGISTRY: Record<string, Record<string, RpcEntry>> = {
       bindUser: 2,
       memberGuard: async (args, ctx) => {
         const input = args[1] as { holder_id?: string | null } | undefined
-        if (input?.holder_id) assertHolderAccess(input.holder_id, ctx)
+        if (input?.holder_id) assertWritableHolderAccess(input.holder_id, ctx)
       },
     },
     deletePasswordRule: { impl: passwordVaultServer.deletePasswordRule, bindUser: 1 },
@@ -404,11 +449,11 @@ export const RPC_REGISTRY: Record<string, Record<string, RpcEntry>> = {
   },
   billItems: {
     getBillItems: { impl: billItemsServer.getBillItems, memberGuard: guardBill(0) },
-    createBillItem: { impl: billItemsServer.createBillItem, bindField: { arg: 0, field: 'user_id' }, memberGuard: guardObjField(0, 'bill_id', assertBillAccess) },
-    updateBillItem: { impl: billItemsServer.updateBillItem, bindField: { arg: 1, field: 'user_id' }, memberGuard: (args, ctx) => billItemsServer.assertBillItemAccess(args[0], ctx) },
-    deleteBillItem: { impl: billItemsServer.deleteBillItem, memberGuard: (args, ctx) => billItemsServer.assertBillItemAccess(args[0], ctx) },
-    batchImportBillItems: { impl: billItemsServer.batchImportBillItems, bindField: { arg: 0, field: 'user_id' }, memberGuard: guardObjField(0, 'bill_id', assertBillAccess) },
-    clearBillItems: { impl: billItemsServer.clearBillItems, memberGuard: guardBill(0) },
+    createBillItem: { impl: billItemsServer.createBillItem, bindField: { arg: 0, field: 'user_id' }, memberGuard: guardObjField(0, 'bill_id', assertWritableBillAccess) },
+    updateBillItem: { impl: billItemsServer.updateBillItem, bindField: { arg: 1, field: 'user_id' }, memberGuard: (args, ctx) => assertWritableBillItemAccess(args[0], ctx) },
+    deleteBillItem: { impl: billItemsServer.deleteBillItem, memberGuard: (args, ctx) => assertWritableBillItemAccess(args[0], ctx) },
+    batchImportBillItems: { impl: billItemsServer.batchImportBillItems, bindField: { arg: 0, field: 'user_id' }, memberGuard: guardObjField(0, 'bill_id', assertWritableBillAccess) },
+    clearBillItems: { impl: billItemsServer.clearBillItems, memberGuard: guardWritableBill(0) },
     getMerchantCategoryRules: { impl: billItemsServer.getMerchantCategoryRules, bindUser: 0 },
   },
 
@@ -420,43 +465,90 @@ export const RPC_REGISTRY: Record<string, Record<string, RpcEntry>> = {
     getPaymentTotal: { impl: billsServer.getPaymentTotal, memberGuard: guardBill(0) },
     getBillByCardMonth: { impl: billsServer.getBillByCardMonth, memberGuard: guardCard(0) },
     getBillsByHolder: { impl: billsServer.getBillsByHolder, memberGuard: guardHolder(0) },
-    createBill: { impl: billsServer.createBill, bindField: { arg: 0, field: "created_by" }, memberGuard: guardObjField(0, "card_id", assertCardAccess) },
-    updateBill: { impl: billsServer.updateBill, memberGuard: guardBill(0) },
-    updateBillStatus: { impl: billsServer.updateBillStatus, memberGuard: guardBill(0) },
-    setBillAmountOverride: { impl: billsServer.setBillAmountOverride, memberGuard: guardBill(0) },
-    setCardManualBillAmount: { impl: billsServer.setCardManualBillAmount, memberGuard: guardCard(0) },
-    createPayment: { impl: billsServer.createPayment, memberGuard: guardObjField(0, "bill_id", assertBillAccess) },
-    recordPayment: { impl: billsServer.recordPayment, memberGuard: guardObjField(0, "bill_id", assertBillAccess) },
-    markBillAsPaid: { impl: billsServer.markBillAsPaid, memberGuard: guardBill(0) },
-    markAllOverdueBillsAsPaid: { impl: billsServer.markAllOverdueBillsAsPaid, bindUser: 0, memberGuard: (args, ctx) => assertBillListAccess(args[1], ctx) },
-    updateBillFields: { impl: billsServer.updateBillFields, memberGuard: guardBill(0) },
-    clearOverride: { impl: billsServer.clearOverride, memberGuard: guardBill(0) },
+    createBill: { impl: billsServer.createBill, bindField: { arg: 0, field: "created_by" }, memberGuard: guardObjField(0, "card_id", assertWritableCardAccess) },
+    updateBill: {
+      impl: billsServer.updateBill,
+      memberGuard: async (args, ctx) => {
+        await assertWritableBillAccess(args[0], ctx)
+        const patch = args[1] as { card_id?: unknown } | undefined | null
+        if (patch && typeof patch === 'object' && patch.card_id) {
+          await assertWritableCardAccess(patch.card_id, ctx)
+        }
+      },
+    },
+    updateBillStatus: { impl: billsServer.updateBillStatus, memberGuard: guardWritableBill(0) },
+    setBillAmountOverride: {
+      impl: billsServer.setBillAmountOverride,
+      memberGuard: async (args, ctx) => {
+        if (typeof args[0] !== 'string' || !args[0].trim()) {
+          throw new RpcDomainError('VALIDATION_FAILED', '账单 ID 不能为空')
+        }
+        await assertWritableBillAccess(args[0], ctx)
+      },
+    },
+    setCardManualBillAmount: { impl: billsServer.setCardManualBillAmount, memberGuard: guardWritableCard(0) },
+    createPayment: { impl: billsServer.createPayment, memberGuard: guardObjField(0, "bill_id", assertWritableBillAccess) },
+    recordPayment: {
+      impl: billsServer.recordPayment,
+      memberGuard: async (args, ctx) => {
+        const obj = args[0] as { bill_id?: unknown } | undefined | null
+        if (!obj || typeof obj !== 'object' || Array.isArray(obj) || typeof obj.bill_id !== 'string' || !obj.bill_id.trim()) {
+          throw new RpcDomainError('VALIDATION_FAILED', '缺少有效的账单 ID')
+        }
+        await assertWritableBillAccess(obj.bill_id, ctx)
+      },
+    },
+    markBillAsPaid: { impl: billsServer.markBillAsPaid, memberGuard: guardWritableBill(0) },
+    markAllOverdueBillsAsPaid: { impl: billsServer.markAllOverdueBillsAsPaid, bindUser: 0, memberGuard: (args, ctx) => assertWritableBillListAccess(args[1], ctx) },
+    updateBillFields: { impl: billsServer.updateBillFields, memberGuard: guardWritableBill(0) },
+    clearOverride: { impl: billsServer.clearOverride, memberGuard: guardWritableBill(0) },
     updateBillStatusChecked: {
       impl: (billId: string) => billsServer.updateBillStatusChecked(billId),
-      memberGuard: guardBill(0),
+      memberGuard: guardWritableBill(0),
     },
-    deleteBill: { impl: billsServer.deleteBill, admin: true },
+    deleteBill: { impl: billsServer.deleteBill, memberGuard: guardWritableBill(0) },
     supplementMissingBill: {
       impl: billsServer.supplementMissingBill,
       bindField: { arg: 0, field: 'user_id' },
-      memberGuard: guardObjField(0, 'card_id', assertCardAccess),
+      memberGuard: guardObjField(0, 'card_id', assertWritableCardAccess),
     },
   },
   payments: {
     // 还款记录编辑（spec 13 §6.1/§6.2）：成员经 payment -> bill -> card -> holder
     // 归属链校验；更新/删除后 impl 内部重算所属账单状态。
-    updatePayment: { impl: paymentsServer.updatePayment, memberGuard: (args, ctx) => paymentsServer.assertPaymentAccess(args[0], ctx) },
-    deletePayment: { impl: paymentsServer.deletePayment, memberGuard: (args, ctx) => paymentsServer.assertPaymentAccess(args[0], ctx) },
+    updatePayment: { impl: paymentsServer.updatePayment, memberGuard: (args, ctx) => paymentsServer.assertWritablePaymentAccess(args[0], ctx) },
+    deletePayment: { impl: paymentsServer.deletePayment, memberGuard: (args, ctx) => paymentsServer.assertWritablePaymentAccess(args[0], ctx) },
   },
   cards: {
     getCardsByHolder: { impl: cardsServer.getCardsByHolder, memberGuard: guardHolder(0) },
-    getCardHolders: { impl: cardsServer.getCardHolders, memberFilter: (data, ctx) => filterHolders(data as { id: string }[], ctx) },
-    getCardProducts: { impl: cardsServer.getCardProducts },
-    getAllCardsWithProduct: { impl: cardsServer.getAllCardsWithProduct, memberFilter: (data, ctx) => filterCardsByHolder(data as { holder_id?: string }[], ctx) },
+    getCardHolders: { impl: cardsServer.getCardHolders, bindUser: 0, memberFilter: (data, ctx) => filterHolders(data as { id: string }[], ctx) },
+    getCardProducts: { impl: cardsServer.getCardProducts, bindUser: 0 },
+    getAllCardsWithProduct: { impl: cardsServer.getAllCardsWithProduct, bindUser: 0, memberFilter: (data, ctx) => filterCardsByHolder(data as { holder_id?: string }[], ctx) },
     getCardsBasicByHolders: { impl: cardsServer.getCardsBasicByHolders, memberGuard: async (args, ctx) => assertHolderIdsAccess(args[0], ctx) },
     getCardDetail: { impl: cardsServer.getCardDetail, prependActor: true, memberGuard: guardCard(0) },
-    createCard: { impl: cardsServer.createCard, memberGuard: guardObjField(0, "holder_id", async (holderId, ctx) => assertHolderAccess(holderId, ctx)) },
-    updateCard: { impl: cardsServer.updateCard, memberGuard: guardCard(0) },
+    createCard: {
+      impl: cardsServer.createCard,
+      memberGuard: async (args, ctx) => {
+        const obj = args[0] as Record<string, unknown> | undefined | null
+        if (!obj || typeof obj !== 'object') throw new MemberScopeError('参数缺少必需对象')
+        assertWritableHolderAccess(obj.holder_id, ctx)
+        await assertCatalogAccess({ bankId: obj.bank_id, cardProductId: obj.card_product_id }, ctx.userId)
+      },
+    },
+    updateCard: {
+      impl: cardsServer.updateCard,
+      memberGuard: async (args, ctx) => {
+        await assertWritableCardAccess(args[0], ctx)
+        const patch = args[1] as Record<string, unknown> | undefined | null
+        if (patch && typeof patch === 'object') {
+          if (patch.holder_id !== undefined && patch.holder_id !== null && patch.holder_id !== '') {
+            assertWritableHolderAccess(patch.holder_id, ctx)
+          }
+          await assertCatalogAccess({ bankId: patch.bank_id, cardProductId: patch.card_product_id }, ctx.userId)
+        }
+      },
+    },
+    deleteCard: { impl: cardsServer.deleteCard, memberGuard: guardWritableCard(0) },
     updateCardHolder: { impl: cardsServer.updateCardHolder, bindUser: 0 },
     getDueDateReasonReport: { impl: cardsServer.getDueDateReasonReport, bindUser: 0 },
   },
@@ -491,7 +583,7 @@ export const RPC_REGISTRY: Record<string, Record<string, RpcEntry>> = {
     upsertPromoUsageCashback: {
       impl: recommendationsServer.upsertPromoUsageCashback,
       prependActor: true,
-      memberGuard: guardObjField(0, 'card_id', assertCardAccess),
+      memberGuard: guardObjField(0, 'card_id', assertWritableCardAccess),
     },
   },
   dashboard: {
@@ -503,7 +595,7 @@ export const RPC_REGISTRY: Record<string, Record<string, RpcEntry>> = {
     getBenefitStats: { impl: dashboardServer.getBenefitStats, admin: true },
   },
   emailBills: {
-    syncEmailBillToAccount: { impl: emailBillsServer.syncEmailBillToAccount, admin: true },
+    syncEmailBillToAccount: { impl: emailBillsServer.syncEmailBillToAccount, admin: true, bindUser: 1 },
   },
   'gmail-ledger': {
     getGmailLedgerEntries: { impl: gmailLedgerServer.getGmailLedgerEntries, memberGuard: scopeLedgerOptions(0) },
@@ -515,8 +607,9 @@ export const RPC_REGISTRY: Record<string, Record<string, RpcEntry>> = {
     migrateLegacyLedgerToDrafts: { impl: gmailLedgerServer.migrateLegacyLedgerToDrafts, bindUser: 0 },
   },
   banks: {
-    getBankNames: { impl: banksServer.getBankNames },
-    getBanks: { impl: banksServer.getBanks },
+    getBankNames: { impl: banksServer.getBankNames, bindUser: 0 },
+    getBanks: { impl: banksServer.getBanks, bindUser: 0 },
+    createPrivateBank: { impl: banksServer.createPrivateBank, bindUser: 1 },
   },
   holders: {
     getHolders: { impl: holdersServer.getHolders, bindUser: 0 },
@@ -524,14 +617,24 @@ export const RPC_REGISTRY: Record<string, Record<string, RpcEntry>> = {
     getHolderStatsPageData: { impl: holdersServer.getHolderStatsPageData, memberGuard: guardHolder(0) },
     getHolderCardCounts: { impl: holdersServer.getHolderCardCounts, memberGuard: async (args, ctx) => assertHolderIdsAccess(args[0], ctx) },
     createHolder: { impl: holdersServer.createHolder, bindField: { arg: 0, field: "created_by" } },
-    updateHolder: { impl: holdersServer.updateHolder, admin: true },
-    // 成员自助维护本人持卡人别名：归属在 impl 内按 auth_user_id / created_by 判定。
+    updateHolder: { impl: holdersServer.updateHolder, memberGuard: guardWritableHolder(0) },
     updateMyHolderAliases: {
       impl: holdersServer.updateMyHolderAliases,
       bindUser: 2,
       memberGuard: guardHolder(0),
     },
-    mergeHolders: { impl: holdersServer.mergeHolders, admin: true },
+    mergeHolders: {
+      impl: holdersServer.mergeHolders,
+      memberGuard: async (args, ctx) => {
+        assertOwnedHolderAccess(args[0], ctx)
+        const sources = args[1]
+        memberAssert(Array.isArray(sources), '参数必须是持卡人 ID 数组')
+        for (const sid of sources as unknown[]) {
+          assertOwnedHolderAccess(sid, ctx)
+        }
+      },
+    },
+    deleteHolder: { impl: holdersServer.deleteHolder, memberGuard: guardOwnedHolder(0) },
   },
   preferences: {
     getUserPreferences: { impl: preferencesServer.getUserPreferences, bindUser: 0 },
@@ -564,10 +667,19 @@ export const RPC_REGISTRY: Record<string, Record<string, RpcEntry>> = {
       impl: payablesServer.createRecurringPayable,
       bindField: { arg: 0, field: 'created_by' },
       memberGuard: guardObjField(0, 'holder_id', async (holderId, ctx) => {
-        if (holderId) await assertHolderAccess(holderId, ctx)
+        if (holderId) assertWritableHolderAccess(holderId, ctx)
       }),
     },
-    updateRecurringPayable: { impl: payablesServer.updateRecurringPayable, memberGuard: (args, ctx) => assertPayableAccess(args[0], ctx) },
+    updateRecurringPayable: {
+      impl: payablesServer.updateRecurringPayable,
+      memberGuard: async (args, ctx) => {
+        await assertPayableAccess(args[0], ctx)
+        const patch = args[1] as { holder_id?: unknown } | undefined | null
+        if (patch && typeof patch === 'object' && patch.holder_id) {
+          assertWritableHolderAccess(patch.holder_id, ctx)
+        }
+      },
+    },
     deleteRecurringPayable: { impl: payablesServer.deleteRecurringPayable, memberGuard: (args, ctx) => assertPayableAccess(args[0], ctx) },
     payRecurringPayable: { impl: payablesServer.payRecurringPayable, memberGuard: (args, ctx) => assertPayableAccess(args[0], ctx) },
     getPayablePayments: { impl: payablesServer.getPayablePayments, memberGuard: (args, ctx) => assertPayableAccess(args[0], ctx) },
@@ -595,8 +707,8 @@ export const RPC_REGISTRY: Record<string, Record<string, RpcEntry>> = {
     publishOpportunityVersion: { impl: opportunitiesServer.publishOpportunityVersion, prependActor: true },
     archiveOpportunityDefinition: { impl: opportunitiesServer.archiveOpportunityDefinition, prependActor: true, admin: true },
     exportOpportunityUsages: { impl: opportunitiesServer.exportOpportunityUsages, prependActor: true },
-    getLegacyBenefitUsages: { impl: opportunitiesServer.getLegacyBenefitUsages, prependActor: true },
-    getLegacyPromoUsages: { impl: opportunitiesServer.getLegacyPromoUsages, prependActor: true },
+    getLegacyBenefitUsages: { impl: opportunitiesServer.getLegacyBenefitUsages, memberGuard: guardHolder(0) },
+    getLegacyPromoUsages: { impl: opportunitiesServer.getLegacyPromoUsages, memberGuard: guardHolder(0) },
     getOpportunityCalendar: { impl: opportunitiesServer.getOpportunityCalendar, prependActor: true },
     getOpportunityReminders: { impl: opportunitiesServer.getOpportunityReminders, prependActor: true },
     updateOpportunityReminderState: { impl: opportunitiesServer.updateOpportunityReminderState, prependActor: true },
@@ -619,11 +731,18 @@ export const RPC_REGISTRY: Record<string, Record<string, RpcEntry>> = {
   },
   reminders: {
     getDueBillsForReminders: { impl: remindersServer.getDueBillsForReminders, bindUser: 0 },
-    getSentReminderKeys: { impl: remindersServer.getSentReminderKeys, memberGuard: async (args, ctx) => { const ids = args[0]; if (Array.isArray(ids)) { for (const id of ids) await assertBillAccess(id, ctx) } } },
-    recordBillReminder: { impl: remindersServer.recordBillReminder, memberGuard: guardBill(0) },
-    getActiveLoanCards: { impl: remindersServer.getActiveLoanCards, memberFilter: (data, ctx) => filterCardsByHolder(data as { holder_id?: string }[], ctx) },
+    getSentReminderKeys: {
+      impl: remindersServer.getSentReminderKeys,
+      memberGuard: async (args, ctx) => {
+        const ids = args[0]
+        memberAssert(Array.isArray(ids), '参数必须是账单 ID 数组')
+        for (const id of ids as unknown[]) await assertBillAccess(id, ctx)
+      },
+    },
+    recordBillReminder: { impl: remindersServer.recordBillReminder, memberGuard: guardWritableBill(0) },
+    getActiveLoanCards: { impl: remindersServer.getActiveLoanCards, bindUser: 0, memberFilter: (data, ctx) => filterCardsByHolder(data as { holder_id?: string }[], ctx) },
     hasLoanReminderLog: { impl: remindersServer.hasLoanReminderLog, memberGuard: guardCard(0) },
-    recordLoanReminder: { impl: remindersServer.recordLoanReminder, memberGuard: guardCard(0) },
+    recordLoanReminder: { impl: remindersServer.recordLoanReminder, memberGuard: guardWritableCard(0) },
   },
   'sync-gmail': {
     syncGmailLedgerToCardsAndBills: { impl: syncGmailServer.syncGmailLedgerToCardsAndBills, bindUser: 0 },

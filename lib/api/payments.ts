@@ -55,6 +55,19 @@ export async function assertPaymentAccess(paymentId: unknown, ctx: MemberContext
   }
 }
 
+/** 改/删还款记录必须要求 write 权限（只读共享的被授权人不可变更他人账单数据）。 */
+export async function assertWritablePaymentAccess(paymentId: unknown, ctx: MemberContext): Promise<void> {
+  if (typeof paymentId !== 'string') throw new MemberScopeError('参数必须是还款记录 ID')
+  const { data } = await queryOne<{ holder_id: string }>(
+    'SELECT cc.holder_id FROM payments p JOIN bills b ON p.bill_id = b.id JOIN credit_cards cc ON b.card_id = cc.id WHERE p.id = ?',
+    [paymentId]
+  )
+  const writable = ctx.writableHolderIds ?? ctx.holderIds
+  if (!data || !writable.includes(data.holder_id)) {
+    throw new MemberScopeError('无权修改其他成员的还款记录')
+  }
+}
+
 /**
  * 还款变更（改/删）后的状态落库：变更与状态更新放同一个 batch（D1 隐式事务），
  * 且状态在事务内直接按写入后的 `SUM(payments)` 与最新生效金额/生效到期日计算，

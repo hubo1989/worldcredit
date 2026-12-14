@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, beforeAll } from "vitest";
-import { createOpportunityDb } from "./helpers/sqlite-d1";
+import { createOpportunityDb, autoVerifyTestUsers } from "./helpers/sqlite-d1";
 import { setDb, setWorkerEnv } from "../db/client";
 import { createSessionValue, type SessionUser } from "../session";
 import { POST as pullHandler } from "../../app/api/sync/pull/route";
@@ -24,6 +24,7 @@ describe("End-to-end /api/sync/pull & /api/sync/push", () => {
 
   beforeEach(async () => {
     db = createOpportunityDb();
+    autoVerifyTestUsers(db);
     setDb(db as unknown as D1Database);
 
     // Base schema seed

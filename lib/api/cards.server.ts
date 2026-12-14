@@ -1,6 +1,8 @@
 import { query, queryOne, execute, batch, uuid, now } from '../db'
-import { hasColumns } from '../db/schema-capabilities'
+import { getWorkerEnv } from '../db/client'
+import { hasColumns, hasTable } from '../db/schema-capabilities'
 import { RpcDomainError } from './errors'
+import { buildHolderScopeSql, MemberScopeError } from './member-scope'
 import { isValidUuid } from '../validation-patterns'
 import type { CardProduct, CreditCard, CardHolder, Bill, Benefit, BenefitUsage, CardDueDateResolution } from '@/lib/types'
 import { normalizeAliases } from '../utils'
@@ -200,17 +202,27 @@ async function cardSelectSql(): Promise<string> {
   )
 }
 
-export async function getCardProducts(): Promise<CardProduct[]> {
+export async function getCardProducts(userId?: string): Promise<CardProduct[]> {
+  const hasOwner = await hasColumns('card_products', ['owner_user_id'])
+  const sql = hasOwner
+    ? userId
+      ? 'SELECT * FROM card_products WHERE is_active = 1 AND (owner_user_id IS NULL OR owner_user_id = ?) ORDER BY bank_name ASC'
+      : 'SELECT * FROM card_products WHERE is_active = 1 AND owner_user_id IS NULL ORDER BY bank_name ASC'
+    : 'SELECT * FROM card_products WHERE is_active = 1 ORDER BY bank_name ASC'
   const { data, error } = await query<Record<string, unknown>>(
-    'SELECT * FROM card_products WHERE is_active = 1 ORDER BY bank_name ASC'
+    sql,
+    hasOwner && userId ? [userId] : [],
   )
   if (error) throw new Error(error.message)
   return (data || []).map(p => ({ ...(p as unknown as CardProduct), is_active: p.is_active === 1 }))
 }
 
-export async function getCardHolders(): Promise<CardHolder[]> {
+export async function getCardHolders(userId?: string): Promise<CardHolder[]> {
+  if (!userId) return []
+  const scope = await buildHolderScopeSql('ch', userId)
   const { data, error } = await query<CardHolder>(
-    'SELECT * FROM card_holders ORDER BY created_at ASC'
+    `SELECT ch.* FROM card_holders ch WHERE ${scope.sql} ORDER BY ch.created_at ASC`,
+    scope.params,
   )
   if (error) throw new Error(error.message)
   // D1 把 aliases 存成 TEXT，读回来是 JSON 字符串；与 holders.server.ts 同样在读取边界归一化
@@ -231,10 +243,13 @@ export async function getCardsBasicByHolders(
   return data || []
 }
 
-/** All cards joined with their product, for bill entry forms. */
-export async function getAllCardsWithProduct(): Promise<CreditCardWithProduct[]> {
+/** All cards joined with their product, scoped to the caller's accessible holders. */
+export async function getAllCardsWithProduct(userId?: string): Promise<CreditCardWithProduct[]> {
+  if (!userId) return []
+  const scope = await buildHolderScopeSql('ch', userId)
   const { data, error } = await query<CardJoinRow>(
-    `SELECT ${await cardSelectSql()} ORDER BY cc.created_at DESC`
+    `SELECT ${await cardSelectSql()} JOIN card_holders ch ON cc.holder_id = ch.id WHERE ${scope.sql} ORDER BY cc.created_at DESC`,
+    scope.params,
   )
   if (error) throw new Error(error.message)
   return (data || []).map(joinRowToCard)
@@ -887,63 +902,214 @@ export async function updateCard(
   return updated
 }
 
+async function deleteR2ObjectsBestEffort(keys: string[]): Promise<void> {
+  if (keys.length === 0) return
+  const bucket = getWorkerEnv().ATTACHMENTS as R2Bucket | undefined
+  if (!bucket) return
+  const unique = Array.from(new Set(keys.filter(Boolean)))
+  for (let i = 0; i < unique.length; i += 500) {
+    const chunk = unique.slice(i, i + 500)
+    try {
+      await bucket.delete(chunk)
+    } catch {
+      for (const key of chunk) {
+        await bucket.delete(key).catch(() => undefined)
+      }
+    }
+  }
+}
+
 export async function deleteCard(id: string): Promise<void> {
   const card = await getCardById(id)
   if (!card) return
 
   const accountId = card.account_id
+  let siblings: Array<{ id: string }> = []
+  let primaryCardId: string | null = null
+
   if (accountId) {
-    // 检查同账户内是否有其他卡片
-    const { data: siblings } = await query<{ id: string }>(
-      `SELECT id FROM credit_cards
-       WHERE account_id = ? AND id != ?
-       ORDER BY (CASE WHEN status = 'active' THEN 0 ELSE 1 END), created_at ASC`,
-      [accountId, id]
-    )
-
-    if (siblings && siblings.length > 0) {
-      // 仍有其他卡片！检查当前被删卡片是否为 primary_card_id 锚点卡
-      const { data: accountRow } = await queryOne<{ primary_card_id: string }>(
+    const [sibRes, accRes] = await Promise.all([
+      query<{ id: string }>(
+        `SELECT id FROM credit_cards
+         WHERE account_id = ? AND id != ?
+         ORDER BY (CASE WHEN status = 'active' THEN 0 ELSE 1 END), created_at ASC`,
+        [accountId, id],
+      ),
+      queryOne<{ primary_card_id: string | null }>(
         'SELECT primary_card_id FROM credit_accounts WHERE id = ?',
-        [accountId]
-      )
+        [accountId],
+      ),
+    ])
+    siblings = sibRes.data ?? []
+    primaryCardId = accRes.data?.primary_card_id ?? null
+  }
 
-      if (accountRow?.primary_card_id === id) {
-        const nextPrimaryCardId = siblings[0].id
-        // 在单一 batch 事务中：将账户锚点及所有 bills.card_id 平滑平移至剩余卡片，再删除目标卡，防止账单误灭失！
-        await batch([
-          {
-            sql: 'UPDATE credit_accounts SET primary_card_id = ?, updated_at = ? WHERE id = ?',
-            params: [nextPrimaryCardId, now(), accountId],
-          },
-          {
-            sql: 'UPDATE bills SET card_id = ? WHERE account_id = ?',
-            params: [nextPrimaryCardId, accountId],
-          },
-          {
-            sql: 'DELETE FROM credit_cards WHERE id = ?',
-            params: [id],
-          },
-        ])
-        return
-      }
+  const isLastCardInAccount = !accountId || siblings.length === 0
+
+  // 1. 先清理关联 R2 附件对象（对象不存在视作幂等成功）
+  const attachmentRows = isLastCardInAccount
+    ? (
+        await query<{ storage_path: string }>(
+          accountId
+            ? `SELECT storage_path FROM record_attachments
+               WHERE (record_type = 'card' AND record_id = ?)
+                  OR (record_type = 'bill' AND record_id IN (SELECT id FROM bills WHERE card_id = ? OR account_id = ?))`
+            : `SELECT storage_path FROM record_attachments
+               WHERE (record_type = 'card' AND record_id = ?)
+                  OR (record_type = 'bill' AND record_id IN (SELECT id FROM bills WHERE card_id = ?))`,
+          accountId ? [id, id, accountId] : [id, id],
+        )
+      ).data ?? []
+    : (
+        await query<{ storage_path: string }>(
+          "SELECT storage_path FROM record_attachments WHERE record_type = 'card' AND record_id = ?",
+          [id],
+        )
+      ).data ?? []
+  await deleteR2ObjectsBestEffort(attachmentRows.map((r) => r.storage_path))
+
+  // 2. 识别仅绑定本卡的权益账户（单卡账户完整清零，多卡共享账户仅解绑本卡）
+  const { data: soleOppAccounts } = await query<{ account_id: string }>(
+    `SELECT oac.account_id
+     FROM opportunity_account_cards oac
+     WHERE oac.card_id = ?
+       AND NOT EXISTS (
+         SELECT 1 FROM opportunity_account_cards other
+         WHERE other.account_id = oac.account_id AND other.card_id != ?
+       )`,
+    [id, id],
+  )
+  const soleAccountIds = (soleOppAccounts ?? []).map((r) => r.account_id)
+
+  const hasPurgeLocks = await hasTable('_cascade_purge_locks')
+  const stmts: Array<{ sql: string; params?: unknown[] }> = []
+
+  if (hasPurgeLocks) {
+    stmts.push({
+      sql: "INSERT OR REPLACE INTO _cascade_purge_locks (scope_type, scope_id) VALUES ('card', ?)",
+      params: [id],
+    })
+  }
+
+  // 清理本卡在共享/独立权益账户上的叶节点引用
+  stmts.push(
+    {
+      sql: `DELETE FROM opportunity_legacy_links
+            WHERE target_usage_id IN (SELECT id FROM opportunity_usages WHERE card_id = ?)`,
+      params: [id],
+    },
+    { sql: 'DELETE FROM opportunity_fulfillments WHERE card_id = ?', params: [id] },
+    { sql: 'DELETE FROM opportunity_usages WHERE card_id = ?', params: [id] },
+  )
+
+  if (soleAccountIds.length > 0) {
+    const ph = soleAccountIds.map(() => '?').join(',')
+    stmts.push(
+      {
+        sql: `DELETE FROM opportunity_notification_deliveries
+              WHERE job_id IN (SELECT id FROM opportunity_notification_jobs WHERE object_id IN (${ph}))`,
+        params: soleAccountIds,
+      },
+      {
+        sql: `DELETE FROM opportunity_notification_jobs WHERE object_id IN (${ph})`,
+        params: soleAccountIds,
+      },
+      {
+        sql: `DELETE FROM opportunity_user_states WHERE account_id IN (${ph})`,
+        params: soleAccountIds,
+      },
+      {
+        sql: `DELETE FROM opportunity_fulfillments WHERE account_id IN (${ph})`,
+        params: soleAccountIds,
+      },
+      {
+        sql: `DELETE FROM opportunity_legacy_links
+              WHERE target_usage_id IN (SELECT id FROM opportunity_usages WHERE account_id IN (${ph}))`,
+        params: soleAccountIds,
+      },
+      {
+        sql: `DELETE FROM opportunity_events WHERE account_id IN (${ph})`,
+        params: soleAccountIds,
+      },
+      {
+        sql: `DELETE FROM opportunity_usages WHERE account_id IN (${ph})`,
+        params: soleAccountIds,
+      },
+      {
+        sql: `DELETE FROM opportunity_cycles WHERE account_id IN (${ph})`,
+        params: soleAccountIds,
+      },
+      {
+        sql: `DELETE FROM opportunity_account_cards WHERE account_id IN (${ph})`,
+        params: soleAccountIds,
+      },
+      {
+        sql: `DELETE FROM opportunity_accounts WHERE id IN (${ph})`,
+        params: soleAccountIds,
+      },
+    )
+  }
+
+  stmts.push(
+    { sql: 'DELETE FROM opportunity_account_cards WHERE card_id = ?', params: [id] },
+    { sql: 'DELETE FROM promo_usages WHERE card_id = ?', params: [id] },
+  )
+
+  if (!isLastCardInAccount && accountId) {
+    if (primaryCardId === id) {
+      const nextPrimaryCardId = siblings[0].id
+      stmts.push(
+        {
+          sql: 'UPDATE credit_accounts SET primary_card_id = ?, updated_at = ? WHERE id = ?',
+          params: [nextPrimaryCardId, now(), accountId],
+        },
+        {
+          sql: 'UPDATE bills SET card_id = ? WHERE account_id = ?',
+          params: [nextPrimaryCardId, accountId],
+        },
+      )
+    }
+    stmts.push(
+      {
+        sql: "DELETE FROM record_attachments WHERE record_type = 'card' AND record_id = ?",
+        params: [id],
+      },
+      { sql: 'DELETE FROM credit_cards WHERE id = ?', params: [id] },
+    )
+  } else {
+    stmts.push({
+      sql: accountId
+        ? `DELETE FROM record_attachments
+           WHERE (record_type = 'card' AND record_id = ?)
+              OR (record_type = 'bill' AND record_id IN (SELECT id FROM bills WHERE card_id = ? OR account_id = ?))`
+        : `DELETE FROM record_attachments
+           WHERE (record_type = 'card' AND record_id = ?)
+              OR (record_type = 'bill' AND record_id IN (SELECT id FROM bills WHERE card_id = ?))`,
+      params: accountId ? [id, id, accountId] : [id, id],
+    })
+    // 严格遵守 0032 外键约束：先删 bills/credit_cards，再删 credit_accounts（bills.account_id ON DELETE RESTRICT）
+    if (accountId) {
+      stmts.push({
+        sql: 'DELETE FROM bills WHERE card_id = ? OR account_id = ?',
+        params: [id, accountId],
+      })
     } else {
-      // 账户内最后一张卡片：删除卡片前，先清理关联账户及账单
-      await batch([
-        {
-          sql: 'DELETE FROM credit_accounts WHERE id = ?',
-          params: [accountId],
-        },
-        {
-          sql: 'DELETE FROM credit_cards WHERE id = ?',
-          params: [id],
-        },
-      ])
-      return
+      stmts.push({ sql: 'DELETE FROM bills WHERE card_id = ?', params: [id] })
+    }
+    stmts.push({ sql: 'DELETE FROM credit_cards WHERE id = ?', params: [id] })
+    if (accountId) {
+      stmts.push({ sql: 'DELETE FROM credit_accounts WHERE id = ?', params: [accountId] })
     }
   }
 
-  const { error } = await execute('DELETE FROM credit_cards WHERE id = ?', [id])
+  if (hasPurgeLocks) {
+    stmts.push({
+      sql: "DELETE FROM _cascade_purge_locks WHERE scope_type = 'card' AND scope_id = ?",
+      params: [id],
+    })
+  }
+
+  const { error } = await batch(stmts)
   if (error) throw new Error(error.message)
 }
 
@@ -967,9 +1133,11 @@ export async function updateCardHolder(
 
   if (card.holder_id === newHolderId) return card // 幂等：同持卡人直接返回
 
+  if (!userId) throw new MemberScopeError('未登录，无法转移卡片归属')
+  const scope = await buildHolderScopeSql('ch', userId)
   const { data: holders } = await query<{ id: string }>(
-    `SELECT id FROM card_holders WHERE (created_by = ? OR auth_user_id = ?) AND id IN (?, ?)`,
-    [userId, userId, card.holder_id, newHolderId]
+    `SELECT ch.id FROM card_holders ch WHERE ${scope.sql} AND ch.id IN (?, ?)`,
+    [...scope.params, card.holder_id, newHolderId]
   )
   const visible = new Set((holders || []).map((h) => h.id))
   // “不存在”与“无权”同口径，避免探测他人持卡人
@@ -1057,20 +1225,18 @@ export async function updateCardHolder(
  * 绝不编造日期，按卡/邮件分类汇总给前端与审计入口。
  */
 export async function getDueDateReasonReport(userId?: string): Promise<DueDateReasonReport> {
-  let cardCondition = ''
-  const cardParams: unknown[] = []
-  if (userId) {
-    cardCondition = 'WHERE (ch.created_by = ? OR ch.auth_user_id = ?)'
-    cardParams.push(userId, userId)
+  if (!userId) {
+    throw new MemberScopeError('未登录，无法查询还款日诊断报告')
   }
+  const scope = await buildHolderScopeSql('ch', userId)
   const { data: rawCards } = await query<Record<string, unknown>>(
     `SELECT cc.*, cp.bank_name, cp.card_name, cp.payment_due_type, cp.payment_due_value
      FROM credit_cards cc
      JOIN card_holders ch ON cc.holder_id = ch.id
      LEFT JOIN card_products cp ON cc.card_product_id = cp.id
-     ${cardCondition}
+     WHERE ${scope.sql}
      ORDER BY cc.created_at DESC`,
-    cardParams
+    scope.params
   )
   const cards: CardForDueDateSummary[] = (rawCards ?? []).map((row) => ({
     id: String(row.id),
@@ -1104,48 +1270,25 @@ export async function getDueDateReasonReport(userId?: string): Promise<DueDateRe
     bills = billRows ?? []
   }
 
-  let emailLogs: EmailParseLog[]
-  let gmailMessages: GmailSyncMessageLite[]
-  let billDrafts: BillImportDraftLite[]
-
-  const ownerIds = userId ? [userId] : []
-  if (ownerIds.length > 0) {
-    const placeholders = ownerIds.map(() => '?').join(',')
-    const [logsRes, gmailRes, draftsRes] = await Promise.all([
-      query<EmailParseLog>(
-        `SELECT * FROM email_parse_logs WHERE user_id IN (${placeholders}) ORDER BY created_at DESC LIMIT 300`,
-        ownerIds,
-      ),
-      query<GmailSyncMessageLite>(
-        `SELECT gmail_message_id, user_id, from_email, subject, status, bill_id, draft_id, error_msg, created_at
-         FROM gmail_sync_messages WHERE user_id IN (${placeholders}) ORDER BY created_at DESC LIMIT 300`,
-        ownerIds,
-      ),
-      query<BillImportDraftLite>(
-        `SELECT id, created_by, card_id, source_type, parsed_payload, status, created_at
-         FROM bill_import_drafts WHERE created_by IN (${placeholders}) ORDER BY created_at DESC LIMIT 300`,
-        ownerIds,
-      ),
-    ])
-    emailLogs = logsRes.data ?? []
-    gmailMessages = gmailRes.data ?? []
-    billDrafts = draftsRes.data ?? []
-  } else {
-    const [logsRes, gmailRes, draftsRes] = await Promise.all([
-      query<EmailParseLog>(`SELECT * FROM email_parse_logs ORDER BY created_at DESC LIMIT 300`),
-      query<GmailSyncMessageLite>(
-        `SELECT gmail_message_id, user_id, from_email, subject, status, bill_id, draft_id, error_msg, created_at
-         FROM gmail_sync_messages ORDER BY created_at DESC LIMIT 300`
-      ),
-      query<BillImportDraftLite>(
-        `SELECT id, created_by, card_id, source_type, parsed_payload, status, created_at
-         FROM bill_import_drafts ORDER BY created_at DESC LIMIT 300`
-      ),
-    ])
-    emailLogs = logsRes.data ?? []
-    gmailMessages = gmailRes.data ?? []
-    billDrafts = draftsRes.data ?? []
-  }
+  const [logsRes, gmailRes, draftsRes] = await Promise.all([
+    query<EmailParseLog>(
+      `SELECT * FROM email_parse_logs WHERE user_id = ? ORDER BY created_at DESC LIMIT 300`,
+      [userId],
+    ),
+    query<GmailSyncMessageLite>(
+      `SELECT gmail_message_id, user_id, from_email, subject, status, bill_id, draft_id, error_msg, created_at
+       FROM gmail_sync_messages WHERE user_id = ? ORDER BY created_at DESC LIMIT 300`,
+      [userId],
+    ),
+    query<BillImportDraftLite>(
+      `SELECT id, created_by, card_id, source_type, parsed_payload, status, created_at
+       FROM bill_import_drafts WHERE created_by = ? ORDER BY created_at DESC LIMIT 300`,
+      [userId],
+    ),
+  ])
+  const emailLogs = logsRes.data ?? []
+  const gmailMessages = gmailRes.data ?? []
+  const billDrafts = draftsRes.data ?? []
 
   return buildDueDateReasonReport({
     cards,

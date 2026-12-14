@@ -14,12 +14,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PDFDocument } from 'pdf-lib'
-import {
-  createOpportunityDb,
-  createSqliteD1,
-  SQLITE_D1_MIGRATIONS_DIR,
-  type SqliteD1,
-} from './helpers/sqlite-d1'
+import { createOpportunityDb, createSqliteD1, SQLITE_D1_MIGRATIONS_DIR, type SqliteD1, autoVerifyTestUsers } from './helpers/sqlite-d1'
 import { ensureHub156Schema } from './helpers/hub156-schema'
 import { setDb, setWorkerEnv } from '../db/client'
 import { MemberScopeError } from '../api/member-scope'
@@ -126,8 +121,10 @@ function seedBase() {
       ('u1', 'u1@example.com', 'hash'),
       ('u2', 'u2@example.com', 'hash');
     INSERT INTO banks (id, name) VALUES ('b_cmb', '招商银行');
-    INSERT INTO card_products (id, bank_id, bank_name, card_name, payment_due_type, payment_due_value)
-    VALUES ('cp_cmb', 'b_cmb', '招商银行', '招行经典白金', 'after_billing', 20);
+    -- 显式写早的 created_at：建议卡按 created_at ASC 选品，
+    -- 与 0045 种子卡（created_at 取迁移执行时刻）同秒时靠 id 排序、跨秒时会漂移
+    INSERT INTO card_products (id, bank_id, bank_name, card_name, payment_due_type, payment_due_value, created_at)
+    VALUES ('cp_cmb', 'b_cmb', '招商银行', '招行经典白金', 'after_billing', 20, '2020-01-01 00:00:00');
     INSERT INTO card_holders (id, created_by, managed_by, name, auth_user_id) VALUES
       ('h1', 'u1', 'u1', '本人', 'u1'),
       ('h2', 'u2', 'u2', '配偶', 'u2');
@@ -160,6 +157,7 @@ async function seedEncryptedDraft() {
 
 beforeEach(async () => {
   db = createOpportunityDb()
+  autoVerifyTestUsers(db);
   ensureHub156Schema(db)
   setDb(db as unknown as D1Database)
   bucket = new FakeBucket()

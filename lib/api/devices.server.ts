@@ -1,14 +1,20 @@
 // lib/api/devices.server.ts — Device tokens management for APNs/FCM push.
 
 import { queryOne, execute, uuid, now } from "../db";
+import { hasColumns } from "../db/schema-capabilities";
 import { RpcDomainError } from "./errors";
 
 const VALID_PLATFORMS = new Set(["ios", "android"]);
+const VALID_APNS_ENVS = new Set(["development", "production"]);
+
+export type ApnsEnvironment = "development" | "production";
 
 export interface RegisterDeviceInput {
   platform: "ios" | "android";
   token: string;
   appVersion?: string;
+  apnsEnvironment?: ApnsEnvironment;
+  apns_environment?: ApnsEnvironment;
 }
 
 export interface UnregisterDeviceInput {
@@ -35,6 +41,18 @@ export async function registerDeviceToken(
     throw new RpcDomainError("VALIDATION_FAILED", "Device Token 不能为空");
   }
 
+  const rawEnv = input.apnsEnvironment ?? input.apns_environment;
+  let apnsEnv: ApnsEnvironment = "production";
+  if (rawEnv !== undefined && rawEnv !== null) {
+    if (typeof rawEnv !== "string" || !VALID_APNS_ENVS.has(rawEnv)) {
+      throw new RpcDomainError(
+        "VALIDATION_FAILED",
+        "apnsEnvironment 只能是 development 或 production",
+      );
+    }
+    apnsEnv = rawEnv as ApnsEnvironment;
+  }
+
   // 检查是否已有该 token
   const { data: existing } = await queryOne<{ id: string }>(
     "SELECT id FROM device_tokens WHERE token = ?",
@@ -43,25 +61,47 @@ export async function registerDeviceToken(
 
   const candidateId = existing?.id ?? uuid();
   const currentTime = now();
+  const hasEnvCol = await hasColumns("device_tokens", ["apns_environment"]);
 
-  const { error } = await execute(
-    `INSERT INTO device_tokens (id, user_id, platform, token, app_version, last_seen_at, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(token) DO UPDATE SET
-       user_id = excluded.user_id,
-       platform = excluded.platform,
-       app_version = excluded.app_version,
-       last_seen_at = excluded.last_seen_at`,
-    [
-      candidateId,
-      userId,
-      input.platform,
-      trimmedToken,
-      input.appVersion ?? null,
-      currentTime,
-      currentTime,
-    ],
-  );
+  const { error } = hasEnvCol
+    ? await execute(
+        `INSERT INTO device_tokens (id, user_id, platform, token, app_version, apns_environment, last_seen_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(token) DO UPDATE SET
+           user_id = excluded.user_id,
+           platform = excluded.platform,
+           app_version = excluded.app_version,
+           apns_environment = excluded.apns_environment,
+           last_seen_at = excluded.last_seen_at`,
+        [
+          candidateId,
+          userId,
+          input.platform,
+          trimmedToken,
+          input.appVersion ?? null,
+          apnsEnv,
+          currentTime,
+          currentTime,
+        ],
+      )
+    : await execute(
+        `INSERT INTO device_tokens (id, user_id, platform, token, app_version, last_seen_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(token) DO UPDATE SET
+           user_id = excluded.user_id,
+           platform = excluded.platform,
+           app_version = excluded.app_version,
+           last_seen_at = excluded.last_seen_at`,
+        [
+          candidateId,
+          userId,
+          input.platform,
+          trimmedToken,
+          input.appVersion ?? null,
+          currentTime,
+          currentTime,
+        ],
+      );
 
   if (error) {
     throw new Error(error.message);

@@ -1,6 +1,6 @@
 // lib/__tests__/email-recognition-rules.test.ts — HUBO-39 邮件识别规则与草稿箱纠错沉淀集成测试。
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { createOpportunityDb, type SqliteD1 } from "./helpers/sqlite-d1";
+import { createOpportunityDb, type SqliteD1, autoVerifyTestUsers } from "./helpers/sqlite-d1";
 import { setDb, setWorkerEnv } from "../db/client";
 import { encryptToken } from "../gmail/token-crypto";
 import {
@@ -65,6 +65,7 @@ async function seedBase(userId: string, holderId: string, cardId: string, last4:
 describe("HUBO-39 user email recognition rules", () => {
   beforeEach(async () => {
     db = await createOpportunityDb();
+    autoVerifyTestUsers(db);
     setDb(db as unknown as D1Database);
     setWorkerEnv({ SESSION_SECRET: SECRET });
     await seedBase("u1", "h1", "c1", "8888");

@@ -3,6 +3,7 @@
 
 import webpush from "web-push";
 import { sendApnsToUser } from "../lib/apns.server";
+import { hasDeviceApnsEnvColumn } from "../lib/apns-broadcast";
 import { isWebPushChannelEnabled } from "../lib/notifications.shared";
 import {
   buildDailyNotificationCandidates,
@@ -105,14 +106,19 @@ export async function handleScheduled(
     return;
   }
 
-  // 2. Batch-prefetch subscriptions, iOS tokens, and preference tables once before the user loop
+  // 2. Batch-prefetch subscriptions, iOS tokens (with per-device apns_environment), and preference tables once before the user loop
+  const hasApnsEnvCol = await hasDeviceApnsEnvColumn(db);
   const [subs, iosTokens, prefRows, legacyRows] = await Promise.all([
     db
       .prepare("SELECT id, user_id, endpoint, p256dh, auth FROM push_subscriptions")
       .all<{ id: string; user_id: string; endpoint: string; p256dh: string; auth: string }>(),
-    db
-      .prepare("SELECT user_id, token FROM device_tokens WHERE platform = 'ios'")
-      .all<{ user_id: string; token: string }>(),
+    hasApnsEnvCol
+      ? db
+          .prepare("SELECT user_id, token, apns_environment FROM device_tokens WHERE platform = 'ios'")
+          .all<{ user_id: string; token: string; apns_environment?: "development" | "production" | null }>()
+      : db
+          .prepare("SELECT user_id, token FROM device_tokens WHERE platform = 'ios'")
+          .all<{ user_id: string; token: string; apns_environment?: "development" | "production" | null }>(),
     db
       .prepare("SELECT user_id, reminder_config FROM user_preferences")
       .all<{ user_id: string; reminder_config: string | null }>(),
@@ -232,14 +238,16 @@ export async function handleScheduled(
 
         if (canSendApns && env.APNS_KEY_P8 && env.APNS_KEY_ID && env.APNS_TEAM_ID) {
           try {
+            // D6 / T5-1: 对已注册 iOS 设备，服务端仅发静默同步推送唤醒后台拉取最新数据，
+            // 不发可见提醒弹窗（可见提醒统一由 iOS 本地通知按设备时区排期触发）。
+            // T5-3: 按每台设备的 apns_environment 字段分别路由 sandbox / production 通道。
             const apnsResult = await sendApnsToUser(
               userId,
               {
-                alert: { title: candidate.title, body: candidate.body },
-                sound: "default",
-                badge: 1,
+                isSilent: true,
                 customData: {
-                  type: candidate.category,
+                  type: "sync",
+                  category: candidate.category,
                   url: candidate.target_url,
                 },
               },
@@ -250,7 +258,10 @@ export async function handleScheduled(
                 bundleId: env.APNS_BUNDLE_ID,
                 isProduction: env.APNS_ENVIRONMENT === "production",
               },
-              userDevices.map((d) => d.token),
+              userDevices.map((d) => ({
+                token: d.token,
+                apns_environment: d.apns_environment ?? null,
+              })),
             );
             if (apnsResult.sent > 0) deliveredAny = true;
             if (apnsResult.failed > 0) {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createOpportunityDb, type SqliteD1 } from './helpers/sqlite-d1'
+import { createOpportunityDb, type SqliteD1, autoVerifyTestUsers } from './helpers/sqlite-d1'
 import { setDb } from '../db/client'
 import {
   clearOverride,
@@ -36,6 +36,7 @@ describe('bills.supplementMissingBill 与迟到邮件防重融合', () => {
 
   beforeEach(async () => {
     db = createOpportunityDb()
+    autoVerifyTestUsers(db);
     setDb(db as unknown as D1Database)
 
     await db.batch([
@@ -54,7 +55,7 @@ describe('bills.supplementMissingBill 与迟到邮件防重融合', () => {
         .prepare(
           `INSERT INTO card_holders (id, created_by, managed_by, auth_user_id, name) VALUES (?, ?, ?, ?, ?)`,
         )
-        .bind('h-member', 'u-admin', 'u-admin', 'u-member', '成员卡人'),
+        .bind('h-member', 'u-member', 'u-member', null, '成员卡人'),
       db
         .prepare(`INSERT INTO banks (id, name, statement_mode, quota_mode) VALUES (?, ?, ?, ?)`)
         .bind('bank-cmb', '招商银行', 'merged', 'shared'),

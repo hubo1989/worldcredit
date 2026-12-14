@@ -7,7 +7,7 @@
 import { getDb } from '../db/client'
 import type { OpportunityActor } from './types'
 import { OpportunityError, forbiddenOrNotFound, revisionConflict } from './errors'
-import { holderScopePredicate } from './scope.server'
+import { holderScopePredicateAsync } from './scope.server'
 import { parseRules } from './catalog.server'
 import {
   addDays,
@@ -56,7 +56,7 @@ function requireCivilDate(value: unknown, field: string): string {
 /** Task + booking events for the actor's holder universe (plan Task 22). */
 async function loadP2Events(actor: OpportunityActor): Promise<OpportunityCalendarEvent[]> {
   const db = getDb()
-  const scope = holderScopePredicate(actor)
+  const scope = await holderScopePredicateAsync(actor)
   const events: OpportunityCalendarEvent[] = []
 
   const { results: taskCycles } = await db
@@ -128,7 +128,7 @@ async function loadScopedEvents(
   filters: { holder_id?: string | null; card_id?: string | null },
 ): Promise<OpportunityCalendarEvent[]> {
   const db = getDb()
-  const scope = holderScopePredicate(actor)
+  const scope = await holderScopePredicateAsync(actor)
   const conditions = [scope.sql]
   const binds: unknown[] = [...scope.binds]
   if (filters.holder_id) {
@@ -366,7 +366,7 @@ export async function updateOpportunityReminderState(
     throw new OpportunityError('VALIDATION_FAILED', 'event_key 不合法', { field: 'event_key' })
   }
   const db = getDb()
-  const scope = holderScopePredicate(actor)
+  const scope = await holderScopePredicateAsync(actor)
   let owned: { ok: number } | null
   if (eventType === 'task_deadline' || eventType === 'reward_window') {
     owned = await db

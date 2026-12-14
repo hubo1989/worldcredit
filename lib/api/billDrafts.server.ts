@@ -17,6 +17,7 @@ import type { BillItemInput } from './bills.server'
 import { createCard } from './cards.server'
 import { prepareBillItemInserts } from './billItems.server'
 import { MemberScopeError } from './member-scope'
+import { assertUserAiConsent } from '../ai-consent.server'
 import { RpcDomainError } from './errors'
 import { extractValidCreditLimit, isExactDueDate } from '../email-core/due-date'
 import { matchesBankNames, resolveEffectiveBankNames } from '../email-core/bank-aliases'
@@ -905,6 +906,9 @@ export async function importAndParseBill(
   const replay = await findReplay()
   if (replay) return replay
 
+  // T2-13: 未开启 AI 智能解析单独同意时，禁止向外部 LLM 发送账单文本或附件
+  await assertUserAiConsent(userId)
+
   const expectsBinary = sourceType === 'pdf' || sourceType === 'image' || sourceType === 'share_ios'
   const attachments = expectsBinary
     ? await loadAttachments(attachmentIds, userId, sourceType === 'share_ios' ? 'either' : sourceType)
@@ -1556,6 +1560,8 @@ export async function retryParseDraft(
   if (opts?.manual_mode) {
     return updateBillImportDraft(draftId, { parsed_payload: { is_bill: true } }, userId)
   }
+
+  await assertUserAiConsent(userId ?? draft.created_by)
 
   const attachmentIds = draft.parsed_payload.attachment_ids?.length
     ? draft.parsed_payload.attachment_ids

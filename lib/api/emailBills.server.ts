@@ -1,5 +1,6 @@
 import { query, queryOne, execute, uuid } from '../db'
 import type { EmailParseLog } from '../types'
+import { buildHolderScopeSql, MemberScopeError } from './member-scope'
 
 export interface ParsedEmailBillData {
   is_bill?: boolean
@@ -51,12 +52,52 @@ export interface SyncEmailBillParams {
   statementDate?: string
 }
 
-export async function syncEmailBillToAccount(params: SyncEmailBillParams): Promise<{ cardId: string; billId: string }> {
+export async function syncEmailBillToAccount(
+  params: SyncEmailBillParams,
+  userId?: string,
+): Promise<{ cardId: string; billId: string }> {
   const { logId, holderId, bankName, cardName, cardNumberLast4, billingDay, billAmount, minPayment = 0, billMonth, dueDate, statementDate } = params
 
-  // 1. Get or create holder
+  if (userId) {
+    const { data: log } = await queryOne<{ user_id: string }>(
+      'SELECT user_id FROM email_parse_logs WHERE id = ?',
+      [logId],
+    )
+    if (log && log.user_id !== userId) {
+      throw new MemberScopeError('无权同步其他用户的邮件账单')
+    }
+  }
+
+  // 1. Get or create holder (strictly scoped to userId when provided)
   let targetHolderId = holderId
-  if (!targetHolderId) {
+  if (userId) {
+    const scope = await buildHolderScopeSql('ch', userId)
+    if (targetHolderId) {
+      const owned = await queryOne<{ id: string }>(
+        `SELECT ch.id FROM card_holders ch WHERE ch.id = ? AND ${scope.sql}`,
+        [targetHolderId, ...scope.params],
+      )
+      if (!owned.data) {
+        throw new MemberScopeError('目标持卡人不属于当前用户')
+      }
+    } else {
+      const holderResult = await queryOne<{ id: string }>(
+        `SELECT ch.id FROM card_holders ch WHERE ${scope.sql} ORDER BY ch.created_at ASC LIMIT 1`,
+        scope.params,
+      )
+      if (holderResult?.data) {
+        targetHolderId = holderResult.data.id
+      } else {
+        const newHolderId = uuid()
+        const { error: err } = await execute(
+          'INSERT INTO card_holders (id, created_by, managed_by, name, avatar_color) VALUES (?, ?, ?, ?, ?)',
+          [newHolderId, userId, userId, '本人', '#1976d2']
+        )
+        if (err) throw new Error(err.message)
+        targetHolderId = newHolderId
+      }
+    }
+  } else if (!targetHolderId) {
     const holderResult = await queryOne<{ id: string }>(
       'SELECT id FROM card_holders ORDER BY created_at ASC LIMIT 1'
     )

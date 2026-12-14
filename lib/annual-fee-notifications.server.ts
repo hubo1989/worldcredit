@@ -8,6 +8,7 @@ import {
 import { fetchRates, normalizeCurrencyOrDefault, sumByCurrency } from './fx'
 import type { DailyNotificationCandidate } from './notifications-engine.server'
 import { formatMoneySingle, type NotificationMetadata } from './notifications.shared'
+import { buildHolderScopeSql } from './api/member-scope'
 import { addDays, isValidCivilDate } from './opportunities/dates'
 import { getEffectiveCardName } from './utils'
 
@@ -57,9 +58,7 @@ async function loadDueCards(db: D1Database, userId: string, today: string): Prom
 
   const user = await db.prepare('SELECT role FROM users WHERE id = ?').bind(userId).first<{ role: string }>()
   if (user?.role !== 'admin' && user?.role !== 'member') return []
-  const scope = user.role === 'admin'
-    ? '(ch.created_by = ?1 OR ch.managed_by = ?1)'
-    : 'ch.auth_user_id = ?1'
+  const scope = await buildHolderScopeSql('ch', userId, db)
   const { results } = await db.prepare(
     `SELECT cc.id, cc.holder_id, cc.name_override, cc.card_number_last4,
             cc.annual_fee_cycle_type, cc.annual_fee_status, cc.next_annual_fee_date,
@@ -70,13 +69,13 @@ async function loadDueCards(db: D1Database, userId: string, today: string): Prom
      FROM card_holders ch
      JOIN credit_cards cc ON cc.holder_id = ch.id
      JOIN card_products cp ON cp.id = cc.card_product_id
-     WHERE ${scope}
+     WHERE ${scope.sql}
        AND cc.status = 'active' AND COALESCE(cc.card_type, 'credit') = 'credit'
        AND COALESCE(cc.annual_fee_override, cp.annual_fee, 0) > 0
        AND COALESCE(cc.annual_fee_status, 'in_progress') NOT IN ('waived', 'paid', 'not_applicable')
        AND (cc.next_annual_fee_date IS NOT NULL OR cc.issued_on IS NOT NULL OR cc.activated_on IS NOT NULL)
      ORDER BY cc.id`
-  ).bind(userId).all<FeeCardRow>()
+  ).bind(...scope.params).all<FeeCardRow>()
 
   const reminderDates = new Map(REMINDER_DAYS.map(days => [addDays(today, days), days]))
   const due: DueCard[] = []

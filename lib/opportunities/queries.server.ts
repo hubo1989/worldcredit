@@ -6,7 +6,7 @@
 import { getDb } from '../db/client'
 import type { OpportunityActor, RuleSnapshotV1 } from './types'
 import { OpportunityError, forbiddenOrNotFound } from './errors'
-import { holderScopePredicate, resolveOpportunityScope } from './scope.server'
+import { holderScopePredicateAsync, resolveOpportunityScope } from './scope.server'
 import {
   computeAvailability,
   isoWeekdayOf,
@@ -172,7 +172,7 @@ async function loadWorld(
   nowIso: string,
 ): Promise<{ rows: AccountWorldRow[]; cardsByAccount: Map<string, string[]>; cyclesByAccount: Map<string, CycleWorldRow>; followed: Set<string> }> {
   const db = getDb()
-  const scope = holderScopePredicate(actor)
+  const scope = await holderScopePredicateAsync(actor)
 
   // 1. accounts + definition + newest rule version in one join.
   const conditions = [scope.sql]
@@ -614,7 +614,7 @@ export async function getOpportunityDetail(
     throw new OpportunityError('VALIDATION_FAILED', '参数 account_id 不合法', { field: 'account_id' })
   }
   const nowIso = opts.now ?? new Date().toISOString()
-  const scope = holderScopePredicate(actor)
+  const scope = await holderScopePredicateAsync(actor)
   const row = await getDb()
     .prepare(
       `SELECT a.id, a.definition_id, a.holder_id, a.scope_kind, a.eligibility,
@@ -790,7 +790,7 @@ export async function exportOpportunityUsages(
     limit?: number | null
   } = {},
 ): Promise<ExportUsagePage> {
-  const scope = holderScopePredicate(actor)
+  const scope = await holderScopePredicateAsync(actor)
   const conditions = [scope.sql]
   const binds: unknown[] = [...scope.binds]
   if (input.holder_id) {

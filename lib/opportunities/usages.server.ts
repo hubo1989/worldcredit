@@ -21,7 +21,7 @@
 import { getDb } from '../db/client'
 import { isValidCivilDate, localDateInZone } from './dates'
 import { OpportunityError, forbiddenOrNotFound, revisionConflict, quotaExceeded } from './errors'
-import { assertAccountAccess, assertUsageAccess, holderScopePredicate } from './scope.server'
+import { assertAccountAccess, assertUsageAccess, holderScopePredicateAsync } from './scope.server'
 import { runOpportunityCommand, replayCommittedResult } from './writes.server'
 import type { EventDraft, WriteAssertion } from './writes.server'
 import { parseRules } from './catalog.server'
@@ -229,7 +229,7 @@ async function cardLinkedToAccount(accountId: string, cardId: string): Promise<b
 }
 
 /** In-batch authorization + state + window + quota guard over CURRENT db state. */
-function targetCycleAssertions(actor: OpportunityActor, params: {
+async function targetCycleAssertions(actor: OpportunityActor, params: {
   accountId: string
   cycleId: string
   cardId: string
@@ -237,8 +237,8 @@ function targetCycleAssertions(actor: OpportunityActor, params: {
   /** Quota demand on the target cycle (already a delta for same-cycle fixes). */
   addCount: number
   addMinor: number
-}): WriteAssertion[] {
-  const scope = holderScopePredicate(actor)
+}): Promise<WriteAssertion[]> {
+  const scope = await holderScopePredicateAsync(actor)
   return [
     {
       name: 'usage-scope',
@@ -375,7 +375,7 @@ export async function recordOpportunityUsage(
         request_key: input.request_key,
         payload_fields: RECORD_PAYLOAD_FIELDS,
         payload,
-        assertions: targetCycleAssertions(actor, {
+        assertions: await targetCycleAssertions(actor, {
           accountId: input.account_id,
           cycleId: cycle.id,
           cardId: input.card_id,
@@ -551,7 +551,7 @@ export async function correctOpportunityUsage(
     throw new OpportunityError('VALIDATION_FAILED', '卡未绑定到该账户或已解绑', { card_id: newCardId })
   }
 
-  const usageScope = holderScopePredicate(actor)
+  const usageScope = await holderScopePredicateAsync(actor)
   const beforeFact = {
     cycle_id: usage.cycle_id,
     card_id: usage.card_id,
@@ -672,7 +672,7 @@ export async function correctOpportunityUsage(
           return revisionConflict({ usage_id: input.usage_id })
         },
       },
-      ...targetCycleAssertions(actor, {
+      ...(await targetCycleAssertions(actor, {
         accountId: usage.account_id,
         cycleId: targetCycleId,
         cardId: newCardId,
@@ -681,7 +681,7 @@ export async function correctOpportunityUsage(
         // must fit the new quantity entirely into the target cycle
         addCount: crossCycle ? newQuantity : newQuantity - usage.quantity,
         addMinor: crossCycle ? newAmount : newAmount - usage.amount_minor,
-      }),
+      })),
     ],
     events,
     statements: [
@@ -762,7 +762,7 @@ export async function voidOpportunityUsage(
   // The reversal lands on the usage's OWN cycle only — voiding a closed
   // period's usage never adds headroom to the current one (A09).
   const cycle = await loadCycle(usage.cycle_id, usage.account_id)
-  const usageScope = holderScopePredicate(actor)
+  const usageScope = await holderScopePredicateAsync(actor)
 
   const result: VoidUsageResult = {
     usage_id: usage.id,

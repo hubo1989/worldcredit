@@ -99,6 +99,7 @@ export interface UpdateInstallmentPatch {
 
 export interface InstallmentFilters {
   holder_id?: string
+  holder_ids?: string[]
   card_id?: string
   status?: string
 }
@@ -166,13 +167,22 @@ export async function getInstallmentPlans(
     conditions.push('ip.status = ?')
     params.push(filters.status)
   }
-  const holderClause = filters.holder_id ? ' AND cc.holder_id = ?' : ''
-  if (filters.holder_id) params.push(filters.holder_id)
+  if (Array.isArray(filters.holder_ids)) {
+    if (filters.holder_ids.length === 0) return []
+    const ph = filters.holder_ids.map(() => '?').join(',')
+    conditions.push(`cc.holder_id IN (${ph})`)
+    params.push(...filters.holder_ids)
+  } else if (filters.holder_id) {
+    conditions.push('cc.holder_id = ?')
+    params.push(filters.holder_id)
+  } else if (!filters.card_id) {
+    return []
+  }
   const where = conditions.length > 0 ? ` WHERE ${conditions.join(' AND ')}` : ''
   const { data, error } = await query<InstallmentPlan>(
     `SELECT ip.* FROM installment_plans ip
      JOIN credit_cards cc ON cc.id = ip.card_id
-     ${where}${holderClause}
+     ${where}
      ORDER BY ip.start_month DESC, ip.created_at DESC`,
     params,
   )

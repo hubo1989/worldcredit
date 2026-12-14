@@ -9,6 +9,8 @@ import {
 } from '../recommendations/rules'
 import { archiveLegacyDefinition } from '../opportunities/legacy.server'
 import { extractValidCreditLimit, isExactDueDate } from '../email-core/due-date'
+import { invalidateSystemSettingsCache } from '../system-settings.server'
+import { MemberScopeError } from './member-scope'
 
 /**
  * 管理后台通用 API 封装
@@ -21,11 +23,15 @@ export async function getEmailParseLogs(opts: {
   pageSize?: number
   status?: 'success' | 'failed' | 'skipped' | null
   search?: string | null
-}) {
+}, userId?: string) {
   const page = Math.max(0, opts.page ?? 0)
   const pageSize = Math.min(100, Math.max(10, opts.pageSize ?? 20))
   const conditions: string[] = []
   const params: unknown[] = []
+  if (userId) {
+    conditions.push('user_id = ?')
+    params.push(userId)
+  }
   if (opts.status) {
     conditions.push('status = ?')
     params.push(opts.status)
@@ -65,32 +71,38 @@ export interface EmailParseLogHolderOption {
   name: string
 }
 
-export async function getEmailParseLogHolders(logId: string): Promise<EmailParseLogHolderOption[]> {
+export async function getEmailParseLogHolders(logId: string, userId?: string): Promise<EmailParseLogHolderOption[]> {
   const { data: log, error } = await queryOne<EmailParseLog>(
     'SELECT * FROM email_parse_logs WHERE id = ?',
     [logId],
   )
   if (error) throw new Error(error.message)
   if (!log) throw new Error('邮件日志不存在')
+  if (userId && log.user_id !== userId) {
+    throw new MemberScopeError('无权访问其他用户的邮件解析日志')
+  }
   if (log.status !== 'failed' || !isUnmatchedBankError(log.error_msg)) {
     throw new Error('这封邮件不是待处理的未匹配银行账单')
   }
 
   const { data: holders, error: holderError } = await query<EmailParseLogHolderOption>(
-    'SELECT id, name FROM card_holders WHERE created_by = ? ORDER BY created_at ASC, id ASC',
+    'SELECT id, name FROM card_holders WHERE managed_by = ? ORDER BY created_at ASC, id ASC',
     [log.user_id],
   )
   if (holderError) throw new Error(holderError.message)
   return holders ?? []
 }
 
-export async function discardEmailParseLog(logId: string): Promise<EmailParseLog> {
+export async function discardEmailParseLog(logId: string, userId?: string): Promise<EmailParseLog> {
   const { data: log, error } = await queryOne<EmailParseLog>(
     'SELECT * FROM email_parse_logs WHERE id = ?',
     [logId],
   )
   if (error) throw new Error(error.message)
   if (!log) throw new Error('邮件日志不存在')
+  if (userId && log.user_id !== userId) {
+    throw new MemberScopeError('无权操作其他用户的邮件解析日志')
+  }
   if (log.status !== 'failed' || !isUnmatchedBankError(log.error_msg)) {
     throw new Error('只有未匹配银行的失败账单可以丢弃')
   }
@@ -163,6 +175,7 @@ function nextStatus(existingStatus: string | null | undefined, zeroBill: boolean
 
 export async function createCardFromEmailParseLog(
   params: CreateCardFromEmailParseLogParams,
+  userId?: string,
 ): Promise<CreateCardFromEmailParseLogResult> {
   const { data: log, error } = await queryOne<EmailParseLog>(
     'SELECT * FROM email_parse_logs WHERE id = ?',
@@ -170,6 +183,9 @@ export async function createCardFromEmailParseLog(
   )
   if (error) throw new Error(error.message)
   if (!log) throw new Error('邮件日志不存在')
+  if (userId && log.user_id !== userId) {
+    throw new MemberScopeError('无权操作其他用户的邮件解析日志')
+  }
   if (log.status !== 'failed' || !isUnmatchedBankError(log.error_msg)) {
     throw new Error('这封邮件不是待处理的未匹配银行账单')
   }
@@ -344,7 +360,12 @@ export async function createCardFromEmailParseLog(
 // --- 银行管理 ---
 
 export async function getAdminBanks() {
-  const { data, error } = await query<Bank>('SELECT * FROM banks ORDER BY created_at DESC')
+  const hasOwner = await hasColumns('banks', ['owner_user_id'])
+  const { data, error } = await query<Bank>(
+    hasOwner
+      ? 'SELECT * FROM banks WHERE owner_user_id IS NULL ORDER BY created_at DESC'
+      : 'SELECT * FROM banks ORDER BY created_at DESC',
+  )
   if (error) throw new Error(error.message)
   return data as Bank[]
 }
@@ -373,23 +394,37 @@ export async function updateBank(id: string, payload: Partial<Bank>) {
     }
   }
   if (fields.length === 0) throw new Error('没有需要更新的字段')
+  const hasOwner = await hasColumns('banks', ['owner_user_id'])
   params.push(id)
-  const { error } = await execute(`UPDATE banks SET ${fields.join(', ')} WHERE id = ?`, params)
+  const { error } = await execute(
+    `UPDATE banks SET ${fields.join(', ')} WHERE id = ?${hasOwner ? ' AND owner_user_id IS NULL' : ''}`,
+    params,
+  )
   if (error) throw new Error(error.message)
-  const row = await queryOne<Bank>('SELECT * FROM banks WHERE id = ?', [id])
+  const row = await queryOne<Bank>(
+    `SELECT * FROM banks WHERE id = ?${hasOwner ? ' AND owner_user_id IS NULL' : ''}`,
+    [id],
+  )
   return row.data as Bank
 }
 
 export async function deleteBank(id: string) {
-  const { error } = await execute('DELETE FROM banks WHERE id = ?', [id])
+  const hasOwner = await hasColumns('banks', ['owner_user_id'])
+  const { error } = await execute(
+    `DELETE FROM banks WHERE id = ?${hasOwner ? ' AND owner_user_id IS NULL' : ''}`,
+    [id],
+  )
   if (error) throw new Error(error.message)
 }
 
 // --- 卡产品管理 ---
 
 export async function getAdminCardProducts() {
+  const hasOwner = await hasColumns('card_products', ['owner_user_id'])
   const { data, error } = await query<Record<string, unknown>>(
-    'SELECT * FROM card_products ORDER BY created_at DESC'
+    hasOwner
+      ? 'SELECT * FROM card_products WHERE owner_user_id IS NULL ORDER BY created_at DESC'
+      : 'SELECT * FROM card_products ORDER BY created_at DESC',
   )
   if (error) throw new Error(error.message)
   return (data || []).map(p => ({ ...(p as unknown as CardProduct), is_active: p.is_active === 1 }))
@@ -556,15 +591,26 @@ export async function updateCardProduct(id: string, payload: Partial<CardProduct
     params.push(value)
   }
   if (fields.length === 0) throw new Error('没有需要更新的字段')
+  const hasOwner = await hasColumns('card_products', ['owner_user_id'])
   params.push(id)
-  const { error } = await execute(`UPDATE card_products SET ${fields.join(', ')} WHERE id = ?`, params)
+  const { error } = await execute(
+    `UPDATE card_products SET ${fields.join(', ')} WHERE id = ?${hasOwner ? ' AND owner_user_id IS NULL' : ''}`,
+    params,
+  )
   if (error) throw new Error(error.message)
-  const row = await queryOne<Record<string, unknown>>('SELECT * FROM card_products WHERE id = ?', [id])
+  const row = await queryOne<Record<string, unknown>>(
+    `SELECT * FROM card_products WHERE id = ?${hasOwner ? ' AND owner_user_id IS NULL' : ''}`,
+    [id],
+  )
   return row.data
 }
 
 export async function deleteCardProduct(id: string) {
-  const { error } = await execute('DELETE FROM card_products WHERE id = ?', [id])
+  const hasOwner = await hasColumns('card_products', ['owner_user_id'])
+  const { error } = await execute(
+    `DELETE FROM card_products WHERE id = ?${hasOwner ? ' AND owner_user_id IS NULL' : ''}`,
+    [id],
+  )
   if (error) throw new Error(error.message)
 }
 
@@ -739,6 +785,7 @@ export async function updateSystemSettings(key: string, value: unknown) {
     [key, json, now()]
   )
   if (error) throw new Error(error.message)
+  invalidateSystemSettingsCache()
   // 写路径同样不得回显：管理员提交密钥后，响应里只回「是否已配置」，不回明文。
   if (isSecretSettingKey(key)) {
     return { key, value: null, [`${key}_set`]: typeof value === 'string' && value.length > 0 }
