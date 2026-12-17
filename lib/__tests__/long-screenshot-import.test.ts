@@ -13,6 +13,8 @@ import {
   __setBillImportCoreParserForTests,
   type BillImportCoreParser,
 } from '../api/bill-import-core.server'
+import { runBillImportCore } from '../api/bill-import-core.server'
+import { getLocalTodayString } from '../utils'
 import { importAndParseBill } from '../api/billDrafts.server'
 import { setDb, setWorkerEnv } from '../db/client'
 import { autoVerifyTestUsers, createOpportunityDb, type SqliteD1 } from './helpers/sqlite-d1'
@@ -298,6 +300,9 @@ describe('importAndParseBill multi-card auto-attribution', () => {
     autoVerifyTestUsers(db)
     ensureHub156Schema(db)
     setDb(db as unknown as D1Database)
+    db.exec(`INSERT INTO system_settings (key, value) VALUES ('ai_api_key', '"test-key"')`)
+    db.exec(`INSERT INTO system_settings (key, value) VALUES ('ai_base_url', '"https://api.example.test/v1"')`)
+    db.exec(`INSERT INTO system_settings (key, value) VALUES ('ai_model', '"gpt-4o"')`)
     setWorkerEnv({ SESSION_SECRET: 'test-secret' })
     await db.exec(`
       INSERT INTO users (id, email, password_hash) VALUES ('u1', 'u1@example.com', 'hash');
@@ -390,5 +395,110 @@ describe('importAndParseBill multi-card auto-attribution', () => {
     expect(result.drafts[2].card_id).toBeNull()
     expect(result.drafts[2].suggested_new_card?.bank_name).toBe('广发银行')
     expect(result.drafts[2].suggested_new_card?.card_number_last4).toBe('9999')
+  })
+})
+
+describe('runBillImportCore screenshot reference date (PR #101 review)', () => {
+  // 回归：截图导入的 [Reference Date] 必须用业务时区（Asia/Shanghai）日历日，
+  // 否则中国时间 00:00–08:00 之间的导入会拿到「昨天」，把「今日到期/N天后到期」算早一天。
+  function stubVisionFetch(captured: { promptText?: string }) {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body))
+      const userContent = body.messages[1].content as Array<{ type: string; text?: string }>
+      captured.promptText = userContent.find(c => c.type === 'text')?.text ?? ''
+      return Response.json({
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              is_bill: true,
+              email_kind: 'statement',
+              non_bill_reason: null,
+              statements: [
+                { bank_name: '招商银行', card_last4: '8888', currency: 'CNY', bill_amount: 3200.5, bill_month: '2026-12', due_date: '2026-12-25', due_date_status: 'exact' },
+              ],
+            }),
+          },
+        }],
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+  }
+
+  it('uses the Asia/Shanghai calendar day as the default reference date for image imports', async () => {
+    const db = createOpportunityDb()
+    autoVerifyTestUsers(db)
+    ensureHub156Schema(db)
+    setDb(db as unknown as D1Database)
+    setWorkerEnv({})
+    db.exec(`INSERT INTO system_settings (key, value) VALUES ('ai_api_key', '"test-key"')`)
+    db.exec(`INSERT INTO system_settings (key, value) VALUES ('ai_base_url', '"https://api.example.test/v1"')`)
+    db.exec(`INSERT INTO system_settings (key, value) VALUES ('ai_model', '"gpt-4o"')`)
+
+    const captured: { promptText?: string } = {}
+    stubVisionFetch(captured)
+    // 中国时间 2026-12-18 00:30（UTC 2026-12-17 16:30）
+    const now = new Date('2026-12-17T16:30:00Z')
+    vi.useFakeTimers()
+    vi.setSystemTime(now)
+    try {
+      const result = await runBillImportCore({
+        userId: 'u1',
+        sourceType: 'image',
+        rawText: null,
+        attachments: [{
+          attachmentId: 'att1',
+          fileName: 'unionpay.png',
+          contentType: 'image/png',
+          bytes: makePngBytes(1179, 2556),
+          sha256: 'sha-att1',
+        }],
+        pdfPassword: null,
+      })
+      expect(result.error).toBeNull()
+      expect(result.isBill).toBe(true)
+      expect(getLocalTodayString('Asia/Shanghai', now)).toBe('2026-12-18')
+      expect(captured.promptText).toContain('[Reference Date]\n2026-12-18')
+      expect(captured.promptText).not.toContain('2026-12-17')
+    } finally {
+      vi.useRealTimers()
+      setDb(null)
+      setWorkerEnv({})
+      db.close()
+    }
+  })
+
+  it('keeps an explicit referenceDate override ahead of the default', async () => {
+    const db = createOpportunityDb()
+    autoVerifyTestUsers(db)
+    ensureHub156Schema(db)
+    setDb(db as unknown as D1Database)
+    setWorkerEnv({})
+    db.exec(`INSERT INTO system_settings (key, value) VALUES ('ai_api_key', '"test-key"')`)
+    db.exec(`INSERT INTO system_settings (key, value) VALUES ('ai_base_url', '"https://api.example.test/v1"')`)
+    db.exec(`INSERT INTO system_settings (key, value) VALUES ('ai_model', '"gpt-4o"')`)
+
+    const captured: { promptText?: string } = {}
+    stubVisionFetch(captured)
+    try {
+      await runBillImportCore({
+        userId: 'u1',
+        sourceType: 'image',
+        rawText: null,
+        attachments: [{
+          attachmentId: 'att1',
+          fileName: 'unionpay.png',
+          contentType: 'image/png',
+          bytes: makePngBytes(1179, 2556),
+          sha256: 'sha-att1',
+        }],
+        pdfPassword: null,
+        referenceDate: '2026-06-01',
+      })
+      expect(captured.promptText).toContain('[Reference Date]\n2026-06-01')
+    } finally {
+      setDb(null)
+      setWorkerEnv({})
+      db.close()
+    }
   })
 })

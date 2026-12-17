@@ -82,7 +82,11 @@ struct BillSmartImportSheet: View {
                         .background(WCColors.bg)
                     }
 
-                    DraftConfirmView(draftId: currentDraft.id, initialDraft: currentDraft) {
+                    DraftConfirmView(
+                        draftId: currentDraft.id,
+                        initialDraft: currentDraft,
+                        dismissesOnCompletion: false
+                    ) {
                         if createdDrafts.count > 1 {
                             createdDrafts.remove(at: safeIndex)
                             activeDraftIndex = min(safeIndex, createdDrafts.count - 1)

@@ -12,6 +12,7 @@ import { decryptPDF, hasPdfHeader, type PdfDecryptResult } from '../email-core/p
 import type { ParsedStatementItem } from '../email-core/types'
 import { tableColumns } from './schema-columns.server'
 import { recognizeBillFromText } from '../billRecognizer'
+import { getLocalTodayString } from '../utils'
 import type { BillDraftPayload } from './billDrafts.server'
 
 export type BillImportCoreParserKind = 'core' | 'ai_text' | 'offline_text' | 'none'
@@ -169,7 +170,9 @@ async function parseWithMultimodalCore(
       holderId: req.holderId ?? card?.holder_id,
       bankId: card?.bank_id ?? bank?.id,
       context,
-      date: req.referenceDate ?? (pdf ? undefined : new Date().toISOString().slice(0, 10)),
+      // 参考日期用业务时区（Asia/Shanghai）日历日：UTC 日期会让中国时间 00:00–08:00
+      // 之间的截图导入拿到「昨天」，把「今日到期 / N天后到期」推算早一天。
+      date: req.referenceDate ?? (pdf ? undefined : getLocalTodayString()),
       text: req.rawText,
       pdf: pdf && toStatementFile(pdf),
       images: pdf ? undefined : req.attachments.map(toStatementFile),
