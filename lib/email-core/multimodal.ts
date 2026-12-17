@@ -7,6 +7,13 @@ import {
 } from './ai'
 import { runDeterministicParsers } from './deterministic-parsers'
 import { isExactDueDate } from './due-date'
+import {
+  computeLongScreenshotSlices,
+  deduplicateStatements,
+  MAX_SLICES_PER_VLM_CALL,
+  readImageDimensions,
+  type ImageDimensions,
+} from './long-screenshot'
 import { MAX_ATTACHMENT_BYTES, MAX_BODY_CHARS, MAX_TOTAL_ATTACHMENT_BYTES, windowBodyText } from './mime'
 import { hasPdfHeader, prepareStatementPdf } from './pdf'
 import type { AiConfig, MultimodalParseEnvelope, ParsedStatementItem } from './types'
@@ -35,7 +42,7 @@ export interface StatementParseOptions {
   text?: string | null
   pdf?: StatementFile
   images?: StatementFile[]
-  imagesBinding?: Pick<ImagesBinding, 'input'>
+  imagesBinding?: Pick<ImagesBinding, 'input'> & Partial<Pick<ImagesBinding, 'info'>>
 }
 
 export type ParseFailureKind = 'infra' | 'content'
@@ -169,14 +176,27 @@ export function normalizeStatementEnvelope(value: unknown): MultimodalParseEnvel
   }
   const entries = Array.isArray(row.statements) ? row.statements : [row]
   const statements = entries.map(entry => statement(entry, kind)).filter((value): value is ParsedStatementItem => value !== null)
-  // A duplicated output currency is ambiguous. Never sum or auto-commit those amounts.
+  // A duplicated output currency on the SAME card is ambiguous. Never sum or auto-commit those amounts.
+  // Distinct cards (e.g. multi-card repayment list screenshots in CNY) are NOT duplicate-currency candidates.
   const counts = new Map<string, number>()
-  for (const item of statements) if (item.currency) counts.set(item.currency, (counts.get(item.currency) ?? 0) + 1)
+  const cardCurrencyKey = (item: ParsedStatementItem): string | null => {
+    if (!item.currency) return null
+    const bank = (item.bank_name ?? '').trim().toLowerCase()
+    const tail = (item.card_last4 ?? '').trim()
+    return `${bank}|${tail}|${item.currency}`
+  }
+  for (const item of statements) {
+    const key = cardCurrencyKey(item)
+    if (key) counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
   return {
     is_bill: true, email_kind: 'statement',
-    statements: statements.map(item => item.currency && (counts.get(item.currency) ?? 0) > 1
-      ? { ...item, warnings: [...(item.warnings ?? []), '同币种金额存在多条候选，请核对'] }
-      : item),
+    statements: statements.map(item => {
+      const key = cardCurrencyKey(item)
+      return key && (counts.get(key) ?? 0) > 1
+        ? { ...item, warnings: [...(item.warnings ?? []), '同币种金额存在多条候选，请核对'] }
+        : item
+    }),
   }
 }
 
@@ -282,16 +302,82 @@ function parseStatementText(
   })
 }
 
-async function resizeStatementImage(file: StatementFile, binding: Pick<ImagesBinding, 'input'>): Promise<StatementFile> {
-  const stream = new ReadableStream<Uint8Array>({
+function bytesToStream(bytes: Uint8Array): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
     start(controller) {
-      controller.enqueue(file.bytes)
+      controller.enqueue(bytes)
       controller.close()
     },
   })
-  const output = await binding.input(stream).transform({ width: 2048, fit: 'scale-down' })
+}
+
+async function resizeStatementImage(file: StatementFile, binding: Pick<ImagesBinding, 'input'>): Promise<StatementFile> {
+  const output = await binding.input(bytesToStream(file.bytes)).transform({ width: 2048, fit: 'scale-down' })
     .output({ format: 'image/jpeg', quality: 85 })
   return { ...file, bytes: new Uint8Array(await output.response().arrayBuffer()), contentType: 'image/jpeg' }
+}
+
+async function probeImageDimensions(
+  file: StatementFile,
+  binding?: Pick<ImagesBinding, 'input'> & Partial<Pick<ImagesBinding, 'info'>>,
+): Promise<ImageDimensions | null> {
+  const parsed = readImageDimensions(file.bytes)
+  if (parsed) return parsed
+  if (!binding?.info) return null
+  try {
+    const info = await binding.info(bytesToStream(file.bytes))
+    if ('width' in info && 'height' in info && typeof info.width === 'number' && typeof info.height === 'number') {
+      return { width: info.width, height: info.height }
+    }
+  } catch {
+    // 忽略探测异常，回退普通单图解析
+  }
+  return null
+}
+
+async function prepareStatementImageTiles(
+  file: StatementFile,
+  binding?: Pick<ImagesBinding, 'input'> & Partial<Pick<ImagesBinding, 'info'>>,
+): Promise<{ tiles: StatementFile[]; sliced: boolean }> {
+  const mime = sniffStatementImage(file.bytes)
+  if (!mime) return { tiles: [file], sliced: false }
+
+  const dims = await probeImageDimensions(file, binding)
+  const slices = dims ? computeLongScreenshotSlices(dims.width, dims.height) : []
+
+  if (slices.length > 1 && binding) {
+    try {
+      const tiles: StatementFile[] = []
+      for (const slice of slices) {
+        const output = await binding
+          .input(bytesToStream(file.bytes))
+          .transform({
+            trim: { top: slice.top, bottom: slice.bottom, left: 0, right: 0 },
+            width: 1536,
+            fit: 'scale-down',
+          })
+          .output({ format: 'image/jpeg', quality: 85 })
+        const bytes = new Uint8Array(await output.response().arrayBuffer())
+        tiles.push({
+          bytes,
+          contentType: 'image/jpeg',
+          filename: file.filename
+            ? `${file.filename}#slice-${slice.index + 1}-of-${slices.length}`
+            : `slice-${slice.index + 1}-of-${slices.length}.jpg`,
+        })
+      }
+      if (tiles.length > 0) {
+        return { tiles, sliced: true }
+      }
+    } catch {
+      // 切片失败时退回普通单图路径，不阻断导入
+    }
+  }
+
+  const single = binding && (mime === 'image/heic' || file.bytes.length > 4 * 1024 * 1024)
+    ? await resizeStatementImage(file, binding).catch(() => file)
+    : file
+  return { tiles: [single], sliced: false }
 }
 
 export async function parseMultimodalStatement(options: StatementParseOptions): Promise<StatementParseOutcome> {
@@ -335,21 +421,104 @@ export async function parseMultimodalStatement(options: StatementParseOptions): 
       }
       const metadata = buildEmailMetadataHeader(options)
       const bodySummary = buildBodySummary(options.text)
-      const promptText = buildPromptIntro('解析这些账单截图。', metadata, bodySummary)
-      const content: Exclude<BillAiContent, string> = [{ type: 'text', text: promptText }]
+      const referenceDateBlock = options.date?.trim()
+        ? `[Reference Date]\n${options.date.trim().slice(0, 10)}`
+        : ''
+
+      const preparedTiles: Array<{ url: string }> = []
+      let hasLongScreenshot = false
       for (const input of options.images) {
-        let mime = sniffStatementImage(input.bytes)
-        const image = options.imagesBinding && mime && (mime === 'image/heic' || input.bytes.length > 4 * 1024 * 1024)
-          ? await resizeStatementImage(input, options.imagesBinding).catch(() => input) : input
-        mime = sniffStatementImage(image.bytes)
-        if (!mime || mime === 'image/heic' || image.bytes.length > MAX_ATTACHMENT_BYTES) {
-          return { status: 'parse_failed', error: '图片格式无效或暂不支持' }
+        const prepared = await prepareStatementImageTiles(input, options.imagesBinding)
+        if (prepared.sliced) hasLongScreenshot = true
+        for (const tile of prepared.tiles) {
+          const mime = sniffStatementImage(tile.bytes)
+          if (!mime || mime === 'image/heic' || tile.bytes.length > MAX_ATTACHMENT_BYTES) {
+            return { status: 'parse_failed', error: '图片格式无效或暂不支持' }
+          }
+          preparedTiles.push({ url: dataUrl(tile.bytes, mime) })
         }
-        content.push({ type: 'image_url', image_url: { url: dataUrl(image.bytes, mime), detail: 'high' } })
       }
-      parsed = await requestBillJson(options.config, systemPrompt, content, {
-        jsonSchema: MULTIMODAL_STATEMENT_SCHEMA,
-      })
+
+      const baseInstruction = hasLongScreenshot
+        ? `解析这张长截图的重叠纵向分片（共 ${preparedTiles.length} 片，按从上到下顺序排列）。若为云闪付/支付宝/微信信用卡还款账单列表页，请提取每张已出账单卡片并去除分片交界处的重复卡片。`
+        : '解析这些账单截图。若为云闪付/支付宝/微信信用卡还款账单列表页，请提取每张已出账单卡片。'
+
+      if (preparedTiles.length <= MAX_SLICES_PER_VLM_CALL) {
+        const promptText = [
+          buildPromptIntro(baseInstruction, metadata, bodySummary),
+          referenceDateBlock,
+        ].filter(Boolean).join('\n\n')
+        const content: Exclude<BillAiContent, string> = [
+          { type: 'text', text: promptText },
+          ...preparedTiles.map(tile => ({
+            type: 'image_url' as const,
+            image_url: { url: tile.url, detail: 'high' as const },
+          })),
+        ]
+        parsed = await requestBillJson(options.config, systemPrompt, content, {
+          jsonSchema: MULTIMODAL_STATEMENT_SCHEMA,
+        })
+      } else {
+        // 超长截图（>4 片）分批送入 VLM，避免单次输出过长被截断或超时，最后合并去重。
+        const batchEnvelopes: MultimodalParseEnvelope[] = []
+        const totalBatches = Math.ceil(preparedTiles.length / MAX_SLICES_PER_VLM_CALL)
+        for (let b = 0; b < totalBatches; b++) {
+          const start = b * MAX_SLICES_PER_VLM_CALL
+          const batchTiles = preparedTiles.slice(start, start + MAX_SLICES_PER_VLM_CALL)
+          const batchInstruction =
+            `解析这张长截图的第 ${start + 1}–${start + batchTiles.length} 片（共 ${preparedTiles.length} 片，按从上到下顺序排列，相邻分片含重叠区）。` +
+            '请提取本批次分片中清晰可见的每张已出账单信用卡，并去除本批次重叠处的重复项。'
+          const promptText = [
+            buildPromptIntro(batchInstruction, metadata, bodySummary),
+            referenceDateBlock,
+          ].filter(Boolean).join('\n\n')
+          const content: Exclude<BillAiContent, string> = [
+            { type: 'text', text: promptText },
+            ...batchTiles.map(tile => ({
+              type: 'image_url' as const,
+              image_url: { url: tile.url, detail: 'high' as const },
+            })),
+          ]
+          const rawBatch = await requestBillJson(options.config, systemPrompt, content, {
+            jsonSchema: MULTIMODAL_STATEMENT_SCHEMA,
+          })
+          batchEnvelopes.push(normalizeStatementEnvelope(rawBatch))
+        }
+        const mergedStatements = deduplicateStatements(
+          batchEnvelopes.flatMap(env => (env.is_bill ? env.statements : [])),
+        )
+        if (mergedStatements.length === 0) {
+          const firstNonBill = batchEnvelopes.find(env => !env.is_bill)
+          return {
+            status: 'ready',
+            envelope: {
+              is_bill: false,
+              email_kind: firstNonBill?.email_kind ?? 'other',
+              non_bill_reason: firstNonBill?.non_bill_reason ?? '未识别到可入账的账单要素',
+              statements: [],
+            },
+            preparedPdf,
+          }
+        }
+        return {
+          status: 'ready',
+          envelope: {
+            is_bill: true,
+            email_kind: 'statement',
+            statements: mergedStatements,
+          },
+          preparedPdf,
+        }
+      }
+      const normalized = normalizeStatementEnvelope(parsed)
+      const finalEnvelope: MultimodalParseEnvelope =
+        normalized.is_bill && (hasLongScreenshot || preparedTiles.length > 1)
+          ? { ...normalized, statements: deduplicateStatements(normalized.statements) }
+          : normalized
+      if (finalEnvelope.is_bill && !finalEnvelope.statements.length) {
+        return { status: 'parse_failed', error: '解析未返回账单字段', preparedPdf }
+      }
+      return { status: 'ready', envelope: finalEnvelope, preparedPdf }
     } else if (options.text?.trim()) {
       parsed = await parseStatementText(options, windowBodyText(options.text, MAX_BODY_CHARS), systemPrompt)
     } else {

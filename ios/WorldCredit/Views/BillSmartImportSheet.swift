@@ -39,16 +39,58 @@ struct BillSmartImportSheet: View {
     @State private var isSubmitting = false
     @State private var errorMessage: String?
     @State private var nonBillWarning: String?
-    @State private var createdDraft: BillImportDraftDTO?
+    @State private var createdDrafts: [BillImportDraftDTO] = []
+    @State private var activeDraftIndex = 0
 
     private static let maxSingleFileBytes = 10 * 1024 * 1024
     private static let maxTotalImageBytes = 20 * 1024 * 1024
 
     var body: some View {
         NavigationStack {
-            if let createdDraft {
-                DraftConfirmView(draftId: createdDraft.id, initialDraft: createdDraft) {
-                    dismiss()
+            if !createdDrafts.isEmpty {
+                let safeIndex = min(activeDraftIndex, createdDrafts.count - 1)
+                let currentDraft = createdDrafts[safeIndex]
+                VStack(spacing: 0) {
+                    if createdDrafts.count > 1 {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("已识别 \(createdDrafts.count) 份账单草稿，请逐一核对入账：")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(WCColors.accentLight)
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(Array(createdDrafts.enumerated()), id: \.element.id) { idx, item in
+                                        Button {
+                                            activeDraftIndex = idx
+                                        } label: {
+                                            Text(Self.draftTabLabel(item))
+                                                .font(.caption.weight(.semibold))
+                                                .padding(.horizontal, 10)
+                                                .padding(.vertical, 6)
+                                                .background(
+                                                    idx == safeIndex ? WCColors.accent : WCColors.surface,
+                                                    in: Capsule()
+                                                )
+                                                .foregroundStyle(idx == safeIndex ? .white : WCColors.textSecondary)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(WCColors.bg)
+                    }
+
+                    DraftConfirmView(draftId: currentDraft.id, initialDraft: currentDraft) {
+                        if createdDrafts.count > 1 {
+                            createdDrafts.remove(at: safeIndex)
+                            activeDraftIndex = min(safeIndex, createdDrafts.count - 1)
+                        } else {
+                            dismiss()
+                        }
+                    }
+                    .id(currentDraft.id)
                 }
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
@@ -238,7 +280,7 @@ struct BillSmartImportSheet: View {
                                 }
                             }
                         } footer: {
-                            Text("单张 ≤ 10MB，合计 ≤ 20MB，支持 PNG / JPEG / HEIC。")
+                            Text("支持云闪付 / 支付宝 / 微信还款列表长截图；单张 ≤ 10MB，合计 ≤ 20MB，支持 PNG / JPEG / HEIC。")
                         }
                     case .pdf:
                         Section {
@@ -420,13 +462,31 @@ struct BillSmartImportSheet: View {
                 nonBillWarning = res.message ?? "识别结果疑似非账单内容，请核对或转为手动填写。"
                 return
             }
-            if let first = res.drafts.first {
-                createdDraft = first
+            if !res.drafts.isEmpty {
+                createdDrafts = res.drafts
+                activeDraftIndex = 0
             } else {
                 errorMessage = res.message ?? "未生成草稿"
             }
         } catch {
             errorMessage = "导入失败：\(error.localizedDescription)"
         }
+    }
+
+    private static func draftTabLabel(_ draft: BillImportDraftDTO) -> String {
+        let bank = draft.parsedPayload?.bankName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let tail = draft.parsedPayload?.cardLast4?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let currency = (draft.parsedPayload?.currency ?? "CNY").uppercased()
+        let amountText: String = {
+            if let amount = draft.parsedPayload?.billAmount {
+                return String(format: "%.2f", amount)
+            }
+            return "—"
+        }()
+        if !bank.isEmpty || !tail.isEmpty {
+            let title = bank.isEmpty ? "信用卡" : bank
+            return tail.isEmpty ? "\(title) · \(amountText)" : "\(title)(\(tail)) · \(amountText)"
+        }
+        return "\(currency) · \(amountText)"
     }
 }

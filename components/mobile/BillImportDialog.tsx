@@ -128,6 +128,29 @@ function isAcceptedPdf(file: File): boolean {
   return mime === 'application/pdf' || name.endsWith('.pdf')
 }
 
+function isMultiCardDraftBatch(drafts: BillImportDraftOmnibus[]): boolean {
+  if (drafts.length <= 1) return false
+  const keys = new Set<string>()
+  for (const d of drafts) {
+    const bank = (d.parsed_payload.bank_name ?? '').trim().toLowerCase()
+    const tail = (d.parsed_payload.card_last4 ?? '').trim()
+    const cardKey = d.card_id || (bank || tail ? `${bank}|${tail}` : '')
+    if (cardKey) keys.add(cardKey)
+  }
+  return keys.size > 1
+}
+
+function formatDraftTabLabel(d: BillImportDraftOmnibus, isMultiCard: boolean): string {
+  const p = d.parsed_payload
+  const amount = formatDraftAmount(p.bill_amount, p.currency)
+  const bank = p.bank_name?.trim()
+  const tail = p.card_last4?.trim()
+  if (isMultiCard && (bank || tail)) {
+    return `${bank || '信用卡'}${tail ? `(${tail})` : ''} · ${amount}`
+  }
+  return `${p.currency || 'CNY'} · ${amount}`
+}
+
 function confidenceBadge(confidence: number | null): { label: string; cls: string } {
   const score = confidence ?? 0
   if (score >= 0.85) {
@@ -662,10 +685,10 @@ export function BillImportDialog({
           <label className='flex min-h-[112px] cursor-pointer flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-d-border bg-d-bg/60 p-4 text-center transition-colors hover:border-d-accent'>
             <UploadIcon size={28} className='text-d-accent-light' />
             <span className='text-[14px] font-semibold text-d-text'>
-              点击选择账单截图（最多 3 张）
+              点击选择账单截图（支持云闪付 / 支付宝 / 微信长截图，最多 3 张）
             </span>
             <span className='text-[12px] text-d-muted'>
-              支持 PNG / JPEG / WebP / HEIC，单张 ≤ 10MB，合计 ≤ 20MB
+              支持 PNG / JPEG / WebP / HEIC，单张 ≤ 10MB，合计 ≤ 20MB；超长列表截图将自动分段识别多张信用卡
             </span>
             <input
               type='file'
@@ -877,33 +900,39 @@ export function BillImportDialog({
 
     return (
       <div className='flex flex-col gap-3.5 pt-2'>
-        {drafts.length > 1 && (
-          <div className='rounded-xl border border-d-accent/30 bg-d-subtle p-3'>
-            <p className='text-[12px] font-semibold text-d-accent-light'>
-              该多币种月结单已拆分为 {drafts.length} 份独立账单草稿，请分别核对入账：
-            </p>
-            <div className='mt-2 flex flex-wrap gap-1.5'>
-              {drafts.map((d, idx) => (
-                <button
-                  key={d.id}
-                  type='button'
-                  onClick={() => {
-                    setActiveDraftIdx(idx)
-                  }}
-                  className={
-                    'rounded-full px-3 py-1 text-[12px] font-semibold ' +
-                    (idx === activeDraftIdx
-                      ? 'bg-d-accent text-white'
-                      : 'border border-d-border bg-d-surface text-d-muted')
-                  }
-                >
-                  {d.parsed_payload.currency || 'CNY'} ·{' '}
-                  {formatDraftAmount(d.parsed_payload.bill_amount, d.parsed_payload.currency)}
-                </button>
-              ))}
+        {drafts.length > 1 && (() => {
+          const multiCard = isMultiCardDraftBatch(drafts)
+          return (
+            <div className='rounded-xl border border-d-accent/30 bg-d-subtle p-3'>
+              <p className='text-[12px] font-semibold text-d-accent-light'>
+                {multiCard
+                  ? `已识别出 ${drafts.length} 张信用卡账单草稿，请逐一核对入账（也可点「暂存草稿箱」稍后处理）：`
+                  : `该多币种月结单已拆分为 ${drafts.length} 份独立账单草稿，请分别核对入账：`}
+              </p>
+              <div className='mt-2 flex flex-wrap gap-1.5'>
+                {drafts.map((d, idx) => (
+                  <button
+                    key={d.id}
+                    type='button'
+                    onClick={() => {
+                      setActiveDraftIdx(idx)
+                      setConfirmAutoCreateCard(false)
+                      setDuplicateConflict(null)
+                    }}
+                    className={
+                      'rounded-full px-3 py-1 text-[12px] font-semibold ' +
+                      (idx === activeDraftIdx
+                        ? 'bg-d-accent text-white'
+                        : 'border border-d-border bg-d-surface text-d-muted')
+                    }
+                  >
+                    {formatDraftTabLabel(d, multiCard)}
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
-        )}
+          )
+        })()}
 
         <div className='flex flex-wrap items-center gap-2'>
           <span className='text-[13px] font-semibold text-d-text'>识别置信度</span>
@@ -1157,6 +1186,15 @@ export function BillImportDialog({
           <Button variant='secondary' onClick={() => void handleSaveToDraftBox()} disabled={loading}>
             暂存草稿箱
           </Button>
+          {drafts.length > 1 && (
+            <Button
+              variant='ghost'
+              onClick={() => void handleDiscardCurrentDraft()}
+              disabled={loading}
+            >
+              跳过此条
+            </Button>
+          )}
           <Button
             onClick={() => void handleConfirmCurrentDraft(false)}
             disabled={!canConfirmCurrentDraft || loading}

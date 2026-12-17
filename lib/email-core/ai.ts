@@ -84,13 +84,25 @@ ${BILL_COMMON_RULES}
 如果不是账单邮件，返回 {"is_bill": false}${formatBankNamesGrounding(options?.bankNames)}`;
 }
 
+const REPAYMENT_LIST_SCREENSHOT_RULES = `第三方还款列表页长截图规则（云闪付 / 支付宝 / 微信「信用卡还款」账单列表页）：
+- 云闪付、支付宝、微信的「信用卡还款」账单列表页或待还卡片汇总页（单张截图或长截图重叠分片）属于合法账单来源，必须返回 is_bill: true、email_kind: "statement"，严禁误判为 "payment_reminder" 或 "other"。
+- 列表页包含多张信用卡时，将每张「已出账单且有明确应还金额」的卡片分别拆成 statements 数组中的独立项（一卡一项），保留各自的 bank_name、card_last4、bill_amount、due_date、bill_month、currency（大陆还款列表未标外币时默认 "CNY"）及可见的 holder_hint。
+- 过滤非账单条目：跳过页面顶部的「本月合计/全部待还总额」汇总行；跳过仅显示「未出账单」「暂未出账」「查账单」「导入账单」「添加信用卡」等无具体本期应还金额的条目；跳过仅显示「已还清」「本期已还清」「本月无需还款」且无金额数字的条目（若明确写出「本期应还 0.00」则保留为 0 账单）。
+- 金额口径：同一张卡同时展示「本期应还/账单金额」与「剩余应还」时，bill_amount 优先取「本期应还/账单金额」；若界面只显示「剩余应还」而无账单总额，则填该金额并在 warnings 中注明「截图仅显示剩余应还金额，如已部分还款请核对账单总额」。
+- 还款日与账单月推算：若输入提供 [Reference Date]（参考日期 YYYY-MM-DD）：
+  * 列表页仅写月日（如「12月25日还款」「01月05日到期」「12-25 到期」「本月25日还款」）时，结合 [Reference Date] 补全年份（注意跨年：12 月截图里的 1 月还款日为次年 1 月），输出完整 YYYY-MM-DD，due_date_status 填 "exact"。
+  * 列表页仅写倒计时（如「距离还款日还有5天」「5天后到期」「今日到期」「明天到期」「已逾期2天」）时，基于 [Reference Date] 推算完整 YYYY-MM-DD，due_date_status 填 "exact"，并在 warnings 中注明「还款日由截图倒计时推算，请核对」。
+  * 列表页未直接写账单月份时，bill_month 按对应账期填 YYYY-MM（通常与 due_date 同月或参考日期当月）。
+- 重叠分片去重：当输入包含同一张长截图的多张重叠分片时，相邻分片交界处可能重复出现同一张卡，每张卡（同银行+同尾号+同金额）只输出一次；若某张卡在边缘被截断而相邻分片完整可见，以完整可见的为准。`;
+
 export function buildMultimodalSystemPrompt(options?: { bankNames?: string[] }): string {
   return `你是银行账单解析助手。从邮件正文、PDF 或账单截图中提取信用卡账单信息，返回统一结构 JSON：
 {"is_bill":true,"email_kind":"statement","non_bill_reason":null,"statements":[{"bank_name":"","card_last4":"","account_tail":null,"bill_amount":0,"min_payment":null,"credit_limit":null,"due_date":"YYYY-MM-DD","due_date_status":"exact","bill_month":"YYYY-MM","statement_date":null,"statement_day":null,"statement_scope":"unknown","currency":"CNY","confidence":0.9,"holder_hint":null,"warnings":[],"card_subtotals":null,"items":null,"formula_breakdown":null}]}
 同一张月结单每种应还币种各返回一项，填原始 ISO 4217 币种和原币金额，禁止跨币求和或换算。
 保留明确可见的 holder_hint、card_subtotals 和交易 items。缺失金额或币种填 null，不能猜测。
+${REPAYMENT_LIST_SCREENSHOT_RULES}
 ${BILL_COMMON_RULES}
-如果不是账单邮件，is_bill 为 false，statements 为空数组 []，并填写 email_kind 与 non_bill_reason。${formatBankNamesGrounding(options?.bankNames)}`;
+如果不是账单邮件或账单截图，is_bill 为 false，statements 为空数组 []，并填写 email_kind 与 non_bill_reason。${formatBankNamesGrounding(options?.bankNames)}`;
 }
 
 export const BILL_SYSTEM_PROMPT = buildBillSystemPrompt();

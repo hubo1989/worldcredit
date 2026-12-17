@@ -671,4 +671,95 @@ describe('HUB-157 Web omnibus UI & utilities', () => {
       })
     )
   })
+
+  it('BillImportDialog 长截图识别出多张信用卡时展示银行与尾号标签并支持切换与跳过', async () => {
+    const billDraftsMod = await import('@/lib/api/billDrafts')
+    vi.mocked(billDraftsMod.discardBillImportDraft).mockResolvedValueOnce(undefined)
+
+    mockUploadAttachment.mockResolvedValueOnce({
+      id: 'att-long-1',
+      record_type: 'draft',
+      record_id: 'pre-1',
+      storage_path: 'draft-files/u-1/long.png',
+      file_name: 'unionpay-long.png',
+      file_type: 'image/png',
+      file_size: 4096,
+    })
+
+    mockCallRpc.mockImplementation((mod: string, fn: string) => {
+      if (mod === 'billDrafts' && fn === 'importAndParseBill') {
+        return Promise.resolve({
+          outcome: 'drafts_created',
+          drafts: [
+            {
+              id: 'draft-cmb',
+              created_by: 'u-1',
+              card_id: 'card-hk',
+              source_type: 'image',
+              parsed_payload: {
+                bank_name: '招商银行',
+                card_last4: '8888',
+                currency: 'CNY',
+                bill_month: '2026-12',
+                bill_amount: 3200.5,
+                due_date: '2026-12-25',
+              },
+              status: 'draft',
+              parse_status: 'ready',
+              created_at: '2026-12-17T00:00:00Z',
+            },
+            {
+              id: 'draft-ccb',
+              created_by: 'u-1',
+              card_id: 'card-us',
+              source_type: 'image',
+              parsed_payload: {
+                bank_name: '建设银行',
+                card_last4: '4321',
+                currency: 'CNY',
+                bill_month: '2026-12',
+                bill_amount: 1500,
+                due_date: '2026-12-28',
+              },
+              status: 'draft',
+              parse_status: 'ready',
+              created_at: '2026-12-17T00:00:00Z',
+            },
+          ],
+        })
+      }
+      return Promise.resolve(null)
+    })
+
+    render(
+      <BillImportDialog
+        open={true}
+        onClose={() => {}}
+        onImportSuccess={() => {}}
+        cards={sampleCards}
+        userId='u-1'
+        initialSourceType='image'
+      />
+    )
+
+    const fileInput = screen.getByLabelText('选择账单截图')
+    const pngFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'unionpay-long.png', {
+      type: 'image/png',
+    })
+    fireEvent.change(fileInput, { target: { files: [pngFile] } })
+    fireEvent.click(screen.getByRole('button', { name: /开始解析/ }))
+
+    await waitFor(() => {
+      expect(screen.getByText(/已识别出 2 张信用卡账单草稿/)).toBeTruthy()
+    })
+    expect(screen.getByRole('button', { name: /招商银行\(8888\)/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /建设银行\(4321\)/ })).toBeTruthy()
+
+    // 跳过当前第 1 张卡，自动切到剩余的第 2 张卡
+    fireEvent.click(screen.getByRole('button', { name: '跳过此条' }))
+    await waitFor(() => {
+      expect(billDraftsMod.discardBillImportDraft).toHaveBeenCalledWith('draft-cmb')
+      expect(screen.getByDisplayValue('1500')).toBeTruthy()
+    })
+  })
 })

@@ -32,6 +32,8 @@ export interface BillImportCoreRequest {
   pdfPassword: string | null
   holderId?: string | null
   cardId?: string | null
+  /** 参考日期（YYYY-MM-DD），供长截图等无年份月日/倒计时推算完整还款日。 */
+  referenceDate?: string | null
   /** 上一次解析失败的原因，供内核决定是否值得重试。 */
   previousError?: string | null
 }
@@ -127,7 +129,10 @@ async function parseWithMultimodalCore(
   req: BillImportCoreRequest,
 ): Promise<BillImportCoreResult> {
   const db = getDb()
-  const env = getWorkerEnv() as { SESSION_SECRET?: string; IMAGES?: Pick<ImagesBinding, 'input'> }
+  const env = getWorkerEnv() as {
+    SESSION_SECRET?: string
+    IMAGES?: Pick<ImagesBinding, 'input'> & Partial<Pick<ImagesBinding, 'info'>>
+  }
   const pdf = req.attachments.find(att => hasPdfHeader(att.bytes) || att.contentType === 'application/pdf')
   const context = [req.rawText, ...req.attachments.map(att => att.fileName)].filter(Boolean).join('\n')
 
@@ -164,6 +169,7 @@ async function parseWithMultimodalCore(
       holderId: req.holderId ?? card?.holder_id,
       bankId: card?.bank_id ?? bank?.id,
       context,
+      date: req.referenceDate ?? (pdf ? undefined : new Date().toISOString().slice(0, 10)),
       text: req.rawText,
       pdf: pdf && toStatementFile(pdf),
       images: pdf ? undefined : req.attachments.map(toStatementFile),

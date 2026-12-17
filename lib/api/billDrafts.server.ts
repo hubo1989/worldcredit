@@ -10,7 +10,7 @@
 //      绝不静默覆盖，也绝不写 bill_amount_override（spec 13 的钉住列）。
 
 import { query, queryOne, execute, batch, uuid, now } from '../db'
-import { getWorkerEnv } from '../db/client'
+import { getDb, getWorkerEnv } from '../db/client'
 import type { Bill } from '../types'
 import { createBill } from './bills.server'
 import type { BillItemInput } from './bills.server'
@@ -21,8 +21,14 @@ import { assertUserAiConsent } from '../ai-consent.server'
 import { RpcDomainError } from './errors'
 import { extractValidCreditLimit, isExactDueDate } from '../email-core/due-date'
 import { matchesBankNames, resolveEffectiveBankNames } from '../email-core/bank-aliases'
-import { deriveBillingDayFromEmail } from '../email-core/bills'
+import {
+  deriveBillingDayFromEmail,
+  loadHolderScope,
+  resolveBillAttribution,
+} from '../email-core/bills'
 import { matchHolderNames, type HolderRecord } from '../email-core/holders'
+import { isMultiCardStatementBatch } from '../email-core/long-screenshot'
+import type { ParsedStatementItem } from '../email-core/types'
 import { billStatusRecalcStatement, effectiveBillAmount } from '../utils'
 import {
   runBillImportCore,
@@ -31,7 +37,7 @@ import {
 } from './bill-import-core.server'
 import { createPasswordRule } from './passwordVault.server'
 import { createEmailRecognitionRule } from './emailRules.server'
-import { extractSenderEmail } from '../email-core/rules'
+import { extractSenderEmail, loadUserEmailRules } from '../email-core/rules'
 import {
   tableColumns,
   hasColumn,
@@ -1051,38 +1057,114 @@ export async function importAndParseBill(
   }
 
   const statements = core.statements.length > 0 ? core.statements : [basePayload]
-  const cardCurrency = statements.length > 1 ? await selectedCardCurrency(input.card_id) : undefined
+  const multiCardBatch = isMultiCardStatementBatch(statements)
+  const cardCurrency =
+    statements.length > 1 && !multiCardBatch ? await selectedCardCurrency(input.card_id) : undefined
+
+  // 自动匹配信用卡：对未指定卡片（或多卡长截图批次）的每条账单调用共享归属解析器。
+  const needsAutoAttribution = statements.some(
+    s => !s.card_id && Boolean(s.bank_name?.trim()) && (multiCardBatch || !input.card_id),
+  )
+  let holderScope: Awaited<ReturnType<typeof loadHolderScope>> | undefined
+  let userRules: Awaited<ReturnType<typeof loadUserEmailRules>> | undefined
+  if (needsAutoAttribution) {
+    try {
+      const db = getDb()
+      ;[holderScope, userRules] = await Promise.all([
+        loadHolderScope(db, userId),
+        loadUserEmailRules(db, userId),
+      ])
+    } catch {
+      holderScope = undefined
+      userRules = undefined
+    }
+  }
+
+  const draftInputs: CreateDraftInput[] = []
+  for (let index = 0; index < statements.length; index++) {
+    const statement = statements[index]
+    const normalizedStmt = normalizeCurrency(
+      {
+        ...basePayload,
+        ...statement,
+        attachment_ids: attachments.map(item => item.record.id),
+      },
+      core.parser === 'core' ? undefined : 'CNY',
+    )
+
+    let cardId: string | null =
+      statement.card_id ??
+      (!multiCardBatch &&
+      (statements.length === 1 || (cardCurrency && normalizedStmt.currency === cardCurrency))
+        ? (input.card_id ?? null)
+        : null)
+    let holderId: string | null = input.holder_id ?? null
+    let attributionSource: AttributionSource = input.holder_id ? 'manual' : 'unknown'
+    let attributionTrusted = !!input.holder_id
+    let candidateCardIds = normalizedStmt.candidate_card_ids
+
+    if (!cardId && holderScope && normalizedStmt.bank_name?.trim()) {
+      try {
+        const attribution = await resolveBillAttribution(
+          getDb(),
+          {
+            userId,
+            statement: {
+              ...normalizedStmt,
+              is_bill: true,
+              bank_name: normalizedStmt.bank_name ?? undefined,
+              bill_amount: normalizedStmt.bill_amount ?? undefined,
+            } as ParsedStatementItem,
+            defaultHolderId: input.holder_id ?? undefined,
+          },
+          holderScope,
+          userRules,
+        )
+        if (attribution.cardId) {
+          cardId = attribution.cardId
+          holderId = attribution.holderId ?? holderId
+          attributionSource = attribution.source
+          attributionTrusted = attribution.trusted
+        } else if (attribution.holderId && !holderId) {
+          holderId = attribution.holderId
+          attributionSource = attribution.source
+          attributionTrusted = attribution.trusted
+        }
+        if (attribution.candidateCardIds.length > 0) {
+          candidateCardIds = attribution.candidateCardIds
+        }
+      } catch {
+        // 自动归属失败不阻断草稿创建，保留手工选卡能力
+      }
+    }
+
+    draftInputs.push({
+      created_by: userId,
+      card_id: cardId,
+      holder_id: holderId,
+      source_type: sourceType,
+      raw_text: rawText,
+      file_ref: attachments[0]?.record.id ?? null,
+      parsed_payload: {
+        ...normalizedStmt,
+        card_id: cardId ?? undefined,
+        ...(candidateCardIds?.length ? { candidate_card_ids: candidateCardIds } : {}),
+      },
+      confidence: statement.confidence ?? null,
+      parse_status: 'ready',
+      attribution_source: attributionSource,
+      attribution_trusted: attributionTrusted,
+      batch_id: batchId,
+      source_label: attachments[0]?.record.file_name ?? '文本导入',
+      file_sha256: attachments[0]?.sha256 ?? null,
+      // The unique request key identifies the whole batch through its first row.
+      client_request_id: index === 0 ? clientRequestId : null,
+    })
+  }
+
   let drafts: BillImportDraft[]
   try {
-    drafts = await createDrafts(statements.map((statement, index) => {
-      const cardId = statement.card_id ?? (
-        statements.length === 1 || (cardCurrency && statement.currency === cardCurrency)
-          ? input.card_id : null
-      )
-      return {
-        created_by: userId,
-        card_id: cardId ?? null,
-        holder_id: input.holder_id ?? null,
-        source_type: sourceType,
-        raw_text: rawText,
-        file_ref: attachments[0]?.record.id ?? null,
-        parsed_payload: normalizeCurrency({
-          ...basePayload,
-          ...statement,
-          card_id: cardId ?? undefined,
-          attachment_ids: attachments.map(item => item.record.id),
-        }, core.parser === 'core' ? undefined : 'CNY'),
-        confidence: statement.confidence ?? null,
-        parse_status: 'ready',
-        attribution_source: input.holder_id ? 'manual' : 'unknown',
-        attribution_trusted: !!input.holder_id,
-        batch_id: batchId,
-        source_label: attachments[0]?.record.file_name ?? '文本导入',
-        file_sha256: attachments[0]?.sha256 ?? null,
-        // The unique request key identifies the whole batch through its first row.
-        client_request_id: index === 0 ? clientRequestId : null,
-      }
-    }))
+    drafts = await createDrafts(draftInputs)
   } catch (error) {
     const concurrentReplay = await findReplay()
     if (concurrentReplay) return concurrentReplay
