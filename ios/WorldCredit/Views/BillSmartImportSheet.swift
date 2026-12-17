@@ -481,12 +481,7 @@ struct BillSmartImportSheet: View {
         let bank = draft.parsedPayload?.bankName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let tail = draft.parsedPayload?.cardLast4?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let currency = (draft.parsedPayload?.currency ?? "CNY").uppercased()
-        let amountText: String = {
-            if let amount = draft.parsedPayload?.billAmount {
-                return String(format: "%.2f", amount)
-            }
-            return "—"
-        }()
+        let amountText = DraftAmountLabel.format(draft.parsedPayload?.billAmount)
         if !bank.isEmpty || !tail.isEmpty {
             let title = bank.isEmpty ? "信用卡" : bank
             return tail.isEmpty ? "\(title) · \(amountText)" : "\(title)(\(tail)) · \(amountText)"

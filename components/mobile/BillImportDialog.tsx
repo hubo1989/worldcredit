@@ -134,7 +134,9 @@ function isMultiCardDraftBatch(drafts: BillImportDraftOmnibus[]): boolean {
   for (const d of drafts) {
     const bank = (d.parsed_payload.bank_name ?? '').trim().toLowerCase()
     const tail = (d.parsed_payload.card_last4 ?? '').trim()
-    const cardKey = d.card_id || (bank || tail ? `${bank}|${tail}` : '')
+    // 统一以 bank|tail 作为键：card_id 与 bank|tail 混用会把「单卡多币种拆分」
+    // （主币种段回填了 card_id、其余段只有 bank/tail）误判为多卡批次。
+    const cardKey = bank || tail ? `${bank}|${tail}` : (d.card_id ?? '')
     if (cardKey) keys.add(cardKey)
   }
   return keys.size > 1
@@ -611,6 +613,9 @@ export function BillImportDialog({
     setLoading(true)
     try {
       await discardBillImportDraft(currentDraft.id)
+      // 与 Tab 切换 / 确认成功路径一致：按草稿维度的状态不得泄漏到下一份草稿，
+      // 否则跳过已勾选「自动建卡」的草稿后，下一份草稿会继承勾选态而意外建卡入账。
+      setConfirmAutoCreateCard(false)
       setDuplicateConflict(null)
       if (drafts.length > 1) {
         const remaining = drafts.filter((_, idx) => idx !== activeDraftIdx)
@@ -918,6 +923,8 @@ export function BillImportDialog({
                       setActiveDraftIdx(idx)
                       setConfirmAutoCreateCard(false)
                       setDuplicateConflict(null)
+                      // 错误提示按草稿维度展示，切换草稿时不应残留上一份的错误。
+                      setError('')
                     }}
                     className={
                       'rounded-full px-3 py-1 text-[12px] font-semibold ' +
@@ -1192,7 +1199,8 @@ export function BillImportDialog({
               onClick={() => void handleDiscardCurrentDraft()}
               disabled={loading}
             >
-              跳过此条
+              {/* 该操作是服务端永久丢弃草稿（非「稍后回来处理」），文案需与行为一致。 */}
+              丢弃此条
             </Button>
           )}
           <Button
