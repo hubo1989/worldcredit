@@ -48,59 +48,7 @@ struct BillSmartImportSheet: View {
     var body: some View {
         NavigationStack {
             if !createdDrafts.isEmpty {
-                let safeIndex = min(activeDraftIndex, createdDrafts.count - 1)
-                let currentDraft = createdDrafts[safeIndex]
-                VStack(spacing: 0) {
-                    if createdDrafts.count > 1 {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("已识别 \(createdDrafts.count) 份账单草稿，请逐一核对入账：")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(WCColors.accentLight)
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 8) {
-                                    ForEach(Array(createdDrafts.enumerated()), id: \.element.id) { idx, item in
-                                        Button {
-                                            activeDraftIndex = idx
-                                        } label: {
-                                            Text(Self.draftTabLabel(item))
-                                                .font(.caption.weight(.semibold))
-                                                .padding(.horizontal, 10)
-                                                .padding(.vertical, 6)
-                                                .background(
-                                                    idx == safeIndex ? WCColors.accent : WCColors.surface,
-                                                    in: Capsule()
-                                                )
-                                                .foregroundStyle(idx == safeIndex ? .white : WCColors.textSecondary)
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                }
-                            }
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .background(WCColors.bg)
-                    }
-
-                    DraftConfirmView(
-                        draftId: currentDraft.id,
-                        initialDraft: currentDraft,
-                        dismissesOnCompletion: false
-                    ) {
-                        if createdDrafts.count > 1 {
-                            createdDrafts.remove(at: safeIndex)
-                            activeDraftIndex = min(safeIndex, createdDrafts.count - 1)
-                        } else {
-                            dismiss()
-                        }
-                    }
-                    .id(currentDraft.id)
-                }
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("完成") { dismiss() }
-                    }
-                }
+                draftReviewContent
             } else {
                 Form {
                     if let errorMessage {
@@ -343,6 +291,77 @@ struct BillSmartImportSheet: View {
         }
     }
 
+    /// 多草稿连续核对：顶部标签切换 + 当前草稿的 DraftConfirmView（由父视图接管收尾）。
+    /// 拆成独立 ViewBuilder，避免单个巨大 body 表达式让类型推断失败。
+    @ViewBuilder
+    private var draftReviewContent: some View {
+        let safeIndex = min(activeDraftIndex, createdDrafts.count - 1)
+        let currentDraft = createdDrafts[safeIndex]
+        VStack(spacing: 0) {
+            if createdDrafts.count > 1 {
+                draftTabBar(safeIndex: safeIndex)
+            }
+            DraftConfirmView(
+                draftId: currentDraft.id,
+                initialDraft: currentDraft,
+                dismissesOnCompletion: false
+            ) {
+                if createdDrafts.count > 1 {
+                    createdDrafts.remove(at: safeIndex)
+                    activeDraftIndex = min(safeIndex, createdDrafts.count - 1)
+                } else {
+                    dismiss()
+                }
+            }
+            .id(currentDraft.id)
+        }
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("完成") { dismiss() }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func draftTabBar(safeIndex: Int) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("已识别 \(createdDrafts.count) 份账单草稿，请逐一核对入账：")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(WCColors.blueLight)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    // enumerated() 的元素是元组，key path 不能指向元组元素；
+                    // 包一层 Identifiable 再 ForEach。
+                    ForEach(createdDrafts.indices.map { DraftTabItem(index: $0, draft: createdDrafts[$0]) }) { tab in
+                        Button {
+                            activeDraftIndex = tab.index
+                        } label: {
+                            Text(Self.draftTabLabel(tab.draft))
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(
+                                    tab.index == safeIndex ? WCColors.primaryAccent : WCColors.surface,
+                                    in: Capsule()
+                                )
+                                .foregroundStyle(tab.index == safeIndex ? .white : WCColors.textSecondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(WCColors.canvas)
+    }
+
+    private struct DraftTabItem: Identifiable {
+        let index: Int
+        let draft: BillImportDraftDTO
+        var id: String { draft.id }
+    }
+
     private var canSubmit: Bool {
         switch mode {
         case .text: return !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -478,10 +497,12 @@ struct BillSmartImportSheet: View {
     }
 
     private static func draftTabLabel(_ draft: BillImportDraftDTO) -> String {
-        let bank = draft.parsedPayload?.bankName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let tail = draft.parsedPayload?.cardLast4?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let currency = (draft.parsedPayload?.currency ?? "CNY").uppercased()
-        let amountText = DraftAmountLabel.format(draft.parsedPayload?.billAmount)
+        // parsedPayload 为非可选值（解码缺省给空 DTO），字段本身才是可选。
+        let payload = draft.parsedPayload
+        let bank = payload.bankName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let tail = payload.cardLast4?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let currency = (payload.currency ?? "CNY").uppercased()
+        let amountText = DraftAmountLabel.format(payload.billAmount)
         if !bank.isEmpty || !tail.isEmpty {
             let title = bank.isEmpty ? "信用卡" : bank
             return tail.isEmpty ? "\(title) · \(amountText)" : "\(title)(\(tail)) · \(amountText)"
