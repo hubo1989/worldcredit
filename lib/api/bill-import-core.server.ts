@@ -12,6 +12,7 @@ import { decryptPDF, hasPdfHeader, type PdfDecryptResult } from '../email-core/p
 import type { ParsedStatementItem } from '../email-core/types'
 import { tableColumns } from './schema-columns.server'
 import { recognizeBillFromText } from '../billRecognizer'
+import { getLocalTodayString } from '../utils'
 import type { BillDraftPayload } from './billDrafts.server'
 
 export type BillImportCoreParserKind = 'core' | 'ai_text' | 'offline_text' | 'none'
@@ -32,6 +33,8 @@ export interface BillImportCoreRequest {
   pdfPassword: string | null
   holderId?: string | null
   cardId?: string | null
+  /** 参考日期（YYYY-MM-DD），供长截图等无年份月日/倒计时推算完整还款日。 */
+  referenceDate?: string | null
   /** 上一次解析失败的原因，供内核决定是否值得重试。 */
   previousError?: string | null
 }
@@ -127,7 +130,10 @@ async function parseWithMultimodalCore(
   req: BillImportCoreRequest,
 ): Promise<BillImportCoreResult> {
   const db = getDb()
-  const env = getWorkerEnv() as { SESSION_SECRET?: string; IMAGES?: Pick<ImagesBinding, 'input'> }
+  const env = getWorkerEnv() as {
+    SESSION_SECRET?: string
+    IMAGES?: Pick<ImagesBinding, 'input'> & Partial<Pick<ImagesBinding, 'info'>>
+  }
   const pdf = req.attachments.find(att => hasPdfHeader(att.bytes) || att.contentType === 'application/pdf')
   const context = [req.rawText, ...req.attachments.map(att => att.fileName)].filter(Boolean).join('\n')
 
@@ -164,6 +170,9 @@ async function parseWithMultimodalCore(
       holderId: req.holderId ?? card?.holder_id,
       bankId: card?.bank_id ?? bank?.id,
       context,
+      // 参考日期用业务时区（Asia/Shanghai）日历日：UTC 日期会让中国时间 00:00–08:00
+      // 之间的截图导入拿到「昨天」，把「今日到期 / N天后到期」推算早一天。
+      date: req.referenceDate ?? (pdf ? undefined : getLocalTodayString()),
       text: req.rawText,
       pdf: pdf && toStatementFile(pdf),
       images: pdf ? undefined : req.attachments.map(toStatementFile),

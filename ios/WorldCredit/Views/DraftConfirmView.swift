@@ -9,6 +9,9 @@ struct DraftConfirmView: View {
     let draftId: String
     let initialDraft: BillImportDraftDTO?
     var onConfirmed: (() -> Void)? = nil
+    /// 嵌入批量核对（如 BillSmartImportSheet 多草稿连续核对）时由父视图接管收尾，
+    /// 确认 / 自动建卡入账 / 丢弃后不再调用环境 dismiss，避免把外层 sheet 一起关掉。
+    var dismissesOnCompletion = true
 
     @State private var draft: BillImportDraftDTO?
     @State private var isLoading = false
@@ -78,9 +81,10 @@ struct DraftConfirmView: View {
         )
     }
 
-    init(draftId: String, initialDraft: BillImportDraftDTO? = nil, onConfirmed: (() -> Void)? = nil) {
+    init(draftId: String, initialDraft: BillImportDraftDTO? = nil, dismissesOnCompletion: Bool = true, onConfirmed: (() -> Void)? = nil) {
         self.draftId = draftId
         self.initialDraft = initialDraft
+        self.dismissesOnCompletion = dismissesOnCompletion
         self.onConfirmed = onConfirmed
     }
 
@@ -765,7 +769,7 @@ struct DraftConfirmView: View {
             }
             HapticManager.success()
             onConfirmed?()
-            dismiss()
+            finishAfterCompletion()
         } catch {
             HapticManager.error()
             if let dup = DuplicateBillConflictDetails.parse(from: error) {
@@ -805,7 +809,7 @@ struct DraftConfirmView: View {
                 quickCreateCard: quick
             )
             onConfirmed?()
-            dismiss()
+            finishAfterCompletion()
         } catch {
             if let dup = DuplicateBillConflictDetails.parse(from: error) {
                 duplicateConflict = dup
@@ -822,10 +826,17 @@ struct DraftConfirmView: View {
         do {
             try await appState.discardBillDraft(draftId: draftId, ignoreSender: ignoreSender)
             onConfirmed?()
-            dismiss()
+            finishAfterCompletion()
         } catch {
             errorMessage = "丢弃失败：\(error.localizedDescription)"
         }
+    }
+
+    /// 收尾：嵌入批量核对（多草稿连续核对）时父视图已在 onConfirmed 中移除当前草稿，
+    /// 此处不能再调用环境 dismiss，否则会把外层 sheet 一并关闭、中断剩余草稿核对。
+    private func finishAfterCompletion() {
+        guard dismissesOnCompletion else { return }
+        dismiss()
     }
 
     private func loadPreview(fileRef: String, sourceType: String) async {

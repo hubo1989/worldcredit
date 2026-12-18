@@ -671,4 +671,256 @@ describe('HUB-157 Web omnibus UI & utilities', () => {
       })
     )
   })
+
+  it('BillImportDialog 长截图识别出多张信用卡时展示银行与尾号标签并支持切换与丢弃', async () => {
+    const billDraftsMod = await import('@/lib/api/billDrafts')
+    vi.mocked(billDraftsMod.discardBillImportDraft).mockResolvedValueOnce(undefined)
+
+    mockUploadAttachment.mockResolvedValueOnce({
+      id: 'att-long-1',
+      record_type: 'draft',
+      record_id: 'pre-1',
+      storage_path: 'draft-files/u-1/long.png',
+      file_name: 'unionpay-long.png',
+      file_type: 'image/png',
+      file_size: 4096,
+    })
+
+    mockCallRpc.mockImplementation((mod: string, fn: string) => {
+      if (mod === 'billDrafts' && fn === 'importAndParseBill') {
+        return Promise.resolve({
+          outcome: 'drafts_created',
+          drafts: [
+            {
+              id: 'draft-cmb',
+              created_by: 'u-1',
+              card_id: 'card-hk',
+              source_type: 'image',
+              parsed_payload: {
+                bank_name: '招商银行',
+                card_last4: '8888',
+                currency: 'CNY',
+                bill_month: '2026-12',
+                bill_amount: 3200.5,
+                due_date: '2026-12-25',
+              },
+              status: 'draft',
+              parse_status: 'ready',
+              created_at: '2026-12-17T00:00:00Z',
+            },
+            {
+              id: 'draft-ccb',
+              created_by: 'u-1',
+              card_id: 'card-us',
+              source_type: 'image',
+              parsed_payload: {
+                bank_name: '建设银行',
+                card_last4: '4321',
+                currency: 'CNY',
+                bill_month: '2026-12',
+                bill_amount: 1500,
+                due_date: '2026-12-28',
+              },
+              status: 'draft',
+              parse_status: 'ready',
+              created_at: '2026-12-17T00:00:00Z',
+            },
+          ],
+        })
+      }
+      return Promise.resolve(null)
+    })
+
+    render(
+      <BillImportDialog
+        open={true}
+        onClose={() => {}}
+        onImportSuccess={() => {}}
+        cards={sampleCards}
+        userId='u-1'
+        initialSourceType='image'
+      />
+    )
+
+    const fileInput = screen.getByLabelText('选择账单截图')
+    const pngFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'unionpay-long.png', {
+      type: 'image/png',
+    })
+    fireEvent.change(fileInput, { target: { files: [pngFile] } })
+    fireEvent.click(screen.getByRole('button', { name: /开始解析/ }))
+
+    await waitFor(() => {
+      expect(screen.getByText(/已识别出 2 张信用卡账单草稿/)).toBeTruthy()
+    })
+    expect(screen.getByRole('button', { name: /招商银行\(8888\)/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /建设银行\(4321\)/ })).toBeTruthy()
+
+    // 丢弃当前第 1 张卡（服务端永久删除），自动切到剩余的第 2 张卡
+    fireEvent.click(screen.getByRole('button', { name: '丢弃此条' }))
+    await waitFor(() => {
+      expect(billDraftsMod.discardBillImportDraft).toHaveBeenCalledWith('draft-cmb')
+      expect(screen.getByDisplayValue('1500')).toBeTruthy()
+    })
+  })
+
+  /** PR #101 评审回归：单卡多币种拆分不应被误判为「多卡批次」。 */
+  function mockTwoDraftImport(overrides: {
+    first?: Record<string, unknown>
+    second?: Record<string, unknown>
+  } = {}) {
+    mockUploadAttachment.mockResolvedValueOnce({
+      id: 'att-review-1',
+      record_type: 'draft',
+      record_id: 'pre-1',
+      storage_path: 'draft-files/u-1/review.png',
+      file_name: 'review.png',
+      file_type: 'image/png',
+      file_size: 4096,
+    })
+    const base = {
+      created_by: 'u-1',
+      source_type: 'image',
+      status: 'draft',
+      parse_status: 'ready',
+      created_at: '2026-12-17T00:00:00Z',
+    }
+    mockCallRpc.mockImplementation((mod: string, fn: string) => {
+      if (mod === 'billDrafts' && fn === 'importAndParseBill') {
+        return Promise.resolve({
+          outcome: 'drafts_created',
+          drafts: [
+            {
+              ...base,
+              id: 'draft-a',
+              card_id: 'card-hk',
+              parsed_payload: {
+                bank_name: '招商银行',
+                card_last4: '8888',
+                currency: 'USD',
+                bill_month: '2026-12',
+                bill_amount: 200,
+                due_date: '2026-12-25',
+              },
+              ...overrides.first,
+            },
+            {
+              ...base,
+              id: 'draft-b',
+              // 非主币种段未回填 card_id（见 billDrafts.server.ts 币种匹配逻辑）
+              card_id: null,
+              parsed_payload: {
+                bank_name: '招商银行',
+                card_last4: '8888',
+                currency: 'HKD',
+                bill_month: '2026-12',
+                bill_amount: 1500,
+                due_date: '2026-12-25',
+              },
+              ...overrides.second,
+            },
+          ],
+        })
+      }
+      return Promise.resolve(null)
+    })
+    render(
+      <BillImportDialog
+        open={true}
+        onClose={() => {}}
+        onImportSuccess={() => {}}
+        cards={sampleCards}
+        userId='u-1'
+        initialSourceType='image'
+      />
+    )
+    fireEvent.change(screen.getByLabelText('选择账单截图'), {
+      target: { files: [new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'review.png', { type: 'image/png' })] },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /开始解析/ }))
+  }
+
+  it('单卡多币种拆分（部分段带 card_id、部分段只有 bank|tail）不显示为多卡批次', async () => {
+    mockTwoDraftImport()
+    await waitFor(() => {
+      expect(screen.getByText(/该多币种月结单已拆分为 2 份独立账单草稿/)).toBeTruthy()
+    })
+    expect(screen.queryByText(/已识别出 2 张信用卡账单草稿/)).toBeNull()
+  })
+
+  it('切换草稿标签时清除上一份草稿的错误提示', async () => {
+    const billDraftsMod = await import('@/lib/api/billDrafts')
+    vi.mocked(billDraftsMod.confirmBillImportDraft).mockRejectedValueOnce(new Error('确认入账失败：卡片已归档'))
+    mockTwoDraftImport()
+    await waitFor(() => {
+      expect(screen.getByText(/该多币种月结单已拆分为 2 份独立账单草稿/)).toBeTruthy()
+    })
+    // 草稿 A 已选卡，直接确认触发服务端错误
+    fireEvent.click(screen.getByRole('button', { name: '确认入账' }))
+    await waitFor(() => {
+      expect(screen.getByText(/确认入账失败：卡片已归档/)).toBeTruthy()
+    })
+    // 切到草稿 B 后不应残留草稿 A 的错误
+    fireEvent.click(screen.getByRole('button', { name: /^HKD · / }))
+    await waitFor(() => {
+      expect(screen.queryByText(/确认入账失败：卡片已归档/)).toBeNull()
+    })
+  })
+
+  it('丢弃已勾选自动建卡的草稿后，下一份草稿不继承勾选态', async () => {
+    const billDraftsMod = await import('@/lib/api/billDrafts')
+    vi.mocked(billDraftsMod.discardBillImportDraft).mockResolvedValueOnce(undefined)
+    const autoCreate = {
+      card_id: null,
+      suggested_new_card: {
+        bank_name: '广发银行',
+        card_number_last4: '9999',
+        ready_to_create: true,
+        missing_fields: [],
+        currency: 'CNY',
+      },
+    }
+    mockTwoDraftImport({
+      first: {
+        ...autoCreate,
+        parsed_payload: {
+          bank_name: '广发银行',
+          card_last4: '9999',
+          currency: 'CNY',
+          bill_month: '2026-12',
+          bill_amount: 100,
+          due_date: '2026-12-25',
+        },
+      },
+      second: {
+        ...autoCreate,
+        id: 'draft-b',
+        parsed_payload: {
+          bank_name: '广发银行',
+          card_last4: '9998',
+          currency: 'CNY',
+          bill_month: '2026-12',
+          bill_amount: 200,
+          due_date: '2026-12-26',
+        },
+      },
+    })
+    await waitFor(() => {
+      expect(screen.getByText(/已识别出 2 张信用卡账单草稿/)).toBeTruthy()
+    })
+    const checkbox = screen.getByRole('checkbox', { name: /确认按以上信息自动创建新卡并同步入账/ })
+    fireEvent.click(checkbox)
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '确认建卡并入账' })).toBeTruthy()
+    })
+    fireEvent.click(screen.getByRole('button', { name: '丢弃此条' }))
+    await waitFor(() => {
+      expect(billDraftsMod.discardBillImportDraft).toHaveBeenCalledWith('draft-a')
+    })
+    // 下一份草稿必须回到未勾选状态，不能「确认建卡并入账」
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: '确认建卡并入账' })).toBeNull()
+    })
+    const nextCheckbox = screen.getByRole('checkbox', { name: /确认按以上信息自动创建新卡并同步入账/ })
+    expect(nextCheckbox.getAttribute('aria-checked')).toBe('false')
+  })
 })

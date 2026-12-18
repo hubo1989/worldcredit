@@ -39,22 +39,16 @@ struct BillSmartImportSheet: View {
     @State private var isSubmitting = false
     @State private var errorMessage: String?
     @State private var nonBillWarning: String?
-    @State private var createdDraft: BillImportDraftDTO?
+    @State private var createdDrafts: [BillImportDraftDTO] = []
+    @State private var activeDraftIndex = 0
 
     private static let maxSingleFileBytes = 10 * 1024 * 1024
     private static let maxTotalImageBytes = 20 * 1024 * 1024
 
     var body: some View {
         NavigationStack {
-            if let createdDraft {
-                DraftConfirmView(draftId: createdDraft.id, initialDraft: createdDraft) {
-                    dismiss()
-                }
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("完成") { dismiss() }
-                    }
-                }
+            if !createdDrafts.isEmpty {
+                draftReviewContent
             } else {
                 Form {
                     if let errorMessage {
@@ -238,7 +232,7 @@ struct BillSmartImportSheet: View {
                                 }
                             }
                         } footer: {
-                            Text("单张 ≤ 10MB，合计 ≤ 20MB，支持 PNG / JPEG / HEIC。")
+                            Text("支持云闪付 / 支付宝 / 微信还款列表长截图；单张 ≤ 10MB，合计 ≤ 20MB，支持 PNG / JPEG / HEIC。")
                         }
                     case .pdf:
                         Section {
@@ -295,6 +289,77 @@ struct BillSmartImportSheet: View {
                 }
             }
         }
+    }
+
+    /// 多草稿连续核对：顶部标签切换 + 当前草稿的 DraftConfirmView（由父视图接管收尾）。
+    /// 拆成独立 ViewBuilder，避免单个巨大 body 表达式让类型推断失败。
+    @ViewBuilder
+    private var draftReviewContent: some View {
+        let safeIndex = min(activeDraftIndex, createdDrafts.count - 1)
+        let currentDraft = createdDrafts[safeIndex]
+        VStack(spacing: 0) {
+            if createdDrafts.count > 1 {
+                draftTabBar(safeIndex: safeIndex)
+            }
+            DraftConfirmView(
+                draftId: currentDraft.id,
+                initialDraft: currentDraft,
+                dismissesOnCompletion: false
+            ) {
+                if createdDrafts.count > 1 {
+                    createdDrafts.remove(at: safeIndex)
+                    activeDraftIndex = min(safeIndex, createdDrafts.count - 1)
+                } else {
+                    dismiss()
+                }
+            }
+            .id(currentDraft.id)
+        }
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("完成") { dismiss() }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func draftTabBar(safeIndex: Int) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("已识别 \(createdDrafts.count) 份账单草稿，请逐一核对入账：")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(WCColors.blueLight)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    // enumerated() 的元素是元组，key path 不能指向元组元素；
+                    // 包一层 Identifiable 再 ForEach。
+                    ForEach(createdDrafts.indices.map { DraftTabItem(index: $0, draft: createdDrafts[$0]) }) { tab in
+                        Button {
+                            activeDraftIndex = tab.index
+                        } label: {
+                            Text(Self.draftTabLabel(tab.draft))
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(
+                                    tab.index == safeIndex ? WCColors.primaryAccent : WCColors.surface,
+                                    in: Capsule()
+                                )
+                                .foregroundStyle(tab.index == safeIndex ? .white : WCColors.textSecondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(WCColors.canvas)
+    }
+
+    private struct DraftTabItem: Identifiable {
+        let index: Int
+        let draft: BillImportDraftDTO
+        var id: String { draft.id }
     }
 
     private var canSubmit: Bool {
@@ -420,13 +485,28 @@ struct BillSmartImportSheet: View {
                 nonBillWarning = res.message ?? "识别结果疑似非账单内容，请核对或转为手动填写。"
                 return
             }
-            if let first = res.drafts.first {
-                createdDraft = first
+            if !res.drafts.isEmpty {
+                createdDrafts = res.drafts
+                activeDraftIndex = 0
             } else {
                 errorMessage = res.message ?? "未生成草稿"
             }
         } catch {
             errorMessage = "导入失败：\(error.localizedDescription)"
         }
+    }
+
+    private static func draftTabLabel(_ draft: BillImportDraftDTO) -> String {
+        // parsedPayload 为非可选值（解码缺省给空 DTO），字段本身才是可选。
+        let payload = draft.parsedPayload
+        let bank = payload.bankName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let tail = payload.cardLast4?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let currency = (payload.currency ?? "CNY").uppercased()
+        let amountText = DraftAmountLabel.format(payload.billAmount)
+        if !bank.isEmpty || !tail.isEmpty {
+            let title = bank.isEmpty ? "信用卡" : bank
+            return tail.isEmpty ? "\(title) · \(amountText)" : "\(title)(\(tail)) · \(amountText)"
+        }
+        return "\(currency) · \(amountText)"
     }
 }
