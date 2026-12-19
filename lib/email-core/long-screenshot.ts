@@ -10,6 +10,7 @@
  * 后分段送入 VLM，并对切片交界处重复识别到的同一张卡做确定性合并去重。
  */
 
+import { resolveCanonicalBankKey } from './bank-aliases'
 import type { ParsedStatementItem } from './types'
 
 export interface ImageDimensions {
@@ -238,7 +239,9 @@ export function computeLongScreenshotSlices(
   return slices
 }
 
-function normalizeBankKey(bankName: string | null | undefined): string {
+export function normalizeBankKey(bankName: string | null | undefined): string {
+  const canonical = resolveCanonicalBankKey(bankName)
+  if (canonical) return canonical
   return (bankName ?? '')
     .trim()
     .toLowerCase()
@@ -266,10 +269,6 @@ function isSameCardBill(a: ParsedStatementItem, b: ParsedStatementItem): boolean
   const bankB = normalizeBankKey(b.bank_name)
   if (!bankA || !bankB || bankA !== bankB) return false
 
-  const tailA = (a.card_last4 ?? '').trim()
-  const tailB = (b.card_last4 ?? '').trim()
-  if (!tailA || !tailB || tailA !== tailB) return false
-
   const currA = (a.currency ?? 'CNY').trim().toUpperCase()
   const currB = (b.currency ?? 'CNY').trim().toUpperCase()
   if (currA !== currB) return false
@@ -279,10 +278,19 @@ function isSameCardBill(a: ParsedStatementItem, b: ParsedStatementItem): boolean
   if (typeof amtA !== 'number' || typeof amtB !== 'number') return false
   if (Math.abs(amtA - amtB) > 0.005) return false
 
-  // 两者都有明确还款日且不相同，视作不同账期而非重叠切片重复。
+  // 两者都有明确还款日或账单月且不相同，视作不同账期而非重叠切片重复。
   if (a.due_date && b.due_date && a.due_date !== b.due_date) return false
   if (a.bill_month && b.bill_month && a.bill_month !== b.bill_month) return false
 
+  const tailA = (a.card_last4 ?? '').trim()
+  const tailB = (b.card_last4 ?? '').trim()
+  if (tailA && tailB) {
+    return tailA === tailB
+  }
+
+  // 至少一方缺尾号（常见于长截图分片边缘截断或无尾号列表行）：
+  // 0 元账单缺尾号时不盲目合并，避免误伤同银行多张 0 元卡。
+  if (Math.abs(amtA) <= 0.005) return false
   return true
 }
 
@@ -296,6 +304,9 @@ function mergeDuplicateStatement(
   return {
     ...secondary,
     ...primary,
+    bank_name: primary.bank_name ?? secondary.bank_name,
+    card_last4: primary.card_last4 ?? secondary.card_last4 ?? null,
+    account_tail: primary.account_tail ?? secondary.account_tail ?? null,
     due_date: primary.due_date ?? secondary.due_date ?? null,
     due_date_status: primary.due_date
       ? primary.due_date_status

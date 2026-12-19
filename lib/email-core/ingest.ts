@@ -7,7 +7,7 @@ import {
 import { isExactDueDate } from './due-date'
 import { extractNameFromBody, isEmlAttachment } from './holders'
 import { decodeMimeHeaderValue, extractHeaderDisplayName, MAX_ATTACHMENT_BYTES } from './mime'
-import { normalizeStatementEnvelope, parseMultimodalStatement, sniffStatementImage, type StatementParseOutcome } from './multimodal'
+import { loadUserBankNames, normalizeStatementEnvelope, parseMultimodalStatement, sniffStatementImage, type StatementParseOutcome } from './multimodal'
 import { detectPreLlmNoise } from './noise-filter'
 import { hasPdfHeader } from './pdf'
 import { loadCardBaseline, validateParsedStatement } from './post-validation'
@@ -30,6 +30,8 @@ export interface EmailIngestOptions {
     defaultHolderId: string | null
     attributionMode: BillAttributionInput['attributionMode']
   }
+  /** 预加载的用户持卡银行名列表（批量同步多封邮件时由上层一次性传入，避免 N+1 查询）。 */
+  bankNames?: string[]
   parseText?: (text: string) => Promise<BillParseResult>
 }
 
@@ -267,7 +269,7 @@ async function guessedBankId(db: D1Database, context: string): Promise<string | 
 }
 
 async function parseGroup(
-  base: EmailIngestOptions, group: AttachmentGroup, scope: HolderScope, config: Awaited<ReturnType<typeof loadAiConfig>>, rules: UserEmailRuleRow[],
+  base: EmailIngestOptions, group: AttachmentGroup, scope: HolderScope, config: Awaited<ReturnType<typeof loadAiConfig>>, rules: UserEmailRuleRow[], bankNames: string[],
 ): Promise<StatementParseOutcome> {
   const { message, files } = group
   if (!files.length && base.parseText) {
@@ -286,6 +288,7 @@ async function parseGroup(
     bankId: pdf && base.secret ? await guessedBankId(base.db, context) : undefined, context,
     text: message.text, fromEmail: message.from, subject: message.subject, date: message.date,
     attachmentNames: files.map(file => file.filename).filter(Boolean),
+    bankNames,
     pdf, images: pdf ? undefined : files, imagesBinding: base.imagesBinding,
   })
 }
@@ -317,11 +320,12 @@ export async function ingestStatementEmail(base: EmailIngestOptions): Promise<Em
     }
     return result
   }
-  const [scope, autoCommit, config, rules] = await Promise.all([
+  const [scope, autoCommit, config, rules, bankNames] = await Promise.all([
     loadHolderScope(base.db, base.userId),
     importPreference(base.db, base.userId),
     loadAiConfig(base.db),
     loadUserEmailRules(base.db, base.userId),
+    base.bankNames !== undefined ? Promise.resolve(base.bankNames) : loadUserBankNames(base.db, base.userId),
   ])
   for (const group of groups) {
     const { message, files } = group
@@ -343,7 +347,7 @@ export async function ingestStatementEmail(base: EmailIngestOptions): Promise<Em
       continue
     }
     const groupKey = await identity(base.userId, base.deliveryId, group.position)
-    const outcome = await parseGroup(base, group, scope, config, rules)
+    const outcome = await parseGroup(base, group, scope, config, rules, bankNames)
     let entries: DraftInput['entries']
     if (outcome.status === 'ready') {
       if (!outcome.envelope.is_bill) {

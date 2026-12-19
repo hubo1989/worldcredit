@@ -1,6 +1,6 @@
 // Gmail polling uses the same statement ingestion and posting rules as Email Routing.
 import { getDb, getWorkerEnv } from "../db/client";
-import { ingestStatementEmail, parseRawMessage, type BillParseResult } from "../email-core";
+import { ingestStatementEmail, loadUserBankNames, parseRawMessage, type BillParseResult } from "../email-core";
 import { AiServiceError } from "../email-core/ai";
 import { decryptToken } from "./token-crypto";
 import { GmailApiError, refreshAccessToken, listMessageRefs, getRawMessage, type GmailClientOptions } from "./api";
@@ -214,6 +214,8 @@ async function syncConnection(db: D1Database, conn: GmailConnection, maxMessages
   let processed = 0;
   let pageToken: string | undefined;
   const visitedTokens = new Set<string>();
+  // 单次同步内按用户维度惰性缓存一次持卡银行名，避免多封邮件逐封触发 loadUserBankNames N+1 查询。
+  let cachedBankNames: string[] | undefined;
   do {
     const { refs, nextPageToken } = await listMessageRefs(access.accessToken, DEFAULT_QUERY, { ...client, pageToken });
     const ids = [...new Set(refs.map(ref => ref.id))];
@@ -257,9 +259,13 @@ async function syncConnection(db: D1Database, conn: GmailConnection, maxMessages
         const top = parseRawMessage(raw);
         const rawKey = store ? `gmail-raw/${conn.user_id}/${conn.id}/${encodeURIComponent(ref.id)}.eml` : null;
         if (store && rawKey) await store.put(rawKey, raw as Uint8Array<ArrayBuffer>);
+        if (cachedBankNames === undefined) {
+          cachedBankNames = await loadUserBankNames(db, conn.user_id);
+        }
         const outcome = await ingestStatementEmail({
           db, userId: conn.user_id, top, bucket: store, secret, imagesBinding: env.IMAGES,
           deliveryId: rfcId ? `rfc:${rfcId}` : `gmail:${conn.id}:${ref.id}`,
+          bankNames: cachedBankNames,
           connection: {
             id: conn.id, email: conn.email, label: conn.display_label, defaultHolderId: conn.default_holder_id,
             attributionMode: conn.attribution_mode,
