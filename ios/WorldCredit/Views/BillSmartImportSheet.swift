@@ -40,13 +40,21 @@ struct BillSmartImportSheet: View {
     @State private var errorMessage: String?
     @State private var nonBillWarning: String?
     @State private var reviewState = MultiDraftReviewState()
+    /// 全部草稿核对完毕、正在关闭 sheet：保持核对态占位，避免 dismiss 动画期间闪回导入表单。
+    @State private var isFinishingReview = false
+    /// 有未保存编辑时请求关闭（顶部「完成」或下滑手势）的二次确认。
+    @State private var showingDiscardEditsConfirm = false
 
     private static let maxSingleFileBytes = 10 * 1024 * 1024
     private static let maxTotalImageBytes = 20 * 1024 * 1024
 
     var body: some View {
         NavigationStack {
-            if !reviewState.isEmpty {
+            if isFinishingReview {
+                // 全部草稿已完成：sheet 正在关闭，渲染稳定占位而不是导入表单。
+                Color.clear
+                    .background(WCColors.canvas)
+            } else if !reviewState.isEmpty {
                 draftReviewContent
             } else {
                 Form {
@@ -288,6 +296,11 @@ struct BillSmartImportSheet: View {
                 }
             }
         }
+        .onDisappear {
+            // sheet 关闭后清空核对态，保证下次重新呈现时从导入表单开始。
+            reviewState.reset(with: [])
+            isFinishingReview = false
+        }
     }
 
     /// 多草稿连续核对：顶部标签切换 + 当前草稿的 DraftConfirmView（由父视图接管收尾）。
@@ -316,18 +329,48 @@ struct BillSmartImportSheet: View {
                     }
                 ) {
                     if reviewState.completeDraft(id: currentId) {
+                        // 最后一份草稿完成后先进入收尾占位再 dismiss，避免关闭动画期间闪回导入表单。
+                        isFinishingReview = true
                         dismiss()
                     }
                 }
                 .id(currentId)
             }
-            .interactiveDismissDisabled(reviewState.isSubmitting)
+            .interactiveDismissDisabled(reviewState.isSubmitting || hasUnsavedDraftEdits)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("完成") { dismiss() }
+                    Button("完成") { requestCloseReview() }
                         .disabled(reviewState.isSubmitting)
                 }
             }
+            .confirmationDialog(
+                "有未保存的修改",
+                isPresented: $showingDiscardEditsConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("放弃修改并关闭", role: .destructive) {
+                    isFinishingReview = true
+                    dismiss()
+                }
+                Button("继续核对", role: .cancel) {}
+            } message: {
+                Text("部分草稿的金额、日期等修改尚未保存，关闭后这些输入将丢失。")
+            }
+        }
+    }
+
+    /// 是否存在任何草稿的未保存编辑态（快照非空即视为有未保存修改）。
+    private var hasUnsavedDraftEdits: Bool {
+        !reviewState.editSnapshots.isEmpty
+    }
+
+    /// 关闭核对 sheet：有未保存编辑时先二次确认，绝不静默丢弃用户输入的金额/日期。
+    private func requestCloseReview() {
+        if hasUnsavedDraftEdits {
+            showingDiscardEditsConfirm = true
+        } else {
+            isFinishingReview = true
+            dismiss()
         }
     }
 

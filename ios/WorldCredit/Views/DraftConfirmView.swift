@@ -739,9 +739,14 @@ struct DraftConfirmView: View {
         defer { isLoading = false }
         do {
             let fetched = try await appState.fetchBillDraft(id: draftId)
-            if hasUnsavedLocalEdits {
+            // 不只依赖 hasUnsavedLocalEdits：onChange 是异步派发的，用户在拉取期间输入的内容
+            // 可能尚未被标记（甚至刚好被覆盖），因此同时比对「当前表单 vs 最近一次应用的基线」，
+            // 只要已经偏离基线就判定为有本地未保存编辑，绝不用服务端值覆盖用户输入。
+            let divergedFromBaseline = lastAppliedSnapshot != nil && currentEditSnapshot != lastAppliedSnapshot
+            if hasUnsavedLocalEdits || divergedFromBaseline {
                 // 保留本地未保存编辑态（含多草稿切回恢复的快照），仅刷新服务端只读元数据。
                 draft = fetched
+                hasUnsavedLocalEdits = true
             } else {
                 applyDraft(fetched)
             }

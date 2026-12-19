@@ -168,7 +168,14 @@ function applyDuplicateCurrencyWarnings(statements: ParsedStatementItem[]): Pars
   // A duplicated output currency on the SAME card (and same billing month, if present) is ambiguous.
   // Never sum or auto-commit those amounts. Distinct cards (e.g. multi-card repayment list screenshots
   // in CNY) or distinct billing months are NOT duplicate-currency candidates.
+  //
+  // 另需注意：VLM 经常漏 bill_month。若同卡同币种的两条候选中只有一方缺月份，
+  // 带月份的键会把它们拆成两组从而逃过告警——而这正是「同卡同币种多条不同金额」要拦截的歧义。
+  // 因此同时维护一份不含月份的宽松键：仅当该组内确实有成员缺月份时才用宽松键告警，
+  // 避免重新引入「同卡不同月份」的误报。
   const counts = new Map<string, number>()
+  const looseCounts = new Map<string, number>()
+  const looseMissingMonth = new Map<string, boolean>()
   const cardCurrencyKey = (item: ParsedStatementItem): string | null => {
     if (!item.currency) return null
     const bank = normalizeBankKey(item.bank_name)
@@ -176,19 +183,32 @@ function applyDuplicateCurrencyWarnings(statements: ParsedStatementItem[]): Pars
     const month = (item.bill_month ?? '').trim()
     return `${bank}|${tail}|${item.currency}|${month}`
   }
+  const looseKey = (item: ParsedStatementItem): string | null => {
+    if (!item.currency) return null
+    const bank = normalizeBankKey(item.bank_name)
+    const tail = (item.card_last4 ?? '').trim()
+    return `${bank}|${tail}|${item.currency}`
+  }
   for (const item of statements) {
     const key = cardCurrencyKey(item)
     if (key) counts.set(key, (counts.get(key) ?? 0) + 1)
+    const loose = looseKey(item)
+    if (loose) {
+      looseCounts.set(loose, (looseCounts.get(loose) ?? 0) + 1)
+      if (!(item.bill_month ?? '').trim()) looseMissingMonth.set(loose, true)
+    }
   }
   return statements.map(item => {
     const key = cardCurrencyKey(item)
+    const loose = looseKey(item)
+    const ambiguous =
+      (key !== null && (counts.get(key) ?? 0) > 1) ||
+      (loose !== null && (looseCounts.get(loose) ?? 0) > 1 && looseMissingMonth.get(loose) === true)
+    if (!ambiguous) return item
     const existing = item.warnings ?? []
-    if (key && (counts.get(key) ?? 0) > 1) {
-      return existing.includes(DUPLICATE_CURRENCY_WARNING)
-        ? item
-        : { ...item, warnings: [...existing, DUPLICATE_CURRENCY_WARNING] }
-    }
-    return item
+    return existing.includes(DUPLICATE_CURRENCY_WARNING)
+      ? item
+      : { ...item, warnings: [...existing, DUPLICATE_CURRENCY_WARNING] }
   })
 }
 
@@ -265,7 +285,18 @@ function buildPromptIntro(instruction: string, metadata: string, bodySummary: st
     .join('\n\n')
 }
 
-export async function loadUserBankNames(db: D1Database, userId: string): Promise<string[]> {
+/**
+ * 读取用户持卡银行名（用于给 VLM 的提示词）。
+ *
+ * 默认吞掉查询异常返回空数组（提示词层面缺失不致命）；
+ * 需要区分「用户确实没有持卡银行」与「查询瞬时失败」的调用方（如 Gmail 批量同步的惰性缓存）
+ * 传入 `{ throwOnError: true }`，自行决定重试或降级。
+ */
+export async function loadUserBankNames(
+  db: D1Database,
+  userId: string,
+  options?: { throwOnError?: boolean },
+): Promise<string[]> {
   if (!userId) return []
   try {
     // W1 统一口径：managed_by ∪ active holder_shares，不再认 auth_user_id / admin created_by
@@ -284,7 +315,8 @@ export async function loadUserBankNames(db: D1Database, userId: string): Promise
        LIMIT 50`,
     ).bind(...scope.params).all<{ bank_name: string }>()
     return [...new Set((rows.results || []).map(row => row.bank_name.trim()).filter(Boolean))]
-  } catch {
+  } catch (error) {
+    if (options?.throwOnError) throw error
     return []
   }
 }
