@@ -8,7 +8,12 @@ struct DraftConfirmView: View {
 
     let draftId: String
     let initialDraft: BillImportDraftDTO?
+    /// 嵌入多草稿连续核对时，由父视图按草稿维度传入上次切走前保存的未提交编辑态。
+    let initialEditSnapshot: DraftEditSnapshot?
     var onConfirmed: (() -> Void)? = nil
+    var onEditSnapshotChanged: ((DraftEditSnapshot) -> Void)? = nil
+    var onDraftUpdated: ((BillImportDraftDTO) -> Void)? = nil
+    var onSubmittingChanged: ((Bool) -> Void)? = nil
     /// 嵌入批量核对（如 BillSmartImportSheet 多草稿连续核对）时由父视图接管收尾，
     /// 确认 / 自动建卡入账 / 丢弃后不再调用环境 dismiss，避免把外层 sheet 一起关掉。
     var dismissesOnCompletion = true
@@ -17,6 +22,9 @@ struct DraftConfirmView: View {
     @State private var isLoading = false
     @State private var isSubmitting = false
     @State private var errorMessage: String?
+    @State private var hasAppliedInitialState = false
+    @State private var hasUnsavedLocalEdits = false
+    @State private var lastAppliedSnapshot: DraftEditSnapshot?
 
     // 解密状态
     @State private var pdfPassword = ""
@@ -81,11 +89,43 @@ struct DraftConfirmView: View {
         )
     }
 
-    init(draftId: String, initialDraft: BillImportDraftDTO? = nil, dismissesOnCompletion: Bool = true, onConfirmed: (() -> Void)? = nil) {
+    init(
+        draftId: String,
+        initialDraft: BillImportDraftDTO? = nil,
+        dismissesOnCompletion: Bool = true,
+        initialEditSnapshot: DraftEditSnapshot? = nil,
+        onEditSnapshotChanged: ((DraftEditSnapshot) -> Void)? = nil,
+        onDraftUpdated: ((BillImportDraftDTO) -> Void)? = nil,
+        onSubmittingChanged: ((Bool) -> Void)? = nil,
+        onConfirmed: (() -> Void)? = nil
+    ) {
         self.draftId = draftId
         self.initialDraft = initialDraft
         self.dismissesOnCompletion = dismissesOnCompletion
+        self.initialEditSnapshot = initialEditSnapshot
+        self.onEditSnapshotChanged = onEditSnapshotChanged
+        self.onDraftUpdated = onDraftUpdated
+        self.onSubmittingChanged = onSubmittingChanged
         self.onConfirmed = onConfirmed
+    }
+
+    private var currentEditSnapshot: DraftEditSnapshot {
+        DraftEditSnapshot(
+            selectedHolderId: selectedHolderId,
+            selectedBankName: selectedBankName,
+            selectedCardId: selectedCardId,
+            billMonth: billMonth,
+            currency: currency,
+            billAmountText: billAmountText,
+            minPaymentText: minPaymentText,
+            statementDateText: statementDateText,
+            dueDateText: dueDateText,
+            rememberSenderMapping: rememberSenderMapping,
+            ignoreSenderOnDiscard: ignoreSenderOnDiscard,
+            pdfPassword: pdfPassword,
+            savePasswordToVault: savePasswordToVault,
+            vaultHint: vaultHint
+        )
     }
 
     var body: some View {
@@ -129,10 +169,29 @@ struct DraftConfirmView: View {
         .interactiveDismissDisabled(isSubmitting)
         .wcKeyboardDoneToolbar()
         .task {
-            if let initialDraft, draft == nil {
-                applyDraft(initialDraft)
+            if !hasAppliedInitialState {
+                if let initialEditSnapshot {
+                    if let initialDraft, draft == nil {
+                        draft = initialDraft
+                    }
+                    applyEditSnapshot(initialEditSnapshot)
+                    hasUnsavedLocalEdits = true
+                } else if let initialDraft, draft == nil {
+                    applyDraft(initialDraft)
+                }
+                hasAppliedInitialState = true
             }
             await reloadDraft()
+        }
+        .onChange(of: currentEditSnapshot) { _, next in
+            guard hasAppliedInitialState else { return }
+            if next == lastAppliedSnapshot { return }
+            lastAppliedSnapshot = nil
+            hasUnsavedLocalEdits = true
+            onEditSnapshotChanged?(next)
+        }
+        .onChange(of: isSubmitting) { _, submitting in
+            onSubmittingChanged?(submitting)
         }
         .sheet(isPresented: $showingCardCreate) {
             let suggested = draft?.suggestedNewCard
@@ -624,6 +683,24 @@ struct DraftConfirmView: View {
         }
     }
 
+    private func applyEditSnapshot(_ snapshot: DraftEditSnapshot) {
+        selectedHolderId = snapshot.selectedHolderId
+        selectedBankName = snapshot.selectedBankName
+        selectedCardId = snapshot.selectedCardId
+        billMonth = snapshot.billMonth
+        currency = snapshot.currency
+        billAmountText = snapshot.billAmountText
+        minPaymentText = snapshot.minPaymentText
+        statementDateText = snapshot.statementDateText
+        dueDateText = snapshot.dueDateText
+        rememberSenderMapping = snapshot.rememberSenderMapping
+        ignoreSenderOnDiscard = snapshot.ignoreSenderOnDiscard
+        pdfPassword = snapshot.pdfPassword
+        savePasswordToVault = snapshot.savePasswordToVault
+        vaultHint = snapshot.vaultHint
+        lastAppliedSnapshot = snapshot
+    }
+
     private func applyDraft(_ item: BillImportDraftDTO) {
         draft = item
         selectedCardId = item.cardId ?? ""
@@ -641,6 +718,7 @@ struct DraftConfirmView: View {
         minPaymentText = item.parsedPayload.minPayment.map { String($0) } ?? ""
         statementDateText = item.parsedPayload.statementDate ?? ""
         dueDateText = item.parsedPayload.dueDate ?? ""
+        lastAppliedSnapshot = currentEditSnapshot
     }
 
     private func buildUpdatedPayload(_ existing: BillDraftPayloadDTO) -> BillDraftPayloadDTO {
@@ -661,7 +739,17 @@ struct DraftConfirmView: View {
         defer { isLoading = false }
         do {
             let fetched = try await appState.fetchBillDraft(id: draftId)
-            applyDraft(fetched)
+            // 不只依赖 hasUnsavedLocalEdits：onChange 是异步派发的，用户在拉取期间输入的内容
+            // 可能尚未被标记（甚至刚好被覆盖），因此同时比对「当前表单 vs 最近一次应用的基线」，
+            // 只要已经偏离基线就判定为有本地未保存编辑，绝不用服务端值覆盖用户输入。
+            let divergedFromBaseline = lastAppliedSnapshot != nil && currentEditSnapshot != lastAppliedSnapshot
+            if hasUnsavedLocalEdits || divergedFromBaseline {
+                // 保留本地未保存编辑态（含多草稿切回恢复的快照），仅刷新服务端只读元数据。
+                draft = fetched
+                hasUnsavedLocalEdits = true
+            } else {
+                applyDraft(fetched)
+            }
         } catch {
             if draft == nil {
                 errorMessage = "加载草稿失败：\(error.localizedDescription)"
@@ -685,7 +773,9 @@ struct DraftConfirmView: View {
             )
             pdfPassword = ""
             if let first = updatedList.first {
+                hasUnsavedLocalEdits = false
                 applyDraft(first)
+                onDraftUpdated?(first)
             }
         } catch {
             errorMessage = "解锁失败：\(error.localizedDescription)"
@@ -698,7 +788,9 @@ struct DraftConfirmView: View {
         defer { isSubmitting = false }
         do {
             let updated = try await appState.retryParseDraft(draftId: draftId, manualMode: manualMode)
+            hasUnsavedLocalEdits = false
             applyDraft(updated)
+            onDraftUpdated?(updated)
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -717,7 +809,9 @@ struct DraftConfirmView: View {
                 holderId: current.holderId,
                 payload: buildUpdatedPayload(current.parsedPayload)
             )
+            hasUnsavedLocalEdits = false
             applyDraft(updated)
+            onDraftUpdated?(updated)
             HapticManager.success()
         } catch {
             HapticManager.error()

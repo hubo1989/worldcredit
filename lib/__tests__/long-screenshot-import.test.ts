@@ -6,9 +6,10 @@ import {
   isLongScreenshot,
   isMultiCardStatementBatch,
   LONG_SCREENSHOT_MAX_SLICES,
+  MISSING_TAIL_MERGE_WARNING,
   readImageDimensions,
 } from '../email-core/long-screenshot'
-import { normalizeStatementEnvelope, parseMultimodalStatement } from '../email-core/multimodal'
+import { loadUserBankNames, normalizeStatementEnvelope, parseMultimodalStatement } from '../email-core/multimodal'
 import {
   __setBillImportCoreParserForTests,
   type BillImportCoreParser,
@@ -500,5 +501,387 @@ describe('runBillImportCore screenshot reference date (PR #101 review)', () => {
       setWorkerEnv({})
       db.close()
     }
+  })
+})
+
+describe('HUBO-62: dedup rules, duplicate-currency warnings & loadUserBankNames N+1', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it('merges overlapping slices across bank aliases and missing card_last4 while protecting 0-amount cards', () => {
+    const deduped = deduplicateStatements([
+      {
+        is_bill: true,
+        bank_name: '招行',
+        card_last4: null,
+        currency: 'CNY',
+        bill_amount: 1234.56,
+        due_date: '2026-12-25',
+        due_date_status: 'exact',
+        warnings: ['边缘切片'],
+      },
+      {
+        is_bill: true,
+        bank_name: '招商银行信用卡',
+        card_last4: '8888',
+        currency: 'CNY',
+        bill_amount: 1234.56,
+        due_date: '2026-12-25',
+        due_date_status: 'exact',
+        bill_month: '2026-12',
+        warnings: [],
+      },
+      // 两张无尾号的 0 元卡不应被误合并
+      {
+        is_bill: true,
+        bank_name: '工商银行',
+        card_last4: null,
+        currency: 'CNY',
+        bill_amount: 0,
+        due_date_status: 'missing',
+        warnings: [],
+      },
+      {
+        is_bill: true,
+        bank_name: '中国工商银行',
+        card_last4: null,
+        currency: 'CNY',
+        bill_amount: 0,
+        due_date_status: 'missing',
+        warnings: [],
+      },
+    ])
+
+    expect(deduped).toHaveLength(3)
+    expect(deduped[0]).toMatchObject({
+      card_last4: '8888',
+      bill_amount: 1234.56,
+      bill_month: '2026-12',
+    })
+    expect(deduped[0].warnings).toContain('边缘切片')
+  })
+
+  it('normalizes bank aliases and distinguishes bill_month in duplicate-currency warning check', () => {
+    // 同卡同币种不同银行别名 + 不同金额 -> 应告警且不重复追加
+    const aliasConflict = normalizeStatementEnvelope({
+      is_bill: true,
+      email_kind: 'statement',
+      statements: [
+        { bank_name: '招商银行', card_last4: '1234', currency: 'CNY', bill_amount: 1000, bill_month: '2026-12' },
+        { bank_name: '招行', card_last4: '1234', currency: 'CNY', bill_amount: 2000, bill_month: '2026-12' },
+      ],
+    })
+    expect(aliasConflict.statements[0].warnings).toEqual(['同币种金额存在多条候选，请核对'])
+    expect(aliasConflict.statements[1].warnings).toEqual(['同币种金额存在多条候选，请核对'])
+
+    // 同卡同币种不同账单月 -> 不应误报同币种重复候选
+    const diffMonths = normalizeStatementEnvelope({
+      is_bill: true,
+      email_kind: 'statement',
+      statements: [
+        { bank_name: '招商银行', card_last4: '1234', currency: 'CNY', bill_amount: 1000, bill_month: '2026-11' },
+        { bank_name: '招商银行', card_last4: '1234', currency: 'CNY', bill_amount: 2000, bill_month: '2026-12' },
+      ],
+    })
+    expect(diffMonths.statements[0].warnings).toEqual([])
+    expect(diffMonths.statements[1].warnings).toEqual([])
+  })
+
+  it('does not attach false duplicate-currency warning when single-batch long screenshot overlap deduplicates to one card', async () => {
+    const tileJpeg = makeJpegBytes(1170, 2048)
+    const fakeBinding = {
+      input: vi.fn(() => ({
+        transform: vi.fn(() => ({
+          output: vi.fn(async () => ({
+            response: () => new Response(new Uint8Array(tileJpeg), { headers: { 'Content-Type': 'image/jpeg' } }),
+          })),
+        })),
+      })),
+    } as unknown as Pick<ImagesBinding, 'input'>
+
+    const fetchMock = vi.fn(async () =>
+      Response.json({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                is_bill: true,
+                email_kind: 'statement',
+                non_bill_reason: null,
+                statements: [
+                  { bank_name: '招商银行', card_last4: '1234', currency: 'CNY', bill_amount: 2345.67, bill_month: '2026-12', due_date: '2026-12-25', due_date_status: 'exact' },
+                  { bank_name: '招行', card_last4: '1234', currency: 'CNY', bill_amount: 2345.67, bill_month: '2026-12', due_date: '2026-12-25', due_date_status: 'exact' },
+                ],
+              }),
+            },
+          },
+        ],
+      }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const outcome = await parseMultimodalStatement({
+      config: aiConfig,
+      userId: 'u1',
+      bankNames: [],
+      date: '2026-12-18',
+      images: [{ bytes: makePngBytes(1170, 4800), contentType: 'image/png', filename: 'list.png' }],
+      imagesBinding: fakeBinding,
+    })
+
+    expect(outcome.status).toBe('ready')
+    if (outcome.status !== 'ready') throw new Error('Expected ready')
+    expect(outcome.envelope.statements).toHaveLength(1)
+    expect(outcome.envelope.statements[0].warnings ?? []).not.toContain('同币种金额存在多条候选，请核对')
+  })
+
+  it('flags cross-batch duplicate-currency conflicts after chunked long-screenshot deduplication', async () => {
+    const tileJpeg = makeJpegBytes(1170, 2048)
+    const fakeBinding = {
+      input: vi.fn(() => ({
+        transform: vi.fn(() => ({
+          output: vi.fn(async () => ({
+            response: () => new Response(new Uint8Array(tileJpeg), { headers: { 'Content-Type': 'image/jpeg' } }),
+          })),
+        })),
+      })),
+    } as unknown as Pick<ImagesBinding, 'input'>
+
+    let callCount = 0
+    const fetchMock = vi.fn(async () => {
+      callCount++
+      return Response.json({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                is_bill: true,
+                email_kind: 'statement',
+                non_bill_reason: null,
+                statements: [
+                  callCount === 1
+                    ? { bank_name: '招商银行', card_last4: '8888', currency: 'CNY', bill_amount: 1000, bill_month: '2026-12', due_date: '2026-12-25', due_date_status: 'exact' }
+                    : { bank_name: '招行', card_last4: '8888', currency: 'CNY', bill_amount: 1800, bill_month: '2026-12', due_date: '2026-12-25', due_date_status: 'exact' },
+                ],
+              }),
+            },
+          },
+        ],
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const outcome = await parseMultimodalStatement({
+      config: aiConfig,
+      userId: 'u1',
+      bankNames: [],
+      date: '2026-12-18',
+      images: [{ bytes: makePngBytes(1170, 9600), contentType: 'image/png', filename: 'ultra-long.png' }],
+      imagesBinding: fakeBinding,
+    })
+
+    expect(outcome.status).toBe('ready')
+    if (outcome.status !== 'ready') throw new Error('Expected ready')
+    expect(outcome.envelope.statements).toHaveLength(2)
+    expect(outcome.envelope.statements[0].warnings).toContain('同币种金额存在多条候选，请核对')
+    expect(outcome.envelope.statements[1].warnings).toContain('同币种金额存在多条候选，请核对')
+  })
+
+  it('skips loadUserBankNames D1 query when caller explicitly supplies preloaded bankNames (including empty array)', async () => {
+    const prepareSpy = vi.fn()
+    const fakeDb = { prepare: prepareSpy } as unknown as D1Database
+    const fetchMock = vi.fn(async () =>
+      Response.json({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                is_bill: true,
+                email_kind: 'statement',
+                non_bill_reason: null,
+                statements: [{ bank_name: '招商银行', currency: 'CNY', bill_amount: 500 }],
+              }),
+            },
+          },
+        ],
+      }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const outcome = await parseMultimodalStatement({
+      config: aiConfig,
+      userId: 'u1',
+      db: fakeDb,
+      bankNames: [],
+      text: '招商银行信用卡账单 应还 500.00 元',
+    })
+
+    expect(outcome.status).toBe('ready')
+    expect(prepareSpy).not.toHaveBeenCalled()
+  })
+})
+
+describe('PR #102 review: missing-tail dedup safety, warning fallback & bank-name failure retry', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it('never merges missing-tail candidates with conflicting or asymmetric account_tail', () => {
+    const deduped = deduplicateStatements([
+      {
+        is_bill: true,
+        bank_name: '招商银行',
+        card_last4: null,
+        account_tail: '1111',
+        currency: 'CNY',
+        bill_amount: 1000,
+        due_date: '2026-12-25',
+        due_date_status: 'exact',
+        warnings: [],
+      },
+      {
+        is_bill: true,
+        bank_name: '招商银行',
+        card_last4: null,
+        account_tail: '2222',
+        currency: 'CNY',
+        bill_amount: 1000,
+        due_date: '2026-12-25',
+        due_date_status: 'exact',
+        warnings: [],
+      },
+      // 只有一方带账号尾号：证据不一致，同样不合并
+      {
+        is_bill: true,
+        bank_name: '招商银行',
+        card_last4: null,
+        account_tail: null,
+        currency: 'CNY',
+        bill_amount: 1000,
+        due_date: '2026-12-25',
+        due_date_status: 'exact',
+        warnings: [],
+      },
+    ])
+
+    expect(deduped).toHaveLength(3)
+  })
+
+  it('keeps missing-tail candidates separate without corroborating dates and marks merged ones for manual review', () => {
+    // 无日期佐证：保持两条独立候选，强制人工核对
+    const unproven = deduplicateStatements([
+      {
+        is_bill: true,
+        bank_name: '招商银行',
+        card_last4: null,
+        currency: 'CNY',
+        bill_amount: 1000,
+        due_date_status: 'missing',
+        warnings: [],
+      },
+      {
+        is_bill: true,
+        bank_name: '招商银行',
+        card_last4: '8888',
+        currency: 'CNY',
+        bill_amount: 1000,
+        due_date_status: 'missing',
+        warnings: [],
+      },
+    ])
+    expect(unproven).toHaveLength(2)
+
+    // 有明确一致的还款日佐证：允许合并，但必须留下人工核对标记
+    const proven = deduplicateStatements([
+      {
+        is_bill: true,
+        bank_name: '招商银行',
+        card_last4: null,
+        currency: 'CNY',
+        bill_amount: 1000,
+        due_date: '2026-12-25',
+        due_date_status: 'exact',
+        warnings: [],
+      },
+      {
+        is_bill: true,
+        bank_name: '招商银行',
+        card_last4: '8888',
+        currency: 'CNY',
+        bill_amount: 1000,
+        due_date: '2026-12-25',
+        due_date_status: 'exact',
+        warnings: [],
+      },
+    ])
+    expect(proven).toHaveLength(1)
+    expect(proven[0].card_last4).toBe('8888')
+    expect(proven[0].warnings).toContain(MISSING_TAIL_MERGE_WARNING)
+
+    // 双方都有尾号时属于确定性同卡合并，不应附加人工核对标记
+    const exact = deduplicateStatements([
+      {
+        is_bill: true,
+        bank_name: '招商银行',
+        card_last4: '8888',
+        currency: 'CNY',
+        bill_amount: 1000,
+        due_date: '2026-12-25',
+        due_date_status: 'exact',
+        warnings: [],
+      },
+      {
+        is_bill: true,
+        bank_name: '招商银行',
+        card_last4: '8888',
+        currency: 'CNY',
+        bill_amount: 1000,
+        due_date: '2026-12-25',
+        due_date_status: 'exact',
+        warnings: [],
+      },
+    ])
+    expect(exact).toHaveLength(1)
+    expect(exact[0].warnings ?? []).not.toContain(MISSING_TAIL_MERGE_WARNING)
+  })
+
+  it('keeps duplicate-currency warning when one candidate lacks bill_month', () => {
+    const envelope = normalizeStatementEnvelope({
+      is_bill: true,
+      email_kind: 'statement',
+      statements: [
+        { bank_name: '招商银行', card_last4: '1234', currency: 'CNY', bill_amount: 1000, bill_month: '2026-12' },
+        { bank_name: '招商银行', card_last4: '1234', currency: 'CNY', bill_amount: 2000 },
+      ],
+    })
+    expect(envelope.statements[0].warnings).toEqual(['同币种金额存在多条候选，请核对'])
+    expect(envelope.statements[1].warnings).toEqual(['同币种金额存在多条候选，请核对'])
+  })
+
+  it('does not warn when every candidate of the same card has a distinct bill_month', () => {
+    const envelope = normalizeStatementEnvelope({
+      is_bill: true,
+      email_kind: 'statement',
+      statements: [
+        { bank_name: '招商银行', card_last4: '1234', currency: 'CNY', bill_amount: 1000, bill_month: '2026-11' },
+        { bank_name: '招商银行', card_last4: '1234', currency: 'CNY', bill_amount: 2000, bill_month: '2026-12' },
+      ],
+    })
+    expect(envelope.statements[0].warnings).toEqual([])
+    expect(envelope.statements[1].warnings).toEqual([])
+  })
+
+  it('loadUserBankNames surfaces query failures only when throwOnError is requested', async () => {
+    const failingDb = {
+      prepare: vi.fn(() => {
+        throw new Error('D1 transient failure')
+      }),
+    } as unknown as D1Database
+
+    await expect(loadUserBankNames(failingDb, 'u1')).resolves.toEqual([])
+    await expect(loadUserBankNames(failingDb, 'u1', { throwOnError: true })).rejects.toThrow('D1 transient failure')
   })
 })

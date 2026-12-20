@@ -11,6 +11,7 @@ import {
   computeLongScreenshotSlices,
   deduplicateStatements,
   MAX_SLICES_PER_VLM_CALL,
+  normalizeBankKey,
   readImageDimensions,
   type ImageDimensions,
 } from './long-screenshot'
@@ -61,6 +62,7 @@ export type StatementParseOutcome =
   | { status: 'parse_failed'; error: string; errorDetail?: ParseErrorDetail; preparedPdf?: Uint8Array }
 
 const SANITIZED_NUMBER_WARNING = '部分金额字段由字符串清洗转换，请核对'
+const DUPLICATE_CURRENCY_WARNING = '同币种金额存在多条候选，请核对'
 const CLEAN_NUMBER_PATTERN = /^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$/
 
 export function parseCleanNumber(value: unknown): { value: number | undefined; sanitized: boolean } {
@@ -162,7 +164,58 @@ function statement(value: unknown, envelopeKind: unknown): ParsedStatementItem |
   }
 }
 
-export function normalizeStatementEnvelope(value: unknown): MultimodalParseEnvelope {
+function applyDuplicateCurrencyWarnings(statements: ParsedStatementItem[]): ParsedStatementItem[] {
+  // A duplicated output currency on the SAME card (and same billing month, if present) is ambiguous.
+  // Never sum or auto-commit those amounts. Distinct cards (e.g. multi-card repayment list screenshots
+  // in CNY) or distinct billing months are NOT duplicate-currency candidates.
+  //
+  // 另需注意：VLM 经常漏 bill_month。若同卡同币种的两条候选中只有一方缺月份，
+  // 带月份的键会把它们拆成两组从而逃过告警——而这正是「同卡同币种多条不同金额」要拦截的歧义。
+  // 因此同时维护一份不含月份的宽松键：仅当该组内确实有成员缺月份时才用宽松键告警，
+  // 避免重新引入「同卡不同月份」的误报。
+  const counts = new Map<string, number>()
+  const looseCounts = new Map<string, number>()
+  const looseMissingMonth = new Map<string, boolean>()
+  const cardCurrencyKey = (item: ParsedStatementItem): string | null => {
+    if (!item.currency) return null
+    const bank = normalizeBankKey(item.bank_name)
+    const tail = (item.card_last4 ?? '').trim()
+    const month = (item.bill_month ?? '').trim()
+    return `${bank}|${tail}|${item.currency}|${month}`
+  }
+  const looseKey = (item: ParsedStatementItem): string | null => {
+    if (!item.currency) return null
+    const bank = normalizeBankKey(item.bank_name)
+    const tail = (item.card_last4 ?? '').trim()
+    return `${bank}|${tail}|${item.currency}`
+  }
+  for (const item of statements) {
+    const key = cardCurrencyKey(item)
+    if (key) counts.set(key, (counts.get(key) ?? 0) + 1)
+    const loose = looseKey(item)
+    if (loose) {
+      looseCounts.set(loose, (looseCounts.get(loose) ?? 0) + 1)
+      if (!(item.bill_month ?? '').trim()) looseMissingMonth.set(loose, true)
+    }
+  }
+  return statements.map(item => {
+    const key = cardCurrencyKey(item)
+    const loose = looseKey(item)
+    const ambiguous =
+      (key !== null && (counts.get(key) ?? 0) > 1) ||
+      (loose !== null && (looseCounts.get(loose) ?? 0) > 1 && looseMissingMonth.get(loose) === true)
+    if (!ambiguous) return item
+    const existing = item.warnings ?? []
+    return existing.includes(DUPLICATE_CURRENCY_WARNING)
+      ? item
+      : { ...item, warnings: [...existing, DUPLICATE_CURRENCY_WARNING] }
+  })
+}
+
+export function normalizeStatementEnvelope(
+  value: unknown,
+  options?: { skipDuplicateCurrencyCheck?: boolean },
+): MultimodalParseEnvelope {
   const row = asObject(value)
   if (!row || typeof row.is_bill !== 'boolean') throw new Error('AI 账单响应格式无效')
   const kind = row.email_kind
@@ -176,27 +229,12 @@ export function normalizeStatementEnvelope(value: unknown): MultimodalParseEnvel
   }
   const entries = Array.isArray(row.statements) ? row.statements : [row]
   const statements = entries.map(entry => statement(entry, kind)).filter((value): value is ParsedStatementItem => value !== null)
-  // A duplicated output currency on the SAME card is ambiguous. Never sum or auto-commit those amounts.
-  // Distinct cards (e.g. multi-card repayment list screenshots in CNY) are NOT duplicate-currency candidates.
-  const counts = new Map<string, number>()
-  const cardCurrencyKey = (item: ParsedStatementItem): string | null => {
-    if (!item.currency) return null
-    const bank = (item.bank_name ?? '').trim().toLowerCase()
-    const tail = (item.card_last4 ?? '').trim()
-    return `${bank}|${tail}|${item.currency}`
-  }
-  for (const item of statements) {
-    const key = cardCurrencyKey(item)
-    if (key) counts.set(key, (counts.get(key) ?? 0) + 1)
-  }
   return {
-    is_bill: true, email_kind: 'statement',
-    statements: statements.map(item => {
-      const key = cardCurrencyKey(item)
-      return key && (counts.get(key) ?? 0) > 1
-        ? { ...item, warnings: [...(item.warnings ?? []), '同币种金额存在多条候选，请核对'] }
-        : item
-    }),
+    is_bill: true,
+    email_kind: 'statement',
+    statements: options?.skipDuplicateCurrencyCheck
+      ? statements
+      : applyDuplicateCurrencyWarnings(statements),
   }
 }
 
@@ -247,7 +285,18 @@ function buildPromptIntro(instruction: string, metadata: string, bodySummary: st
     .join('\n\n')
 }
 
-export async function loadUserBankNames(db: D1Database, userId: string): Promise<string[]> {
+/**
+ * 读取用户持卡银行名（用于给 VLM 的提示词）。
+ *
+ * 默认吞掉查询异常返回空数组（提示词层面缺失不致命）；
+ * 需要区分「用户确实没有持卡银行」与「查询瞬时失败」的调用方（如 Gmail 批量同步的惰性缓存）
+ * 传入 `{ throwOnError: true }`，自行决定重试或降级。
+ */
+export async function loadUserBankNames(
+  db: D1Database,
+  userId: string,
+  options?: { throwOnError?: boolean },
+): Promise<string[]> {
   if (!userId) return []
   try {
     // W1 统一口径：managed_by ∪ active holder_shares，不再认 auth_user_id / admin created_by
@@ -266,7 +315,8 @@ export async function loadUserBankNames(db: D1Database, userId: string): Promise
        LIMIT 50`,
     ).bind(...scope.params).all<{ bank_name: string }>()
     return [...new Set((rows.results || []).map(row => row.bank_name.trim()).filter(Boolean))]
-  } catch {
+  } catch (error) {
+    if (options?.throwOnError) throw error
     return []
   }
 }
@@ -383,7 +433,7 @@ async function prepareStatementImageTiles(
 export async function parseMultimodalStatement(options: StatementParseOptions): Promise<StatementParseOutcome> {
   let preparedPdf: Uint8Array | undefined
   try {
-    const bankNames = options.bankNames?.length
+    const bankNames = options.bankNames !== undefined
       ? [...new Set(options.bankNames.map(name => name.trim()).filter(Boolean))]
       : options.db
         ? await loadUserBankNames(options.db, options.userId)
@@ -482,10 +532,12 @@ export async function parseMultimodalStatement(options: StatementParseOptions): 
           const rawBatch = await requestBillJson(options.config, systemPrompt, content, {
             jsonSchema: MULTIMODAL_STATEMENT_SCHEMA,
           })
-          batchEnvelopes.push(normalizeStatementEnvelope(rawBatch))
+          batchEnvelopes.push(normalizeStatementEnvelope(rawBatch, { skipDuplicateCurrencyCheck: true }))
         }
-        const mergedStatements = deduplicateStatements(
-          batchEnvelopes.flatMap(env => (env.is_bill ? env.statements : [])),
+        const mergedStatements = applyDuplicateCurrencyWarnings(
+          deduplicateStatements(
+            batchEnvelopes.flatMap(env => (env.is_bill ? env.statements : [])),
+          ),
         )
         if (mergedStatements.length === 0) {
           const firstNonBill = batchEnvelopes.find(env => !env.is_bill)
@@ -510,10 +562,14 @@ export async function parseMultimodalStatement(options: StatementParseOptions): 
           preparedPdf,
         }
       }
-      const normalized = normalizeStatementEnvelope(parsed)
+      const needsDedup = hasLongScreenshot || preparedTiles.length > 1
+      const normalized = normalizeStatementEnvelope(parsed, { skipDuplicateCurrencyCheck: needsDedup })
       const finalEnvelope: MultimodalParseEnvelope =
-        normalized.is_bill && (hasLongScreenshot || preparedTiles.length > 1)
-          ? { ...normalized, statements: deduplicateStatements(normalized.statements) }
+        normalized.is_bill && needsDedup
+          ? {
+              ...normalized,
+              statements: applyDuplicateCurrencyWarnings(deduplicateStatements(normalized.statements)),
+            }
           : normalized
       if (finalEnvelope.is_bill && !finalEnvelope.statements.length) {
         return { status: 'parse_failed', error: '解析未返回账单字段', preparedPdf }

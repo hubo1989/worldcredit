@@ -1,6 +1,6 @@
 // Gmail polling uses the same statement ingestion and posting rules as Email Routing.
 import { getDb, getWorkerEnv } from "../db/client";
-import { ingestStatementEmail, parseRawMessage, type BillParseResult } from "../email-core";
+import { ingestStatementEmail, loadUserBankNames, parseRawMessage, type BillParseResult } from "../email-core";
 import { AiServiceError } from "../email-core/ai";
 import { decryptToken } from "./token-crypto";
 import { GmailApiError, refreshAccessToken, listMessageRefs, getRawMessage, type GmailClientOptions } from "./api";
@@ -214,6 +214,19 @@ async function syncConnection(db: D1Database, conn: GmailConnection, maxMessages
   let processed = 0;
   let pageToken: string | undefined;
   const visitedTokens = new Set<string>();
+  // 单次 Gmail 连接同步内惰性缓存一次持卡银行名，避免同一连接多封邮件逐封触发 loadUserBankNames N+1 查询。
+  // 作用域是单个 Gmail 连接（syncConnection 的局部变量），多连接用户每个连接仍各查一次。
+  // 查询瞬时失败不写入缓存（保持 undefined），下一封邮件重试，避免把「失败得到的空数组」固化成整批结果。
+  let cachedBankNames: string[] | undefined;
+  const resolveBankNames = async (): Promise<string[]> => {
+    if (cachedBankNames !== undefined) return cachedBankNames;
+    try {
+      cachedBankNames = await loadUserBankNames(db, conn.user_id, { throwOnError: true });
+    } catch {
+      // 仅本封邮件降级为无银行名提示，不缓存失败结果。
+    }
+    return cachedBankNames ?? [];
+  };
   do {
     const { refs, nextPageToken } = await listMessageRefs(access.accessToken, DEFAULT_QUERY, { ...client, pageToken });
     const ids = [...new Set(refs.map(ref => ref.id))];
@@ -257,9 +270,11 @@ async function syncConnection(db: D1Database, conn: GmailConnection, maxMessages
         const top = parseRawMessage(raw);
         const rawKey = store ? `gmail-raw/${conn.user_id}/${conn.id}/${encodeURIComponent(ref.id)}.eml` : null;
         if (store && rawKey) await store.put(rawKey, raw as Uint8Array<ArrayBuffer>);
+        const bankNames = await resolveBankNames();
         const outcome = await ingestStatementEmail({
           db, userId: conn.user_id, top, bucket: store, secret, imagesBinding: env.IMAGES,
           deliveryId: rfcId ? `rfc:${rfcId}` : `gmail:${conn.id}:${ref.id}`,
+          bankNames,
           connection: {
             id: conn.id, email: conn.email, label: conn.display_label, defaultHolderId: conn.default_holder_id,
             attributionMode: conn.attribution_mode,

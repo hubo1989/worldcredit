@@ -10,6 +10,7 @@
  * 后分段送入 VLM，并对切片交界处重复识别到的同一张卡做确定性合并去重。
  */
 
+import { resolveCanonicalBankKey } from './bank-aliases'
 import type { ParsedStatementItem } from './types'
 
 export interface ImageDimensions {
@@ -238,7 +239,9 @@ export function computeLongScreenshotSlices(
   return slices
 }
 
-function normalizeBankKey(bankName: string | null | undefined): string {
+export function normalizeBankKey(bankName: string | null | undefined): string {
+  const canonical = resolveCanonicalBankKey(bankName)
+  if (canonical) return canonical
   return (bankName ?? '')
     .trim()
     .toLowerCase()
@@ -261,14 +264,17 @@ function statementRichness(item: ParsedStatementItem): number {
   return score
 }
 
+/**
+ * 缺卡尾号时的重叠切片合并告警。
+ * 缺尾号合并属于「证据不足」的同卡推断：一旦合并，envelope.statements 数量减少，
+ * 会绕过「一封邮件含多份账单」的自动入账拦截，因此必须保留人工核对。
+ */
+export const MISSING_TAIL_MERGE_WARNING = '长截图缺卡尾号合并，需人工核对'
+
 function isSameCardBill(a: ParsedStatementItem, b: ParsedStatementItem): boolean {
   const bankA = normalizeBankKey(a.bank_name)
   const bankB = normalizeBankKey(b.bank_name)
   if (!bankA || !bankB || bankA !== bankB) return false
-
-  const tailA = (a.card_last4 ?? '').trim()
-  const tailB = (b.card_last4 ?? '').trim()
-  if (!tailA || !tailB || tailA !== tailB) return false
 
   const currA = (a.currency ?? 'CNY').trim().toUpperCase()
   const currB = (b.currency ?? 'CNY').trim().toUpperCase()
@@ -279,11 +285,48 @@ function isSameCardBill(a: ParsedStatementItem, b: ParsedStatementItem): boolean
   if (typeof amtA !== 'number' || typeof amtB !== 'number') return false
   if (Math.abs(amtA - amtB) > 0.005) return false
 
-  // 两者都有明确还款日且不相同，视作不同账期而非重叠切片重复。
+  // 两者都有明确还款日或账单月且不相同，视作不同账期而非重叠切片重复。
   if (a.due_date && b.due_date && a.due_date !== b.due_date) return false
   if (a.bill_month && b.bill_month && a.bill_month !== b.bill_month) return false
 
-  return true
+  const tailA = (a.card_last4 ?? '').trim()
+  const tailB = (b.card_last4 ?? '').trim()
+  if (tailA && tailB) {
+    return tailA === tailB
+  }
+
+  // 至少一方缺尾号（常见于长截图分片边缘截断或无尾号列表行），此时属于「证据不足的同卡推断」：
+  // 只有在其它字段能互相印证时才允许合并，否则同银行两张同金额的不同卡会被误合并成一条
+  // （并且另一方的尾号会被回填，导致张冠李戴、还绕过「多份账单需人工核对」的拦截）。
+
+  // 0 元账单缺尾号时不盲目合并，避免误伤同银行多张 0 元卡。
+  if (Math.abs(amtA) <= 0.005) return false
+
+  // 账号尾号（account_tail，resolveBillAttribution 用它做账户匹配）冲突或只有一方可见时，
+  // 说明两条候选指向不同账户或证据不一致，绝不合并。
+  const accA = (a.account_tail ?? '').trim()
+  const accB = (b.account_tail ?? '').trim()
+  if (accA !== accB) return false
+
+  // 最低还款额冲突时视为不同账单。
+  const minA = a.min_payment ?? null
+  const minB = b.min_payment ?? null
+  if (minA !== null && minB !== null && Math.abs(minA - minB) > 0.005) return false
+
+  // 缺尾号时要求双方都具备明确且一致的日期佐证（还款日或出账日），否则保持独立候选。
+  const dueA = (a.due_date ?? '').trim()
+  const dueB = (b.due_date ?? '').trim()
+  const stmtA = (a.statement_date ?? '').trim()
+  const stmtB = (b.statement_date ?? '').trim()
+  const sameDue = Boolean(dueA) && dueA === dueB
+  const sameStatementDate = Boolean(stmtA) && stmtA === stmtB
+  return sameDue || sameStatementDate
+}
+
+function isMissingTailPair(a: ParsedStatementItem, b: ParsedStatementItem): boolean {
+  const tailA = (a.card_last4 ?? '').trim()
+  const tailB = (b.card_last4 ?? '').trim()
+  return !(tailA && tailB)
 }
 
 function mergeDuplicateStatement(
@@ -296,6 +339,9 @@ function mergeDuplicateStatement(
   return {
     ...secondary,
     ...primary,
+    bank_name: primary.bank_name ?? secondary.bank_name,
+    card_last4: primary.card_last4 ?? secondary.card_last4 ?? null,
+    account_tail: primary.account_tail ?? secondary.account_tail ?? null,
     due_date: primary.due_date ?? secondary.due_date ?? null,
     due_date_status: primary.due_date
       ? primary.due_date_status
@@ -320,7 +366,16 @@ export function deduplicateStatements(statements: ParsedStatementItem[]): Parsed
     if (idx === -1) {
       merged.push(item)
     } else {
-      merged[idx] = mergeDuplicateStatement(merged[idx], item)
+      const existing = merged[idx]
+      const mergedItem = mergeDuplicateStatement(existing, item)
+      // 缺尾号合并必须留下人工核对标记，供 mayAutoCommit 拦截自动入账。
+      if (isMissingTailPair(existing, item)) {
+        const warnings = [...(mergedItem.warnings ?? [])]
+        if (!warnings.includes(MISSING_TAIL_MERGE_WARNING)) warnings.push(MISSING_TAIL_MERGE_WARNING)
+        merged[idx] = { ...mergedItem, warnings }
+      } else {
+        merged[idx] = mergedItem
+      }
     }
   }
   return merged

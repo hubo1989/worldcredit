@@ -6,8 +6,9 @@ import {
 } from './bills'
 import { isExactDueDate } from './due-date'
 import { extractNameFromBody, isEmlAttachment } from './holders'
+import { MISSING_TAIL_MERGE_WARNING } from './long-screenshot'
 import { decodeMimeHeaderValue, extractHeaderDisplayName, MAX_ATTACHMENT_BYTES } from './mime'
-import { normalizeStatementEnvelope, parseMultimodalStatement, sniffStatementImage, type StatementParseOutcome } from './multimodal'
+import { loadUserBankNames, normalizeStatementEnvelope, parseMultimodalStatement, sniffStatementImage, type StatementParseOutcome } from './multimodal'
 import { detectPreLlmNoise } from './noise-filter'
 import { hasPdfHeader } from './pdf'
 import { loadCardBaseline, validateParsedStatement } from './post-validation'
@@ -30,6 +31,8 @@ export interface EmailIngestOptions {
     defaultHolderId: string | null
     attributionMode: BillAttributionInput['attributionMode']
   }
+  /** 预加载的用户持卡银行名列表（批量同步多封邮件时由上层一次性传入，避免 N+1 查询）。 */
+  bankNames?: string[]
   parseText?: (text: string) => Promise<BillParseResult>
 }
 
@@ -212,6 +215,11 @@ function mayAutoCommit(statement: ParsedStatementItem, attribution: AttributionR
     return '缺少应还金额、账期或确切还款日，请补全'
   }
   if (!statement.currency) return '缺少账单币种，请核对'
+  // 缺卡尾号的重叠切片合并属于「证据不足的同卡推断」，合并后候选数减少会绕过
+  // 「一封邮件含多份账单」的拦截，因此必须人工核对，绝不自动入账。
+  if ((statement.warnings ?? []).includes(MISSING_TAIL_MERGE_WARNING)) {
+    return '长截图缺卡尾号合并，需人工核对'
+  }
   if (!attribution.trusted || !attribution.cardId) {
     return attribution.source === 'conflict' ? '持卡人或卡片归属冲突，请选择正确的卡片' : '未匹配到已存在的卡片，请确认'
   }
@@ -266,9 +274,17 @@ async function guessedBankId(db: D1Database, context: string): Promise<string | 
   return bank?.id ?? null
 }
 
-async function parseGroup(
-  base: EmailIngestOptions, group: AttachmentGroup, scope: HolderScope, config: Awaited<ReturnType<typeof loadAiConfig>>, rules: UserEmailRuleRow[],
-): Promise<StatementParseOutcome> {
+interface ParseGroupArgs {
+  base: EmailIngestOptions
+  group: AttachmentGroup
+  scope: HolderScope
+  config: Awaited<ReturnType<typeof loadAiConfig>>
+  rules: UserEmailRuleRow[]
+  /** 预加载的持卡银行名（由 ingestStatementEmail 统一查询一次，避免逐组 N+1）。 */
+  bankNames: string[]
+}
+
+async function parseGroup({ base, group, scope, config, rules, bankNames }: ParseGroupArgs): Promise<StatementParseOutcome> {
   const { message, files } = group
   if (!files.length && base.parseText) {
     return { status: 'ready', envelope: normalizeStatementEnvelope(await base.parseText(message.text)) }
@@ -286,6 +302,7 @@ async function parseGroup(
     bankId: pdf && base.secret ? await guessedBankId(base.db, context) : undefined, context,
     text: message.text, fromEmail: message.from, subject: message.subject, date: message.date,
     attachmentNames: files.map(file => file.filename).filter(Boolean),
+    bankNames,
     pdf, images: pdf ? undefined : files, imagesBinding: base.imagesBinding,
   })
 }
@@ -317,11 +334,12 @@ export async function ingestStatementEmail(base: EmailIngestOptions): Promise<Em
     }
     return result
   }
-  const [scope, autoCommit, config, rules] = await Promise.all([
+  const [scope, autoCommit, config, rules, bankNames] = await Promise.all([
     loadHolderScope(base.db, base.userId),
     importPreference(base.db, base.userId),
     loadAiConfig(base.db),
     loadUserEmailRules(base.db, base.userId),
+    base.bankNames !== undefined ? Promise.resolve(base.bankNames) : loadUserBankNames(base.db, base.userId),
   ])
   for (const group of groups) {
     const { message, files } = group
@@ -343,7 +361,7 @@ export async function ingestStatementEmail(base: EmailIngestOptions): Promise<Em
       continue
     }
     const groupKey = await identity(base.userId, base.deliveryId, group.position)
-    const outcome = await parseGroup(base, group, scope, config, rules)
+    const outcome = await parseGroup({ base, group, scope, config, rules, bankNames })
     let entries: DraftInput['entries']
     if (outcome.status === 'ready') {
       if (!outcome.envelope.is_bill) {

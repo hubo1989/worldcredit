@@ -39,15 +39,22 @@ struct BillSmartImportSheet: View {
     @State private var isSubmitting = false
     @State private var errorMessage: String?
     @State private var nonBillWarning: String?
-    @State private var createdDrafts: [BillImportDraftDTO] = []
-    @State private var activeDraftIndex = 0
+    @State private var reviewState = MultiDraftReviewState()
+    /// 全部草稿核对完毕、正在关闭 sheet：保持核对态占位，避免 dismiss 动画期间闪回导入表单。
+    @State private var isFinishingReview = false
+    /// 有未保存编辑时请求关闭（顶部「完成」或下滑手势）的二次确认。
+    @State private var showingDiscardEditsConfirm = false
 
     private static let maxSingleFileBytes = 10 * 1024 * 1024
     private static let maxTotalImageBytes = 20 * 1024 * 1024
 
     var body: some View {
         NavigationStack {
-            if !createdDrafts.isEmpty {
+            if isFinishingReview {
+                // 全部草稿已完成：sheet 正在关闭，渲染稳定占位而不是导入表单。
+                Color.clear
+                    .background(WCColors.canvas)
+            } else if !reviewState.isEmpty {
                 draftReviewContent
             } else {
                 Form {
@@ -289,64 +296,122 @@ struct BillSmartImportSheet: View {
                 }
             }
         }
+        .onDisappear {
+            // sheet 关闭后清空核对态，保证下次重新呈现时从导入表单开始。
+            reviewState.reset(with: [])
+            isFinishingReview = false
+        }
     }
 
     /// 多草稿连续核对：顶部标签切换 + 当前草稿的 DraftConfirmView（由父视图接管收尾）。
     /// 拆成独立 ViewBuilder，避免单个巨大 body 表达式让类型推断失败。
     @ViewBuilder
     private var draftReviewContent: some View {
-        let safeIndex = min(activeDraftIndex, createdDrafts.count - 1)
-        let currentDraft = createdDrafts[safeIndex]
-        VStack(spacing: 0) {
-            if createdDrafts.count > 1 {
-                draftTabBar(safeIndex: safeIndex)
+        if let currentDraft = reviewState.activeDraft {
+            let currentId = currentDraft.id
+            VStack(spacing: 0) {
+                if reviewState.drafts.count > 1 {
+                    draftTabBar(activeId: currentId)
+                }
+                DraftConfirmView(
+                    draftId: currentId,
+                    initialDraft: currentDraft,
+                    dismissesOnCompletion: false,
+                    initialEditSnapshot: reviewState.snapshot(for: currentId),
+                    onEditSnapshotChanged: { snapshot in
+                        reviewState.saveSnapshot(snapshot, for: currentId)
+                    },
+                    onDraftUpdated: { updated in
+                        reviewState.updateDraft(updated)
+                    },
+                    onSubmittingChanged: { submitting in
+                        reviewState.setSubmitting(submitting)
+                    }
+                ) {
+                    if reviewState.completeDraft(id: currentId) {
+                        // 最后一份草稿完成后先进入收尾占位再 dismiss，避免关闭动画期间闪回导入表单。
+                        isFinishingReview = true
+                        dismiss()
+                    }
+                }
+                .id(currentId)
             }
-            DraftConfirmView(
-                draftId: currentDraft.id,
-                initialDraft: currentDraft,
-                dismissesOnCompletion: false
-            ) {
-                if createdDrafts.count > 1 {
-                    createdDrafts.remove(at: safeIndex)
-                    activeDraftIndex = min(safeIndex, createdDrafts.count - 1)
-                } else {
-                    dismiss()
+            .interactiveDismissDisabled(reviewState.isSubmitting || hasUnsavedDraftEdits)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("完成") { requestCloseReview() }
+                        .disabled(reviewState.isSubmitting)
                 }
             }
-            .id(currentDraft.id)
-        }
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button("完成") { dismiss() }
+            .confirmationDialog(
+                "有未保存的修改",
+                isPresented: $showingDiscardEditsConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("放弃修改并关闭", role: .destructive) {
+                    isFinishingReview = true
+                    dismiss()
+                }
+                Button("继续核对", role: .cancel) {}
+            } message: {
+                Text("部分草稿的金额、日期等修改尚未保存，关闭后这些输入将丢失。")
             }
         }
     }
 
+    /// 是否存在任何草稿的未保存编辑态（快照非空即视为有未保存修改）。
+    private var hasUnsavedDraftEdits: Bool {
+        !reviewState.editSnapshots.isEmpty
+    }
+
+    /// 关闭核对 sheet：有未保存编辑时先二次确认，绝不静默丢弃用户输入的金额/日期。
+    private func requestCloseReview() {
+        if hasUnsavedDraftEdits {
+            showingDiscardEditsConfirm = true
+        } else {
+            isFinishingReview = true
+            dismiss()
+        }
+    }
+
     @ViewBuilder
-    private func draftTabBar(safeIndex: Int) -> some View {
+    private func draftTabBar(activeId: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("已识别 \(createdDrafts.count) 份账单草稿，请逐一核对入账：")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(WCColors.blueLight)
+            Text(
+                reviewState.isSubmitting
+                    ? "正在提交当前草稿，请稍候…"
+                    : "已识别 \(reviewState.drafts.count) 份账单草稿，请逐一核对入账："
+            )
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(WCColors.blueLight)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    // enumerated() 的元素是元组，key path 不能指向元组元素；
-                    // 包一层 Identifiable 再 ForEach。
-                    ForEach(createdDrafts.indices.map { DraftTabItem(index: $0, draft: createdDrafts[$0]) }) { tab in
+                    ForEach(reviewState.drafts) { draft in
+                        let isActive = draft.id == activeId
+                        let hasEdits = reviewState.snapshot(for: draft.id) != nil
                         Button {
-                            activeDraftIndex = tab.index
+                            reviewState.selectDraft(id: draft.id)
                         } label: {
-                            Text(Self.draftTabLabel(tab.draft))
-                                .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(
-                                    tab.index == safeIndex ? WCColors.primaryAccent : WCColors.surface,
-                                    in: Capsule()
-                                )
-                                .foregroundStyle(tab.index == safeIndex ? .white : WCColors.textSecondary)
+                            HStack(spacing: 4) {
+                                if hasEdits {
+                                    Circle()
+                                        .fill(isActive ? Color.white : WCColors.primaryAccent)
+                                        .frame(width: 6, height: 6)
+                                }
+                                Text(Self.draftTabLabel(draft, snapshot: reviewState.snapshot(for: draft.id)))
+                            }
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(
+                                isActive ? WCColors.primaryAccent : WCColors.surface,
+                                in: Capsule()
+                            )
+                            .foregroundStyle(isActive ? .white : WCColors.textSecondary)
+                            .opacity(reviewState.isSubmitting && !isActive ? 0.5 : 1)
                         }
                         .buttonStyle(.plain)
+                        .disabled(reviewState.isSubmitting)
                     }
                 }
             }
@@ -354,12 +419,6 @@ struct BillSmartImportSheet: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .background(WCColors.canvas)
-    }
-
-    private struct DraftTabItem: Identifiable {
-        let index: Int
-        let draft: BillImportDraftDTO
-        var id: String { draft.id }
     }
 
     private var canSubmit: Bool {
@@ -486,8 +545,7 @@ struct BillSmartImportSheet: View {
                 return
             }
             if !res.drafts.isEmpty {
-                createdDrafts = res.drafts
-                activeDraftIndex = 0
+                reviewState.reset(with: res.drafts)
             } else {
                 errorMessage = res.message ?? "未生成草稿"
             }
@@ -496,13 +554,14 @@ struct BillSmartImportSheet: View {
         }
     }
 
-    private static func draftTabLabel(_ draft: BillImportDraftDTO) -> String {
+    private static func draftTabLabel(_ draft: BillImportDraftDTO, snapshot: DraftEditSnapshot? = nil) -> String {
         // parsedPayload 为非可选值（解码缺省给空 DTO），字段本身才是可选。
         let payload = draft.parsedPayload
         let bank = payload.bankName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let tail = payload.cardLast4?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let currency = (payload.currency ?? "CNY").uppercased()
-        let amountText = DraftAmountLabel.format(payload.billAmount)
+        let currency = (snapshot?.currency ?? payload.currency ?? "CNY").uppercased()
+        let editedAmount = snapshot.flatMap { Double($0.billAmountText.trimmingCharacters(in: .whitespaces)) }
+        let amountText = DraftAmountLabel.format(editedAmount ?? payload.billAmount)
         if !bank.isEmpty || !tail.isEmpty {
             let title = bank.isEmpty ? "信用卡" : bank
             return tail.isEmpty ? "\(title) · \(amountText)" : "\(title)(\(tail)) · \(amountText)"
