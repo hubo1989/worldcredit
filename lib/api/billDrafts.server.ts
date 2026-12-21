@@ -29,6 +29,11 @@ import {
 import { matchHolderNames, type HolderRecord } from '../email-core/holders'
 import { isMultiCardStatementBatch } from '../email-core/long-screenshot'
 import type { ParsedStatementItem } from '../email-core/types'
+import {
+  deriveDueDateForScreenshot,
+  isScreenshotDraftSource,
+  resolveStatementPeriodFromBillingDay,
+} from './screenshot-bill'
 import { billStatusRecalcStatement, effectiveBillAmount } from '../utils'
 import {
   runBillImportCore,
@@ -1907,19 +1912,33 @@ export async function confirmBillImportDraft(
   }
   const billAmount = Number(rawAmount)
   const noPaymentBill = billAmount <= 0
-  if (!payload?.bill_month || !/^\d{4}-(0[1-9]|1[0-2])$/.test(payload.bill_month)) {
+  const screenshotDraft = isScreenshotDraftSource(draft.source_type, draft.source_label)
+  const derivedPeriod = screenshotDraft
+    ? resolveStatementPeriodFromBillingDay({
+        billMonth: payload?.bill_month,
+        statementDate: payload?.statement_date,
+        statementDay: payload?.statement_day,
+        referenceDate: draft.created_at?.slice(0, 10),
+      })
+    : {
+        billMonth: payload?.bill_month,
+        statementDate: payload?.statement_date,
+        statementDay: payload?.statement_day ?? null,
+      }
+  const resolvedBillMonth = derivedPeriod.billMonth?.trim() ?? ''
+  const resolvedStatementDate = derivedPeriod.statementDate ?? payload?.statement_date
+  if (!resolvedBillMonth || !/^\d{4}-(0[1-9]|1[0-2])$/.test(resolvedBillMonth)) {
     throw new RpcDomainError('VALIDATION_FAILED', '账单月份缺失或格式非法，请补全后再确认入账')
   }
   const rawDueDate = typeof payload.due_date === 'string' ? payload.due_date.trim() : ''
-  // 提供了还款日则必须为确切 YYYY-MM-DD；未提供还款日时仅允许 0 元/负金额溢缴款账单放行
-  if (rawDueDate ? !isExactDueDate(rawDueDate) : !noPaymentBill) {
+  // 提供了还款日则必须为确切 YYYY-MM-DD；
+  // 未提供还款日时：0 元/负金额溢缴款账单放行，截图导入草稿放行（入账时按卡片规则自动推算还款日）。
+  if (rawDueDate ? !isExactDueDate(rawDueDate) : !noPaymentBill && !screenshotDraft) {
     throw new RpcDomainError(
       'VALIDATION_FAILED',
       '还款日缺失或不精确，请补全确切的还款截止日后再确认入账',
     )
   }
-  // 0 元/负金额账单入库即为 paid，若邮件未提供还款日则按账单日或账期 28 日兜底以满足 bills.due_date NOT NULL 约束
-  const resolvedDueDate = rawDueDate || payload.statement_date || `${payload.bill_month}-28`
   const resolvedMinPayment = noPaymentBill ? 0 : (payload.min_payment ?? 0)
 
   let cardId = patch?.card_id !== undefined ? patch.card_id : draft.card_id
@@ -1953,20 +1972,52 @@ export async function confirmBillImportDraft(
     throw new RpcDomainError('VALIDATION_FAILED', '请先选择信用卡')
   }
 
-  const existing = await buildDuplicateBillPreview(cardId, payload.bill_month)
+  let resolvedDueDate = rawDueDate
+  if (!resolvedDueDate) {
+    if (noPaymentBill) {
+      // 0 元/负金额账单入库即为 paid，若未提供还款日则按账单日或账期 28 日兜底以满足 bills.due_date NOT NULL 约束
+      resolvedDueDate = resolvedStatementDate || `${resolvedBillMonth}-28`
+    } else {
+      // 截图导入未提供还款日：按已匹配/新建信用卡的还款日规则自动推算
+      const { data: cardDueCfg } = await queryOne<{
+        billing_day: number | null
+        override_billing_day: number | null
+        override_due_type: string | null
+        override_due_value: number | null
+        payment_due_type: string | null
+        payment_due_value: number | null
+      }>(
+        `SELECT cc.billing_day, cc.override_billing_day, cc.override_due_type, cc.override_due_value,
+                cp.payment_due_type, cp.payment_due_value
+         FROM credit_cards cc
+         LEFT JOIN card_products cp ON cp.id = cc.card_product_id
+         WHERE cc.id = ?`,
+        [cardId],
+      )
+      resolvedDueDate = deriveDueDateForScreenshot({
+        billMonth: resolvedBillMonth,
+        statementDate: resolvedStatementDate,
+        billingDay: cardDueCfg?.override_billing_day ?? cardDueCfg?.billing_day ?? derivedPeriod.statementDay ?? null,
+        dueType: cardDueCfg?.override_due_type ?? cardDueCfg?.payment_due_type ?? 'after_billing',
+        dueValue: cardDueCfg?.override_due_value ?? cardDueCfg?.payment_due_value ?? 20,
+      })
+    }
+  }
+
+  const existing = await buildDuplicateBillPreview(cardId, resolvedBillMonth)
   if (existing && opts?.conflict_resolution !== 'merge_update') {
     throw new RpcDomainError(
       'CONFLICT',
-      `该信用卡在 ${payload.bill_month} 已存在账单`,
+      `该信用卡在 ${resolvedBillMonth} 已存在账单`,
       {
         reason: 'DUPLICATE_BILL',
         existing_bill: existing,
         draft_bill: {
-          bill_month: payload.bill_month,
+          bill_month: resolvedBillMonth,
           bill_amount: billAmount,
           min_payment: resolvedMinPayment,
           due_date: resolvedDueDate,
-          statement_date: payload.statement_date ?? null,
+          statement_date: resolvedStatementDate ?? null,
         },
       },
     )
@@ -1997,7 +2048,7 @@ export async function confirmBillImportDraft(
         params: [
           payload.statement_start || null,
           payload.statement_end || null,
-          payload.statement_date || null,
+          resolvedStatementDate || null,
           billAmount,
           resolvedMinPayment,
           resolvedDueDate,
@@ -2055,10 +2106,10 @@ export async function confirmBillImportDraft(
   } else {
     const bill = await createBill({
       card_id: cardId,
-      bill_month: payload.bill_month,
+      bill_month: resolvedBillMonth,
       statement_start: payload.statement_start,
       statement_end: payload.statement_end,
-      statement_date: payload.statement_date,
+      statement_date: resolvedStatementDate,
       bill_amount: billAmount,
       min_payment: resolvedMinPayment,
       due_date: resolvedDueDate,

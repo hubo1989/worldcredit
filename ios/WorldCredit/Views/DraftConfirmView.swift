@@ -66,6 +66,23 @@ struct DraftConfirmView: View {
         return f
     }()
 
+    private var isScreenshotDraft: Bool {
+        guard let draft else { return false }
+        return DraftValidation.isScreenshotDraft(
+            sourceType: draft.sourceType,
+            sourceLabel: draft.sourceLabel
+        )
+    }
+
+    private var hasDueDateBinding: Binding<Bool> {
+        Binding(
+            get: { !dueDateText.trimmingCharacters(in: .whitespaces).isEmpty },
+            set: { enabled in
+                dueDateText = enabled ? Self.yyyymmddFormatter.string(from: Date()) : ""
+            }
+        )
+    }
+
     private var dueDateBinding: Binding<Date> {
         Binding(
             get: { Self.yyyymmddFormatter.date(from: String(dueDateText.prefix(10))) ?? Date() },
@@ -77,7 +94,11 @@ struct DraftConfirmView: View {
         Binding(
             get: { !statementDateText.trimmingCharacters(in: .whitespaces).isEmpty },
             set: { enabled in
-                statementDateText = enabled ? Self.yyyymmddFormatter.string(from: Date()) : ""
+                let next = enabled ? Self.yyyymmddFormatter.string(from: Date()) : ""
+                statementDateText = next
+                if enabled && billMonth.trimmingCharacters(in: .whitespaces).isEmpty {
+                    billMonth = String(next.prefix(7))
+                }
             }
         )
     }
@@ -85,7 +106,13 @@ struct DraftConfirmView: View {
     private var statementDateBinding: Binding<Date> {
         Binding(
             get: { Self.yyyymmddFormatter.date(from: String(statementDateText.prefix(10))) ?? Date() },
-            set: { statementDateText = Self.yyyymmddFormatter.string(from: $0) }
+            set: {
+                let formatted = Self.yyyymmddFormatter.string(from: $0)
+                statementDateText = formatted
+                if billMonth.trimmingCharacters(in: .whitespaces).isEmpty {
+                    billMonth = String(formatted.prefix(7))
+                }
+            }
         )
     }
 
@@ -540,15 +567,28 @@ struct DraftConfirmView: View {
                     .keyboardType(.decimalPad)
             }
 
-            Toggle("记录出账日（选填）", isOn: hasStatementDateBinding)
+            Toggle(isScreenshotDraft ? "记录账单日" : "记录出账日（选填）", isOn: hasStatementDateBinding)
             if hasStatementDateBinding.wrappedValue {
-                DatePicker("出账日", selection: statementDateBinding, displayedComponents: .date)
+                DatePicker(isScreenshotDraft ? "账单日" : "出账日", selection: statementDateBinding, displayedComponents: .date)
                     .environment(\.timeZone, Self.shanghaiZone)
             }
 
-            DatePicker("还款截止日", selection: dueDateBinding, displayedComponents: .date)
-                .environment(\.timeZone, Self.shanghaiZone)
-                .accessibilityIdentifier("draft.confirm.dueDate")
+            if isScreenshotDraft {
+                Toggle("指定还款截止日（选填）", isOn: hasDueDateBinding)
+                if hasDueDateBinding.wrappedValue {
+                    DatePicker("还款截止日", selection: dueDateBinding, displayedComponents: .date)
+                        .environment(\.timeZone, Self.shanghaiZone)
+                        .accessibilityIdentifier("draft.confirm.dueDate")
+                } else {
+                    Text("留空将在入账时按卡片规则自动推算还款日")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                DatePicker("还款截止日", selection: dueDateBinding, displayedComponents: .date)
+                    .environment(\.timeZone, Self.shanghaiZone)
+                    .accessibilityIdentifier("draft.confirm.dueDate")
+            }
         }
     }
 
@@ -596,27 +636,27 @@ struct DraftConfirmView: View {
     }
 
     private var isBillFieldsValid: Bool {
-        let amount = Double(billAmountText.trimmingCharacters(in: .whitespaces))
-        let hasValidAmount = amount?.isFinite == true
-        let noPayment = (amount ?? 1) <= 0
-        return !billMonth.trimmingCharacters(in: .whitespaces).isEmpty
-            && hasValidAmount
-            && (noPayment || !dueDateText.trimmingCharacters(in: .whitespaces).isEmpty)
+        DraftValidation.isBillFieldsValid(
+            billAmountText: billAmountText,
+            billMonth: billMonth,
+            dueDateText: dueDateText,
+            statementDateText: statementDateText,
+            statementDay: draft?.parsedPayload.statementDay,
+            isScreenshot: isScreenshotDraft
+        )
     }
 
     @ViewBuilder
     private func actionsSection(_ draft: BillImportDraftDTO) -> some View {
-        let missingFields: [String] = {
-            var list: [String] = []
-            if selectedCardId.isEmpty { list.append("归属信用卡") }
-            if billMonth.trimmingCharacters(in: .whitespaces).isEmpty { list.append("账单月份") }
-            let amount = Double(billAmountText.trimmingCharacters(in: .whitespaces))
-            let hasValidAmount = amount?.isFinite == true
-            if !hasValidAmount { list.append("应还金额") }
-            let noPayment = (amount ?? 1) <= 0
-            if !noPayment && dueDateText.trimmingCharacters(in: .whitespaces).isEmpty { list.append("还款截止日") }
-            return list
-        }()
+        let missingFields = DraftValidation.missingConfirmFields(
+            selectedCardId: selectedCardId,
+            billAmountText: billAmountText,
+            billMonth: billMonth,
+            dueDateText: dueDateText,
+            statementDateText: statementDateText,
+            statementDay: draft.parsedPayload.statementDay,
+            isScreenshot: isScreenshotDraft
+        )
         let canConfirm = !selectedCardId.isEmpty && isBillFieldsValid
 
         Section {
