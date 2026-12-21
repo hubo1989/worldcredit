@@ -10,6 +10,7 @@ import {
   type BillImportDraft,
 } from '@/lib/api/billDrafts'
 import { isPresent } from './bill-editing-shared'
+import { isExactCalendarDate, isScreenshotDraftSource } from '@/lib/api/screenshot-bill'
 import { getCardsWithBillsSummary } from '@/lib/api/bills'
 import { getHolders } from '@/lib/api/holders'
 import { formatCardTail, getEffectiveCardName } from '@/lib/utils'
@@ -49,10 +50,23 @@ const FORCE_CLEAR_SCOPE_LABELS: Record<ForceClearDraftsScope, string> = {
 
 type CardSelectOption = CascadeCardOption
 
-function isCompleteDraft(p: BillDraftPayload, parseStatus?: string) {
+function isCompleteDraft(
+  p: BillDraftPayload,
+  parseStatus?: string,
+  sourceType?: string | null,
+  sourceLabel?: string | null,
+) {
   if (parseStatus && parseStatus !== 'ready') return false
-  if (!isPresent(p.bill_amount) || !p.bill_month) return false
-  if (Number(p.bill_amount) > 0 && !p.due_date) return false
+  if (!isPresent(p.bill_amount)) return false
+  const isScreenshot = isScreenshotDraftSource(sourceType, sourceLabel)
+  const hasPeriod = Boolean(
+    p.bill_month ||
+      (isScreenshot &&
+        ((p.statement_date && isExactCalendarDate(p.statement_date)) ||
+          (typeof p.statement_day === 'number' && Number.isInteger(p.statement_day) && p.statement_day >= 1 && p.statement_day <= 31)))
+  )
+  if (!hasPeriod) return false
+  if (!isScreenshot && Number(p.bill_amount) > 0 && !p.due_date) return false
   return true
 }
 
@@ -79,7 +93,7 @@ function parseUrgencyWeight(draft: DraftItem): number {
   const st = draft.parse_status ?? 'ready'
   if (st === 'needs_password') return 0
   if (st === 'parse_failed') return 1
-  if (!isCompleteDraft(draft.parsed_payload, st) || !draft.card_id) return 2
+  if (!isCompleteDraft(draft.parsed_payload, st, draft.source_type, draft.source_label) || !draft.card_id) return 2
   return 3
 }
 
@@ -679,7 +693,9 @@ export function BillDraftsPanel({
           const parseStatus = draft.parse_status ?? 'ready'
           const matchedCard = cards.find(c => c.id === draft.card_id)
           const currency = p.currency || matchedCard?.currency || 'CNY'
-          const completable = Boolean(isCompleteDraft(p, parseStatus) && draft.card_id)
+          const completable = Boolean(
+            isCompleteDraft(p, parseStatus, draft.source_type, draft.source_label) && draft.card_id
+          )
           const attributionLabel = formatAttributionLabel(draft.attribution_source)
 
           return (
@@ -842,7 +858,7 @@ export function BillDraftsPanel({
                     {draft.suggested_new_card.ready_to_create && (
                       <button
                         type='button'
-                        disabled={!isCompleteDraft(p, parseStatus) || busy}
+                        disabled={!isCompleteDraft(p, parseStatus, draft.source_type, draft.source_label) || busy}
                         onClick={() => setConfirmAutoCreateDraft(draft)}
                         className='h-8 rounded-full bg-d-accent px-3 text-[11px] font-semibold text-white disabled:opacity-40'
                       >

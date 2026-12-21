@@ -6,6 +6,7 @@ import { Button } from '@/components/obsidian/controls'
 import { TextField, SelectField } from '@/components/obsidian/fields'
 import { Alert } from '@/components/obsidian/feedback'
 import type { BillImportDraft } from '@/lib/api/billDrafts'
+import { isExactCalendarDate, isScreenshotDraftSource } from '@/lib/api/screenshot-bill'
 import {
   isPresent,
   isValidBillMonth,
@@ -47,8 +48,9 @@ function toInputValues(
   }
 }
 
-/** 金额为空、非有效数字或大于 0 时还款到期日必填；金额 ≤ 0（零账单/溢缴款）时免填。 */
-function isDraftDueDateRequired(billAmountText: string): boolean {
+/** 金额为空、非有效数字或大于 0 时还款到期日必填；金额 ≤ 0（零账单/溢缴款）或截图导入时免填。 */
+function isDraftDueDateRequired(billAmountText: string, isScreenshot = false): boolean {
+  if (isScreenshot) return false
   const trimmed = billAmountText.trim()
   if (!trimmed) return true
   const parsed = Number(trimmed)
@@ -57,11 +59,15 @@ function isDraftDueDateRequired(billAmountText: string): boolean {
 
 /**
  * 表单校验。返回 errors，空对象即通过。
- * 必填项：bill_amount / bill_month（金额 ≤ 0 溢缴款时 due_date 可免填）——
+ * 必填项：bill_amount / bill_month（截图导入填了账单日时可自动推导月份；金额 ≤ 0 或截图导入时 due_date 可免填）——
  * 与 confirmBillImportDraft 的「账单缺少必要字段」判定保持一致，避免改完仍不能确认。
  */
-export function validateDraftFields(values: BillDraftFieldValues): Errors {
+export function validateDraftFields(
+  values: BillDraftFieldValues,
+  opts?: { isScreenshot?: boolean },
+): Errors {
   const errors: Errors = {}
+  const isScreenshot = Boolean(opts?.isScreenshot)
 
   const amountError = validateAmountText(values.bill_amount)
   if (amountError) errors.bill_amount = amountError
@@ -69,13 +75,16 @@ export function validateDraftFields(values: BillDraftFieldValues): Errors {
   if (minPaymentError) errors.min_payment = minPaymentError
 
   const month = values.bill_month.trim()
+  const statementDate = values.statement_date.trim()
   if (!month) {
-    errors.bill_month = '请填写账单月份'
+    if (!(isScreenshot && isExactCalendarDate(statementDate))) {
+      errors.bill_month = '请填写账单月份'
+    }
   } else if (!isValidBillMonth(month)) {
     errors.bill_month = '月份格式应为 YYYY-MM'
   }
 
-  const dueRequired = isDraftDueDateRequired(values.bill_amount)
+  const dueRequired = isDraftDueDateRequired(values.bill_amount, isScreenshot)
   const dueError = validateDateText(values.due_date, dueRequired)
   if (dueError) errors.due_date = dueError
   const statementError = validateDateText(values.statement_date)
@@ -91,9 +100,10 @@ export function mergeDraftPayload(
 ): BillImportDraft['parsed_payload'] {
   const next = { ...draft.parsed_payload } as BillDraftPayload & BillImportDraft['parsed_payload']
   next.bill_amount = Number(values.bill_amount.trim())
-  next.bill_month = values.bill_month.trim()
+  const statementDate = values.statement_date.trim()
+  next.bill_month = values.bill_month.trim() || (isExactCalendarDate(statementDate) ? statementDate.slice(0, 7) : '')
   next.due_date = values.due_date.trim()
-  next.statement_date = values.statement_date.trim() || undefined
+  next.statement_date = statementDate || undefined
   const minPayment = values.min_payment.trim()
   next.min_payment = minPayment ? Number(minPayment) : undefined
   if (values.currency && values.currency !== (draft.parsed_payload as BillDraftPayload).currency) {
@@ -151,9 +161,13 @@ export function BillDraftEditForm({ open, draft, cards, onClose, onSaved, onSubm
     setErrors(prev => (prev[field] ? { ...prev, [field]: undefined } : prev))
   }
 
+  const isScreenshot = Boolean(
+    draft && isScreenshotDraftSource(draft.source_type, 'source_label' in draft ? draft.source_label : null)
+  )
+
   const handleSubmit = async () => {
     if (!draftId) return
-    const nextErrors = validateDraftFields(values)
+    const nextErrors = validateDraftFields(values, { isScreenshot })
     setErrors(nextErrors)
     setSubmitError(null)
     if (Object.values(nextErrors).some(Boolean)) return
@@ -178,7 +192,7 @@ export function BillDraftEditForm({ open, draft, cards, onClose, onSaved, onSubm
   const effectiveCurrency = values.currency || 'CNY'
   const currencySym = getDraftCurrencySymbol(effectiveCurrency)
   const subtotals = (draft.parsed_payload as BillDraftPayload).card_subtotals
-  const dueDateRequired = isDraftDueDateRequired(values.bill_amount)
+  const dueDateRequired = isDraftDueDateRequired(values.bill_amount, isScreenshot)
 
   return (
     <Modal

@@ -13,6 +13,7 @@ import type { ParsedStatementItem } from '../email-core/types'
 import { tableColumns } from './schema-columns.server'
 import { recognizeBillFromText } from '../billRecognizer'
 import { getLocalTodayString } from '../utils'
+import { resolveStatementPeriodFromBillingDay } from './screenshot-bill'
 import type { BillDraftPayload } from './billDrafts.server'
 
 export type BillImportCoreParserKind = 'core' | 'ai_text' | 'offline_text' | 'none'
@@ -74,13 +75,29 @@ function emptyResult(parser: BillImportCoreParserKind): BillImportCoreResult {
 }
 
 /** 把 email-core 的解析项折算成草稿 payload（字段同名，只做补全）。 */
-function toStatementPayload(parsed: ParsedStatementItem): BillDraftPayload {
+function toStatementPayload(
+  parsed: ParsedStatementItem,
+  options?: { isScreenshot?: boolean; referenceDate?: string },
+): BillDraftPayload {
+  const period = options?.isScreenshot
+    ? resolveStatementPeriodFromBillingDay({
+        billMonth: parsed.bill_month,
+        statementDate: parsed.statement_date,
+        statementDay: parsed.statement_day,
+        referenceDate: options.referenceDate,
+      })
+    : {
+        billMonth: parsed.bill_month ?? parsed.statement_date?.slice(0, 7) ?? parsed.due_date?.slice(0, 7),
+        statementDate: parsed.statement_date ?? undefined,
+        statementDay: parsed.statement_day ?? null,
+      }
   return {
     ...parsed,
     bank_name: parsed.bank_name ?? null,
     card_last4: parsed.card_last4 ?? null,
-    bill_month: parsed.bill_month ?? parsed.statement_date?.slice(0, 7) ?? parsed.due_date?.slice(0, 7),
-    statement_date: parsed.statement_date ?? undefined,
+    bill_month: period.billMonth ?? parsed.due_date?.slice(0, 7),
+    statement_date: period.statementDate,
+    statement_day: period.statementDay ?? parsed.statement_day ?? null,
     bill_amount: parsed.bill_amount ?? null,
     due_date_status: parsed.due_date_status ?? 'missing',
     items: parsed.items?.map(item => ({ ...item, item_type: item.item_type ?? 'purchase' })),
@@ -161,6 +178,7 @@ async function parseWithMultimodalCore(
       : { data: null, error: null }
     if (bankError) throw new Error(bankError.message)
 
+    const referenceDate = req.referenceDate ?? (pdf ? undefined : getLocalTodayString())
     outcome = await parseMultimodalStatement({
       config: await loadAiConfig(db),
       userId: req.userId,
@@ -172,7 +190,7 @@ async function parseWithMultimodalCore(
       context,
       // 参考日期用业务时区（Asia/Shanghai）日历日：UTC 日期会让中国时间 00:00–08:00
       // 之间的截图导入拿到「昨天」，把「今日到期 / N天后到期」推算早一天。
-      date: req.referenceDate ?? (pdf ? undefined : getLocalTodayString()),
+      date: referenceDate,
       text: req.rawText,
       pdf: pdf && toStatementFile(pdf),
       images: pdf ? undefined : req.attachments.map(toStatementFile),
@@ -197,7 +215,10 @@ async function parseWithMultimodalCore(
     result.nonBillReason = outcome.envelope.non_bill_reason ?? '未识别到可入账的账单要素'
     return result
   }
-  result.statements = outcome.envelope.statements.map(toStatementPayload)
+  const effectiveRefDate = req.referenceDate ?? (pdf ? undefined : getLocalTodayString())
+  result.statements = outcome.envelope.statements.map(item =>
+    toStatementPayload(item, { isScreenshot: !pdf, referenceDate: effectiveRefDate }),
+  )
   return result
 }
 

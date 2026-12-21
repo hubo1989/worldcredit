@@ -110,7 +110,8 @@ export function deriveBillingDayFromEmail(params: {
     return Math.trunc(statementDay)
   }
   if (statementDate) {
-    const day = new Date(statementDate).getDate()
+    const match = /^\d{4}-\d{2}-(\d{2})$/.exec(statementDate.trim())
+    const day = match ? Number(match[1]) : new Date(statementDate).getDate()
     if (day >= 1 && day <= 31) return day
   }
   if (!dueDate || !receivedDate) return null

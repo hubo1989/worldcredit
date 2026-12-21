@@ -17,6 +17,7 @@ import {
   FileIcon,
 } from '@/components/icons/WcIcon'
 import { confirmBillImportDraft, discardBillImportDraft, updateBillImportDraft } from '@/lib/api/billDrafts'
+import { isExactCalendarDate, isScreenshotDraftSource } from '@/lib/api/screenshot-bill'
 import { deleteRecordAttachment, uploadRecordAttachment, type RecordAttachment } from '@/lib/api/attachments'
 import { normalizeCurrencyOrDefault } from '@/lib/fx'
 import { getEffectiveCardName } from '@/lib/utils'
@@ -533,8 +534,14 @@ export function BillImportDialog({
     ) {
       return false
     }
-    if (!p.bill_month || !/^\d{4}-(0[1-9]|1[0-2])$/.test(p.bill_month)) return false
-    if (Number(p.bill_amount) > 0 && !p.due_date) return false
+    const isScreenshot = isScreenshotDraftSource(currentDraft.source_type, currentDraft.source_label)
+    const hasBillMonth = Boolean(p.bill_month && /^\d{4}-(0[1-9]|1[0-2])$/.test(p.bill_month))
+    const hasStatementPeriod = Boolean(
+      (p.statement_date && isExactCalendarDate(p.statement_date)) ||
+        (typeof p.statement_day === 'number' && Number.isInteger(p.statement_day) && p.statement_day >= 1 && p.statement_day <= 31)
+    )
+    if (!hasBillMonth && !(isScreenshot && hasStatementPeriod)) return false
+    if (!isScreenshot && Number(p.bill_amount) > 0 && !p.due_date) return false
     return true
   }, [currentDraft, confirmAutoCreateCard])
 
@@ -1095,19 +1102,42 @@ export function BillImportDialog({
         </div>
 
         <div className='grid grid-cols-2 gap-3'>
-          <TextField
-            label='出账日（选填）'
-            type='date'
-            value={p.statement_date || ''}
-            onChange={e => updateCurrentPayload('statement_date', e.target.value || undefined)}
-          />
-          <TextField
-            label='还款截止日'
-            required={Number(p.bill_amount ?? 0) > 0}
-            type='date'
-            value={p.due_date || ''}
-            onChange={e => updateCurrentPayload('due_date', e.target.value || null)}
-          />
+          {(() => {
+            const isScreenshot = isScreenshotDraftSource(
+              currentDraft.source_type,
+              currentDraft.source_label
+            )
+            return (
+              <>
+                <TextField
+                  label={isScreenshot ? '账单日' : '出账日（选填）'}
+                  type='date'
+                  value={p.statement_date || ''}
+                  onChange={e => {
+                    const nextDate = e.target.value || undefined
+                    updateCurrentDraft(d => ({
+                      ...d,
+                      parsed_payload: {
+                        ...d.parsed_payload,
+                        statement_date: nextDate,
+                        ...(nextDate && !d.parsed_payload.bill_month && isExactCalendarDate(nextDate)
+                          ? { bill_month: nextDate.slice(0, 7) }
+                          : {}),
+                      },
+                    }))
+                  }}
+                />
+                <TextField
+                  label={isScreenshot ? '还款截止日（选填）' : '还款截止日'}
+                  required={!isScreenshot && Number(p.bill_amount ?? 0) > 0}
+                  type='date'
+                  value={p.due_date || ''}
+                  helperText={isScreenshot && !p.due_date ? '留空将按卡片规则自动推算' : undefined}
+                  onChange={e => updateCurrentPayload('due_date', e.target.value || null)}
+                />
+              </>
+            )
+          })()}
         </div>
 
         {(p.card_subtotals?.length ?? 0) > 0 && (

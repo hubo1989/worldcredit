@@ -84,15 +84,20 @@ ${BILL_COMMON_RULES}
 如果不是账单邮件，返回 {"is_bill": false}${formatBankNamesGrounding(options?.bankNames)}`;
 }
 
-const REPAYMENT_LIST_SCREENSHOT_RULES = `第三方还款列表页长截图规则（云闪付 / 支付宝 / 微信「信用卡还款」账单列表页）：
+const REPAYMENT_LIST_SCREENSHOT_RULES = `账单截图通用规则（银行 App 账单页 / 汇总页 / 云闪付 / 支付宝 / 微信「信用卡还款」账单列表页）：
+- 截图导入无需具备完整月结单的全部要素：只要截图中包含账单金额，以及账单日/还款日、卡号、银行、持卡人等关键信息（例如仅有「账单金额 + 账单日 + 卡号 + 银行 + 持卡人」，未展示还款日、最低还款额、账期起止或交易明细），也属于合法账单，必须返回 is_bill: true、email_kind: "statement"，严禁因缺少还款日而判为非账单。
+- 截图未显示还款日时，due_date 填 null、due_date_status 填 "missing"（禁止编造还款日）。
+- 截图给出账单日（如「2026-12-15」「12月15日」「账单日 15日」「每月15日」）：
+  * 有完整日期或月日时，结合 [Reference Date] 补全年份填 statement_date（YYYY-MM-DD）、statement_day（1-31）与 bill_month（YYYY-MM）。
+  * 仅写「每月 N 日 / 账单日 N 日」时，statement_day 填 N，并结合 [Reference Date] 推算最近一期已出账单的 statement_date 与 bill_month（若参考日当月 N 日已到则取当月，否则取上月）。
 - 云闪付、支付宝、微信的「信用卡还款」账单列表页或待还卡片汇总页（单张截图或长截图重叠分片）属于合法账单来源，必须返回 is_bill: true、email_kind: "statement"，严禁误判为 "payment_reminder" 或 "other"。
-- 列表页包含多张信用卡时，将每张「已出账单且有明确应还金额」的卡片分别拆成 statements 数组中的独立项（一卡一项），保留各自的 bank_name、card_last4、bill_amount、due_date、bill_month、currency（大陆还款列表未标外币时默认 "CNY"）及可见的 holder_hint。
+- 列表页包含多张信用卡时，将每张「已出账单且有明确应还金额」的卡片分别拆成 statements 数组中的独立项（一卡一项），保留各自的 bank_name、card_last4、bill_amount、due_date、bill_month、statement_date、statement_day、currency（大陆还款列表未标外币时默认 "CNY"）及可见的 holder_hint。
 - 过滤非账单条目：跳过页面顶部的「本月合计/全部待还总额」汇总行；跳过仅显示「未出账单」「暂未出账」「查账单」「导入账单」「添加信用卡」等无具体本期应还金额的条目；跳过仅显示「已还清」「本期已还清」「本月无需还款」且无金额数字的条目（若明确写出「本期应还 0.00」则保留为 0 账单）。
 - 金额口径：同一张卡同时展示「本期应还/账单金额」与「剩余应还」时，bill_amount 优先取「本期应还/账单金额」；若界面只显示「剩余应还」而无账单总额，则填该金额并在 warnings 中注明「截图仅显示剩余应还金额，如已部分还款请核对账单总额」。
 - 还款日与账单月推算：若输入提供 [Reference Date]（参考日期 YYYY-MM-DD）：
   * 列表页仅写月日（如「12月25日还款」「01月05日到期」「12-25 到期」「本月25日还款」）时，结合 [Reference Date] 补全年份（注意跨年：12 月截图里的 1 月还款日为次年 1 月），输出完整 YYYY-MM-DD，due_date_status 填 "exact"。
   * 列表页仅写倒计时（如「距离还款日还有5天」「5天后到期」「今日到期」「明天到期」「已逾期2天」）时，基于 [Reference Date] 推算完整 YYYY-MM-DD，due_date_status 填 "exact"，并在 warnings 中注明「还款日由截图倒计时推算，请核对」。
-  * 列表页未直接写账单月份时，bill_month 按对应账期填 YYYY-MM（通常与 due_date 同月或参考日期当月）。
+  * 列表页未直接写账单月份时，bill_month 按对应账期填 YYYY-MM（优先与 statement_date 同月，其次与 due_date 同月或参考日期当月）。
 - 重叠分片去重：当输入包含同一张长截图的多张重叠分片时，相邻分片交界处可能重复出现同一张卡，每张卡（同银行+同尾号+同金额）只输出一次；若某张卡在边缘被截断而相邻分片完整可见，以完整可见的为准。`;
 
 export function buildMultimodalSystemPrompt(options?: { bankNames?: string[] }): string {
