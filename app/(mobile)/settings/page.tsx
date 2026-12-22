@@ -12,13 +12,15 @@ import { ReminderPreferencesCard } from '@/components/settings/ReminderPreferenc
 import { GmailConnectPanel } from '@/components/mobile/GmailConnectPanel'
 import { StatementPasswordVaultPanel } from '@/components/mobile/StatementPasswordVaultPanel'
 import { EmailRecognitionRulesPanel } from '@/components/mobile/EmailRecognitionRulesPanel'
+import { AiConsentPanel, AI_CONSENT_COPY } from '@/components/settings/AiConsent'
+import { getAiConsentState } from '@/lib/api/aiConsent'
 import { getGmailConnections } from '@/components/mobile/omnibusApi'
 import { getGmailConnection, type GmailConnectionStatus } from '@/lib/api/gmail'
 import { getBillImportDrafts } from '@/lib/api/billDrafts'
 import { listEmailRecognitionRules } from '@/lib/api/emailRules'
 import { getUnreadNotificationCount } from '@/lib/api/notifications'
 import { countEnabledNotificationItems } from '@/lib/notifications.shared'
-import { UserIcon, PromoIcon, BenefitIcon, ImportIcon, BellIcon, SettingsIcon, ChevronRightIcon, LockIcon, MoonIcon, SunIcon, MonitorIcon } from '@/components/icons/WcIcon'
+import { UserIcon, PromoIcon, BenefitIcon, ImportIcon, BellIcon, SettingsIcon, ChevronRightIcon, LockIcon, MoonIcon, SunIcon, MonitorIcon, AiSparkleIcon } from '@/components/icons/WcIcon'
 
 const DOMAIN = '20160325.xyz'
 
@@ -103,6 +105,8 @@ export default function SettingsPage() {
   const [showGmailSheet, setShowGmailSheet] = useState(false)
   const [showPasswordVaultSheet, setShowPasswordVaultSheet] = useState(false)
   const [showEmailRulesSheet, setShowEmailRulesSheet] = useState(false)
+  const [showAiConsentSheet, setShowAiConsentSheet] = useState(false)
+  const [aiConsentGranted, setAiConsentGranted] = useState<boolean | null>(null)
   const [emailRuleCount, setEmailRuleCount] = useState<number>(0)
   const [showReminderSheet, setShowReminderSheet] = useState(false)
   const [showDisplaySheet, setShowDisplaySheet] = useState(false)
@@ -156,6 +160,21 @@ export default function SettingsPage() {
   useEffect(() => {
     void loadGmail()
   }, [loadGmail])
+
+  // AI 解析授权状态只用于入口胶囊；失败不打扰用户（面板内会给出明确错误与重试）。
+  useEffect(() => {
+    let cancelled = false
+    getAiConsentState()
+      .then(state => {
+        if (!cancelled) setAiConsentGranted(state.granted)
+      })
+      .catch(err => {
+        console.warn('[settings] failed to fetch AI consent state:', err)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   const refreshUnreadCount = useCallback(async () => {
     try {
@@ -422,6 +441,28 @@ export default function SettingsPage() {
                 }
               />
 
+              {/* AI 智能解析授权（T2-13）：未开启时 Gmail 同步 / 智能导入会被服务端 403 拦截 */}
+              <SettingsMenuRow
+                icon={<AiSparkleIcon size={20} />}
+                title={AI_CONSENT_COPY.entryLabel}
+                subtitle='账单智能导入与邮箱自动解析的单独同意，可随时撤回'
+                onClick={() => setShowAiConsentSheet(true)}
+                badge={
+                  <span
+                    className={
+                      'mr-0.5 shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ' +
+                      (aiConsentGranted === true
+                        ? 'border border-d-success-ink/30 bg-d-success-soft text-d-success-ink'
+                        : aiConsentGranted === false
+                        ? 'border border-d-gold-deep/50 bg-d-gold-soft text-d-gold'
+                        : 'border border-d-border bg-d-subtle text-d-muted')
+                    }
+                  >
+                    {aiConsentGranted === true ? '已开启' : aiConsentGranted === false ? '未开启' : '…'}
+                  </span>
+                }
+              />
+
               {/* 月结单密码本 */}
               <SettingsMenuRow
                 icon={<LockIcon size={20} />}
@@ -600,6 +641,17 @@ export default function SettingsPage() {
             }}
             disabled={loadingPrefs}
           />
+        </div>
+      </BottomSheet>
+
+      {/* BottomSheet: AI 智能解析授权 */}
+      <BottomSheet
+        open={showAiConsentSheet}
+        title={AI_CONSENT_COPY.entryLabel}
+        onClose={() => setShowAiConsentSheet(false)}
+      >
+        <div className='pb-6'>
+          <AiConsentPanel onChanged={state => setAiConsentGranted(state.granted)} />
         </div>
       </BottomSheet>
 
