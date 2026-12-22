@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   getGmailConnection,
   syncGmailNow,
@@ -12,6 +12,8 @@ import { Button, Toggle } from '@/components/obsidian/controls'
 import { SelectField, TextField } from '@/components/obsidian/fields'
 import type { CardHolder } from '@/lib/types'
 import { RpcError } from '@/lib/api/rpc-client'
+import { isAiConsentRequiredError } from '@/lib/api/aiConsent'
+import { AiConsentGateDialog } from '@/components/settings/AiConsent'
 import {
   getGmailConnections,
   updateGmailConnection,
@@ -58,6 +60,10 @@ export function GmailConnectPanel() {
   const [editSyncEnabled, setEditSyncEnabled] = useState(true)
 
   const [disconnectTarget, setDisconnectTarget] = useState<GmailConnectionItem | null>(null)
+
+  // 未开启 AI 解析授权时服务端直接 403：弹补授权框，同意后自动重试同一次同步。
+  const [consentGateOpen, setConsentGateOpen] = useState(false)
+  const consentRetryRef = useRef<string | undefined | null>(null)
 
   const reload = useCallback(async () => {
     const [holderList, importPrefs] = await Promise.all([
@@ -129,6 +135,12 @@ export function GmailConnectPanel() {
       )
       await reload()
     } catch (err) {
+      if (isAiConsentRequiredError(err)) {
+        consentRetryRef.current = connectionId
+        setNotice('需要先开启 AI 智能账单解析授权')
+        setConsentGateOpen(true)
+        return
+      }
       setNotice(err instanceof Error ? err.message : String(err))
     } finally {
       setBusyId(null)
@@ -451,6 +463,19 @@ export function GmailConnectPanel() {
           </div>
         </div>
       </Modal>
+
+      {/* 未开启 AI 解析授权时的补授权弹层（同意后重试刚才那次同步） */}
+      <AiConsentGateDialog
+        open={consentGateOpen}
+        context='Gmail 账单同步'
+        onClose={() => setConsentGateOpen(false)}
+        onGranted={() => {
+          const retryId = consentRetryRef.current
+          consentRetryRef.current = null
+          if (retryId === null) return
+          void syncConnection(retryId)
+        }}
+      />
 
       {/* 断开单个连接确认 */}
       <ConfirmDialog

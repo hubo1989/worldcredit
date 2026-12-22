@@ -451,6 +451,58 @@ public final class ApiClient: @unchecked Sendable {
 
     // MARK: - Authenticated reads and generic RPC
 
+    /// `GET /api/auth/ai-consent` 的返回体：AI 智能账单解析单独同意（T2-13）状态。
+    /// `granted == false` 时服务端对 Gmail 同步、账单草稿解析与 AI 填充一律 403 AI_CONSENT_REQUIRED。
+    public struct AiConsentState: Codable, Sendable, Equatable {
+        public var granted: Bool
+        public var version: String?
+        public var consentedAt: String?
+        public var revokedAt: String?
+        public var currentVersion: String?
+
+        enum CodingKeys: String, CodingKey {
+            case granted, version
+            case consentedAt = "consented_at"
+            case revokedAt = "revoked_at"
+            case currentVersion = "current_version"
+        }
+
+        public init(granted: Bool, version: String? = nil, consentedAt: String? = nil,
+                    revokedAt: String? = nil, currentVersion: String? = nil) {
+            self.granted = granted
+            self.version = version
+            self.consentedAt = consentedAt
+            self.revokedAt = revokedAt
+            self.currentVersion = currentVersion
+        }
+    }
+
+    /// 服务端「未开启 AI 解析授权」的业务码（出现在失败 NSError 的 `rpc_code` 里）。
+    public static let aiConsentRequiredCode = "AI_CONSENT_REQUIRED"
+
+    /// 判定某个失败是否由「未开启 AI 解析授权」的服务端硬阻断导致。
+    public static func isAiConsentRequired(_ error: Error) -> Bool {
+        (error as NSError).userInfo["rpc_code"] as? String == aiConsentRequiredCode
+    }
+
+    /// 查询当前用户的 AI 解析授权状态。
+    public func fetchAiConsent() async throws -> AiConsentState {
+        let request = try authenticatedRequest(path: "api/auth/ai-consent", method: "GET")
+        let (data, response) = try await session.data(for: request)
+        try validateHTTP(response, data: data)
+        return try JSONDecoder().decode(AiConsentState.self, from: data)
+    }
+
+    /// 开启或撤回 AI 解析授权；同意版本由服务端固定写入，客户端只提交布尔值。
+    @discardableResult
+    public func updateAiConsent(granted: Bool) async throws -> AiConsentState {
+        var request = try authenticatedRequest(path: "api/auth/ai-consent", method: "POST")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["granted": granted])
+        let (data, response) = try await session.data(for: request)
+        try validateHTTP(response, data: data)
+        return try JSONDecoder().decode(AiConsentState.self, from: data)
+    }
+
     /// Restores the current server identity without changing credentials or Keychain state.
     public func fetchSessionUser() async throws -> SessionUser {
         let request = try authenticatedRequest(path: "api/auth/session", method: "GET")

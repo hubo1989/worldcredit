@@ -24,6 +24,8 @@ struct SettingsView: View {
                     }
                 }
 
+                AiConsentSection()
+
                 Section("数据同步") {
                     Button {
                         showingServerURLSheet = true

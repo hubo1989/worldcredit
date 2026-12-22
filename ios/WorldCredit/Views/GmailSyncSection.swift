@@ -28,6 +28,11 @@ struct GmailSyncSection: View {
     @State private var addDefaultHolderId = ""
     @State private var editingConnection: GmailConnectionDTO?
 
+    // 未开启 AI 解析授权时服务端直接 403：弹补授权框，同意后自动重试同一次同步。
+    @State private var showingConsentGate = false
+    @State private var pendingConsentConnectionId = ""
+    @State private var isGrantingConsent = false
+
     var body: some View {
         Section {
             if connections.isEmpty {
@@ -100,6 +105,15 @@ struct GmailSyncSection: View {
             Button("取消", role: .cancel) {
                 pendingDisconnectConnection = nil
             }
+        }
+        .alert(AiConsentCopy.dialogTitle, isPresented: $showingConsentGate) {
+            Button(AiConsentCopy.grantLabel) {
+                Task { await grantConsentAndRetry() }
+            }
+            .disabled(isGrantingConsent)
+            Button(AiConsentCopy.declineLabel, role: .cancel) {}
+        } message: {
+            Text(AiConsentCopy.disclosureMessage)
         }
         .sheet(isPresented: $showingAddMailboxSheet) {
             addMailboxSheet
@@ -524,8 +538,29 @@ struct GmailSyncSection: View {
         } catch is CancellationError {
             alertMessage = "已取消同步。"
         } catch {
+            // 服务端硬阻断：不再只丢一句「同步失败」，给出授权入口并同意后重试
+            if ApiClient.isAiConsentRequired(error) {
+                pendingConsentConnectionId = connectionId
+                showingConsentGate = true
+                return
+            }
             alertMessage = "同步失败：\(error.localizedDescription)"
         }
+    }
+
+    /// 用户同意 AI 解析授权后开启授权并重试刚才那次同步。
+    private func grantConsentAndRetry() async {
+        isGrantingConsent = true
+        defer { isGrantingConsent = false }
+        do {
+            _ = try await appState.apiClient.updateAiConsent(granted: true)
+        } catch {
+            alertMessage = "开启 AI 解析授权失败：\(error.localizedDescription)"
+            return
+        }
+        let target = pendingConsentConnectionId
+        pendingConsentConnectionId = ""
+        await syncNow(connectionId: target)
     }
 
     private func disconnect(_ connection: GmailConnectionDTO?) async {
