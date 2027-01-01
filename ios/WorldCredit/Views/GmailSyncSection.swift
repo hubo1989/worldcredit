@@ -534,6 +534,9 @@ struct GmailSyncSection: View {
             }
             await reloadStatusAfterMutation()
             await appState.refreshBillDrafts(silent: true)
+            if total.written > 0 || total.drafted > 0 {
+                await appState.sync()
+            }
             alertMessage = "同步完成：\(total.summaryText)"
         } catch is CancellationError {
             alertMessage = "已取消同步。"
